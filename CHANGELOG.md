@@ -23,10 +23,15 @@ publishing workflows, not library releases, so they are not listed here.
   by their longest pixel edge, which is the only size signal that works for
   CBZ/CBR pages laid out as 1 image pixel = 1 PDF point (they report 72 DPI and
   escaped the DPI threshold). The image pass now honours `convertPngToJpeg`,
-  downsamples with the Rust Lanczos3 kernel, and writes JPEGs with optimized
-  Huffman tables. On a 24-page 2550x3301 comic scan, 150 DPI / 1600 px / quality
-  65 reduced 14.8 MB to 2.1 MB; Ghostscript `/ebook` left the same file at
+  downsamples with the Rust Lanczos3 kernel, and encodes JPEG through the
+  pure-Rust mozjpeg port (trellis quantisation, deringing, optimized Huffman
+  tables). On a 24-page 2550x3301 comic scan, 150 DPI / 1600 px / quality 65
+  reduced 14.8 MB to 1.8 MB; Ghostscript `/ebook` left the same file at
   14.7 MB.
+- Optional libvips integration in the compressor: when `jpdfium-vips` is on
+  the classpath, `PdfImageOptimizer` compares its JPEG output with the Rust
+  encoder and keeps the smaller stream. `jpdfium.vips.trellis=true` enables
+  libvips trellis/deringing on builds linked against mozjpeg.
 - In-process qpdf parity for the operations that previously required the
   `qpdf` executable: QDF repair (`PdfOptimizer.repair`), content normalization,
   unreferenced page-resource cleanup, full compression-level control, and
