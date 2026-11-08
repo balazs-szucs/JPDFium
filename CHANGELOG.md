@@ -19,6 +19,14 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Added
 
+- Ebook/comic compression: `CompressOptions.maxImageEdgePx` downsamples images
+  by their longest pixel edge, which is the only size signal that works for
+  CBZ/CBR pages laid out as 1 image pixel = 1 PDF point (they report 72 DPI and
+  escaped the DPI threshold). The image pass now honours `convertPngToJpeg`,
+  downsamples with the Rust Lanczos3 kernel, and writes JPEGs with optimized
+  Huffman tables. On a 24-page 2550x3301 comic scan, 150 DPI / 1600 px / quality
+  65 reduced 14.8 MB to 2.1 MB; Ghostscript `/ebook` left the same file at
+  14.7 MB.
 - In-process qpdf parity for the operations that previously required the
   `qpdf` executable: QDF repair (`PdfOptimizer.repair`), content normalization,
   unreferenced page-resource cleanup, full compression-level control, and
