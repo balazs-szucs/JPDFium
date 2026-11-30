@@ -48,9 +48,11 @@ jobs:
             echo "No previous release tag found — skipping binary-compat check (first release)."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-            echo "skip=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "tag=$TAG"
+              echo "version=${TAG#v}"
+              echo "skip=false"
+            } >> "$GITHUB_OUTPUT"
           fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

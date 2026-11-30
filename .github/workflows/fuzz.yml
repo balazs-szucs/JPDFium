@@ -98,7 +98,7 @@ jobs:
           find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 \
             | sort -z \
             | xargs -0 -I{} cp {} native/build-fuzz/corpus/
-          COUNT="$(ls native/build-fuzz/corpus | wc -l | tr -d ' ')"
+          COUNT="$(find native/build-fuzz/corpus -maxdepth 1 -type f | wc -l | tr -d ' ')"
           echo "seeded $COUNT PDFs"
           [ "$COUNT" -gt 0 ] || {
             echo "ERROR: no seed PDFs found - fuzzing from an empty corpus is a no-op"
@@ -118,7 +118,7 @@ jobs:
               printf 'JPLF'
               len=$(wc -c < "$pdf" | tr -d ' ')
               # u32 little-endian, matching readU32LE() in the harness
-              printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' \
+              printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' \
                 "$(( len & 0xff ))" "$(( (len >> 8) & 0xff ))" \
                 "$(( (len >> 16) & 0xff ))" "$(( (len >> 24) & 0xff ))")"
               cat "$pdf"
@@ -139,7 +139,8 @@ jobs:
           # binary can't load, or any seed crashes, this fails and the tail of
           # the fuzzer output (crash report / loader error) is printed so the
           # cause is diagnosable - never swallowed.
-          export LD_LIBRARY_PATH="$(clang++ -print-runtime-dir):$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
+          export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           if ! native/build-fuzz/jpdfium_fuzz -runs=1 -print_final_stats=1 \
                 native/build-fuzz/corpus > /tmp/fuzz-smoke.log 2>&1; then
             echo "::error::fuzzer failed (see log below)"
@@ -166,7 +167,8 @@ jobs:
           else
             DURATION="${INPUT_DURATION:-600}"
           fi
-          export LD_LIBRARY_PATH="$(clang++ -print-runtime-dir):$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
+          export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           native/build-fuzz/jpdfium_fuzz \
             -max_total_time="$DURATION" \
             -max_len=4194304 \

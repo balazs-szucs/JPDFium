@@ -45,7 +45,7 @@ jobs:
             -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
             /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             sudo apt-get update && sudo apt-get install -y \
               build-essential icu-devtools libicu-dev \
               mingw-w64 binutils-mingw-w64 \
@@ -763,6 +763,8 @@ jobs:
           DIST="native/dist/vips-${{ matrix.platform }}"
           rm -rf "$DIST" && mkdir -p "$DIST"
           tar -xf "/tmp/vips-pinned/$ASSET" -C "$DIST"
+          # shellcheck disable=SC2193
+          # The expression is expanded by Actions before Bash runs.
           if [[ "${{ matrix.platform }}" == darwin-* ]]; then
             # Older vips prebuilds embedded a PDFium snapshot from a
             # different native/pdfium.version. Both bundles use the same install
