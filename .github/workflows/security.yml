@@ -25,6 +25,8 @@ jobs:
         language: ['java-kotlin', 'c-cpp']
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
@@ -45,7 +47,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config \
             libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev \
-            libqpdf-dev libpugixml-dev libunibreak-dev
+            libqpdf-dev libpugixml-dev libunibreak-dev lld
 
       - uses: github/codeql-action/init@c16c0f3f2812ec4bb3750a5ed64873fe2ce0fbef # codeql-bundle-v2.26.3
         with:
@@ -59,9 +61,13 @@ jobs:
           bash native/build-stub.sh
           ./gradlew :jpdfium:compileJava --no-daemon
 
-      - name: Build (C++)
+      - name: Fetch prebuilt PDFium (C++)
         if: matrix.language == 'c-cpp'
-        run: bash native/build-stub.sh
+        run: bash native/fetch-prebuilt-pdfium.sh linux-x64
+
+      - name: Build real C++ bridge
+        if: matrix.language == 'c-cpp'
+        run: bash native/build-real.sh
 
       - uses: github/codeql-action/analyze@c16c0f3f2812ec4bb3750a5ed64873fe2ce0fbef # codeql-bundle-v2.26.3
         with:
@@ -75,6 +81,8 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - uses: google/osv-scanner-action/osv-scanner-action@f4cfcc01edc9c8b756a9b873b7a623ca674da51e # v2.5.0
         with:
           scan-args: |-
@@ -104,3 +112,27 @@ jobs:
       - uses: github/codeql-action/upload-sarif@c16c0f3f2812ec4bb3750a5ed64873fe2ce0fbef # codeql-bundle-v2.26.3
         with:
           sarif_file: results.sarif
+
+  zizmor:
+    name: GitHub Actions security (zizmor)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned zizmor
+        env:
+          ZIZMOR_VERSION: v1.33.1
+          ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+        run: |
+          curl -fsSL --retry 3 --retry-delay 3 \
+            "https://github.com/zizmorcore/zizmor/releases/download/${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz" \
+            -o /tmp/zizmor.tar.gz
+          echo "${ZIZMOR_SHA256}  /tmp/zizmor.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/zizmor.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/zizmor /usr/local/bin/zizmor
+          zizmor --version
+      - name: Audit GitHub Actions workflows
+        run: zizmor --min-severity high --format github --no-progress .github

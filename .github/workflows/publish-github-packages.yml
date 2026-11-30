@@ -30,6 +30,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build deps (Linux + mingw-w64)
         run: |
           sudo sed -i \
@@ -94,6 +96,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         # The musl legs build + smoke inside an Alpine container which ships its
@@ -165,6 +169,7 @@ jobs:
           key: brew-x64-macos15-v1
           restore-keys: |
             brew-x64-macos15-
+          lookup-only: true
 
       - name: Install build deps (macOS, x86_64)
         if: matrix.platform == 'darwin-x64'
@@ -232,6 +237,7 @@ jobs:
           path: ${{ runner.temp }}/vcpkg-binary-cache
           key: vcpkg-binary-${{ matrix.platform }}-${{ hashFiles('native/vcpkg-overlay/**', '.github/workflows/publish-github-packages.yml') }}
           restore-keys: vcpkg-binary-${{ matrix.platform }}-
+          lookup-only: true
 
       - name: Install build deps (Windows)
         if: startsWith(matrix.platform, 'windows-')
@@ -578,6 +584,8 @@ jobs:
       packages: write   # Publish jars to GitHub Packages
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
@@ -585,6 +593,8 @@ jobs:
           java-version: '25'
 
       - uses: gradle/actions/setup-gradle@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6.3.0
+        with:
+          cache-disabled: true
 
       - name: Install jextract
         run: |
@@ -618,9 +628,9 @@ jobs:
       - name: Resolve version
         id: v
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
-            VERSION="${{ inputs.version }}"
-          elif [ "${{ github.ref_type }}" = "tag" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${INPUTS_VERSION}" ]; then
+            VERSION="${INPUTS_VERSION}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             REF="${GITHUB_REF_NAME}"
             VERSION="${REF#v}"
           else
@@ -639,6 +649,8 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing version: $VERSION"
+        env:
+          INPUTS_VERSION: ${{ inputs.version }}
 
       - name: Publish to GitHub Packages
         env:

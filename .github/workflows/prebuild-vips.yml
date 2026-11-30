@@ -71,6 +71,7 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - id: vars
         run: |
           sha=$(git rev-parse HEAD)
@@ -646,6 +647,8 @@ jobs:
       attestations: write     # persist build provenance
     runs-on: ubuntu-latest
     steps:
+      # The pin-bump step below pushes a commit, so this checkout keeps the
+      # repository token instead of disabling credential persistence.
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -726,6 +729,12 @@ jobs:
           jq -r '.dsseEnvelope.payload' "$BUNDLE" | base64 -d > provenance.intoto.jsonl
           gh release upload "$TAG" provenance.intoto.jsonl --clobber
 
+      - name: Configure signed commits
+        uses: ./.github/actions/setup-gpg-signing
+        with:
+          gpg-private-key: ${{ secrets.GPG_SIGNING_KEY }}
+          gpg-passphrase: ${{ secrets.GPG_SIGNING_PASSWORD }}
+
       - name: Update the pin
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -741,8 +750,10 @@ jobs:
             exit 0
           fi
 
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$(git config --bool commit.gpgsign 2>/dev/null || true)" != "true" ]; then
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          fi
 
           # Rewrite the pin file, preserving comments.
           {
