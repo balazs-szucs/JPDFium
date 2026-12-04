@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <memory>
 #include <random>
@@ -700,15 +701,68 @@ std::string XmlEscape(const std::string& value) {
     return out;
 }
 
+std::string NewUuidUrn() {
+    static thread_local std::mt19937_64 rng{std::random_device{}()};
+    std::uniform_int_distribution<int> byte{0, 255};
+    unsigned char bytes[16];
+    for (unsigned char& value : bytes) value = static_cast<unsigned char>(byte(rng));
+    bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0F) | 0x40);
+    bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3F) | 0x80);
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    char text[37];
+    int pos = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) text[pos++] = '-';
+        text[pos++] = kHex[bytes[i] >> 4];
+        text[pos++] = kHex[bytes[i] & 0x0F];
+    }
+    text[pos] = '\0';
+    return std::string("uuid:") + text;
+}
+
+std::string IsoDateNow() {
+    std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#if defined(_WIN32)
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
+    char buffer[24];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
+    return buffer;
+}
+
+std::string PdfDateNow() {
+    std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#if defined(_WIN32)
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
+    char buffer[24];
+    std::strftime(buffer, sizeof(buffer), "D:%Y%m%d%H%M%SZ", &utc);
+    return buffer;
+}
+
 std::string BuildPdfxXmp(const std::string& version, const std::string& conformance) {
     const std::string v = XmlEscape(version);
     const std::string c = XmlEscape(conformance);
+    const std::string now = IsoDateNow();
+    const std::string document_id = NewUuidUrn();
+    const std::string instance_id = NewUuidUrn();
     return "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n"
            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n"
            " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n"
            "  <rdf:Description rdf:about=\"\""
            " xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\""
            " xmlns:pdfx=\"http://ns.adobe.com/pdfx/1.3/\""
+           " xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\""
+           " xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\""
+           " xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\""
+           " xmlns:dc=\"http://purl.org/dc/elements/1.1/\""
            " pdfxid:GTS_PDFXVersion=\"" +
            v +
            "\""
@@ -717,7 +771,31 @@ std::string BuildPdfxXmp(const std::string& version, const std::string& conforma
            "\""
            " pdfx:GTS_PDFXConformance=\"" +
            c +
-           "\"/>\n"
+           "\""
+           " pdf:Trapped=\"False\""
+           " xmp:CreateDate=\"" +
+           now +
+           "\""
+           " xmp:ModifyDate=\"" +
+           now +
+           "\""
+           " xmp:MetadataDate=\"" +
+           now +
+           "\""
+           " xmpMM:DocumentID=\"" +
+           document_id +
+           "\""
+           " xmpMM:InstanceID=\"" +
+           instance_id +
+           "\""
+           " xmpMM:VersionID=\"1\""
+           " xmpMM:RenditionClass=\"default\">\n"
+           "   <dc:title>\n"
+           "    <rdf:Alt>\n"
+           "     <rdf:li xml:lang=\"x-default\">Untitled document</rdf:li>\n"
+           "    </rdf:Alt>\n"
+           "   </dc:title>\n"
+           "  </rdf:Description>\n"
            " </rdf:RDF>\n"
            "</x:xmpmeta>\n"
            "<?xpacket end=\"w\"?>";
@@ -731,6 +809,10 @@ constexpr int kMaxXmpDepth = 64;
 constexpr const char* kRdfNs = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 constexpr const char* kPdfxNs = "http://ns.adobe.com/pdfx/1.3/";
 constexpr const char* kPdfxIdNs = "http://www.npes.org/pdfx/ns/id/";
+constexpr const char* kPdfNs = "http://ns.adobe.com/pdf/1.3/";
+constexpr const char* kXmpNs = "http://ns.adobe.com/xap/1.0/";
+constexpr const char* kXmpMmNs = "http://ns.adobe.com/xap/1.0/mm/";
+constexpr const char* kDcNs = "http://purl.org/dc/elements/1.1/";
 
 #ifdef JPDFIUM_HAS_PUGIXML
 std::string XmlLocalName(const char* name) {
@@ -792,6 +874,40 @@ void XmlCollectDescriptions(const pugi::xml_node& node, int depth,
     }
 }
 
+bool XmlHasText(const pugi::xml_node& node) {
+    if (node.type() == pugi::node_pcdata || node.type() == pugi::node_cdata) {
+        for (const char* p = node.value(); *p; ++p) {
+            if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') return true;
+        }
+    }
+    for (pugi::xml_node child : node.children()) {
+        if (XmlHasText(child)) return true;
+    }
+    return false;
+}
+
+// dc:title is a language-alternative property, so a plain attribute is not
+// valid. Keep an existing non-empty title and otherwise add the PDF/X
+// placeholder in the required rdf:Alt form.
+void XmlEnsureDcTitle(pugi::xml_node description) {
+    for (pugi::xml_node child : description.children()) {
+        if (child.type() != pugi::node_element) continue;
+        if (XmlLocalName(child.name()) != "title") continue;
+        if (XmlNamespaceUri(child, XmlPrefix(child.name())) != kDcNs) continue;
+        if (XmlHasText(child)) return;
+        description.remove_child(child);
+        break;
+    }
+
+    const std::string dc = XmlEnsurePrefix(description, kDcNs, "dc");
+    const std::string rdf = XmlEnsurePrefix(description, kRdfNs, "rdf");
+    pugi::xml_node title = description.append_child((dc + ":title").c_str());
+    pugi::xml_node alt = title.append_child((rdf + ":Alt").c_str());
+    pugi::xml_node li = alt.append_child((rdf + ":li").c_str());
+    li.append_attribute("xml:lang").set_value("x-default");
+    li.text().set("Untitled document");
+}
+
 bool XmlUpdateAttribute(const pugi::xml_node& description, const std::string& local,
                         const std::string& uri1, const std::string& uri2,
                         const std::string& value) {
@@ -840,15 +956,37 @@ bool EditPdfxXml(pugi::xml_document* document, const std::string& version,
 
     // Update every metadata block so a second rdf:Description cannot keep a
     // stale, conflicting PDF/X version.
+    const std::string now = IsoDateNow();
+    const std::string document_id = NewUuidUrn();
+    const std::string instance_id = NewUuidUrn();
     bool has_pdfxid_version = false;
     bool has_pdfx_version = false;
     bool has_conformance = false;
+    bool has_trapped = false;
+    bool has_create_date = false;
+    bool has_modify_date = false;
+    bool has_metadata_date = false;
+    bool has_document_id = false;
+    bool has_instance_id = false;
+    bool has_version_id = false;
+    bool has_rendition_class = false;
     for (const pugi::xml_node& description : descriptions) {
         has_pdfxid_version |=
             XmlUpdateProperty(description, "GTS_PDFXVersion", kPdfxIdNs, {}, version);
         has_pdfx_version |= XmlUpdateProperty(description, "GTS_PDFXVersion", kPdfxNs, {}, version);
         has_conformance |=
             XmlUpdateProperty(description, "GTS_PDFXConformance", kPdfxNs, kPdfxIdNs, conformance);
+        has_trapped |= XmlUpdateProperty(description, "Trapped", kPdfNs, {}, "False");
+        has_create_date |= XmlUpdateProperty(description, "CreateDate", kXmpNs, {}, now);
+        has_modify_date |= XmlUpdateProperty(description, "ModifyDate", kXmpNs, {}, now);
+        has_metadata_date |= XmlUpdateProperty(description, "MetadataDate", kXmpNs, {}, now);
+        has_document_id |=
+            XmlUpdateProperty(description, "DocumentID", kXmpMmNs, {}, document_id);
+        has_instance_id |=
+            XmlUpdateProperty(description, "InstanceID", kXmpMmNs, {}, instance_id);
+        has_version_id |= XmlUpdateProperty(description, "VersionID", kXmpMmNs, {}, "1");
+        has_rendition_class |=
+            XmlUpdateProperty(description, "RenditionClass", kXmpMmNs, {}, "default");
     }
 
     pugi::xml_node first = descriptions.front();
@@ -865,6 +1003,39 @@ bool EditPdfxXml(pugi::xml_document* document, const std::string& version,
         first.append_attribute((prefix + ":GTS_PDFXConformance").c_str())
             .set_value(conformance.c_str());
     }
+    if (!has_trapped) {
+        const std::string prefix = XmlEnsurePrefix(first, kPdfNs, "pdf");
+        first.append_attribute((prefix + ":Trapped").c_str()).set_value("False");
+    }
+    if (!has_create_date) {
+        const std::string prefix = XmlEnsurePrefix(first, kXmpNs, "xmp");
+        first.append_attribute((prefix + ":CreateDate").c_str()).set_value(now.c_str());
+    }
+    if (!has_modify_date) {
+        const std::string prefix = XmlEnsurePrefix(first, kXmpNs, "xmp");
+        first.append_attribute((prefix + ":ModifyDate").c_str()).set_value(now.c_str());
+    }
+    if (!has_metadata_date) {
+        const std::string prefix = XmlEnsurePrefix(first, kXmpNs, "xmp");
+        first.append_attribute((prefix + ":MetadataDate").c_str()).set_value(now.c_str());
+    }
+    if (!has_document_id) {
+        const std::string prefix = XmlEnsurePrefix(first, kXmpMmNs, "xmpMM");
+        first.append_attribute((prefix + ":DocumentID").c_str()).set_value(document_id.c_str());
+    }
+    if (!has_instance_id) {
+        const std::string prefix = XmlEnsurePrefix(first, kXmpMmNs, "xmpMM");
+        first.append_attribute((prefix + ":InstanceID").c_str()).set_value(instance_id.c_str());
+    }
+    if (!has_version_id) {
+        const std::string prefix = XmlEnsurePrefix(first, kXmpMmNs, "xmpMM");
+        first.append_attribute((prefix + ":VersionID").c_str()).set_value("1");
+    }
+    if (!has_rendition_class) {
+        const std::string prefix = XmlEnsurePrefix(first, kXmpMmNs, "xmpMM");
+        first.append_attribute((prefix + ":RenditionClass").c_str()).set_value("default");
+    }
+    XmlEnsureDcTitle(first);
     return true;
 }
 #endif
@@ -923,6 +1094,39 @@ void UpdateOrCreatePdfxMetadata(QPDF* qpdf, const char* version, const char* con
     root.replaceKey("/Metadata", metadata);
 }
 
+// PDF/X requires a document title and dated /Info entries, and Kura also
+// requires /Trapped to be the name /True or /False. Preserve existing values
+// when they are usable; otherwise supply the PDF/X defaults.
+void EnsurePdfxDocInfo(QPDF* qpdf, const char* version) {
+    QPDFObjectHandle info = qpdf->getTrailer().getKey("/Info");
+    if (!info.isDictionary()) info = QPDFObjectHandle::newDictionary();
+    if (!info.isIndirect()) info = qpdf->makeIndirectObject(info);
+
+    QPDFObjectHandle gts = info.getKey("/GTS_PDFXVersion");
+    if (!gts.isString() || gts.getStringValue().empty()) {
+        info.replaceKey("/GTS_PDFXVersion", QPDFObjectHandle::newUnicodeString(version));
+    }
+    QPDFObjectHandle title = info.getKey("/Title");
+    if (!title.isString() || title.getStringValue().empty()) {
+        info.replaceKey("/Title", QPDFObjectHandle::newUnicodeString("Untitled document"));
+    }
+    const std::string now = PdfDateNow();
+    QPDFObjectHandle created = info.getKey("/CreationDate");
+    if (!created.isString() || created.getStringValue().empty()) {
+        info.replaceKey("/CreationDate", QPDFObjectHandle::newUnicodeString(now));
+    }
+    QPDFObjectHandle modified = info.getKey("/ModDate");
+    if (!modified.isString() || modified.getStringValue().empty()) {
+        info.replaceKey("/ModDate", QPDFObjectHandle::newUnicodeString(now));
+    }
+    QPDFObjectHandle trapped = info.getKey("/Trapped");
+    if (!trapped.isName()
+        || (trapped.getName() != "/True" && trapped.getName() != "/False")) {
+        info.replaceKey("/Trapped", QPDFObjectHandle::newName("/False"));
+    }
+    qpdf->getTrailer().replaceKey("/Info", info);
+}
+
 std::shared_ptr<Buffer> InjectPdfx(const uint8_t* input, size_t input_len, const uint8_t* icc,
                                    size_t icc_len, const char* version, const char* conformance,
                                    const char* condition_identifier, const char* info) {
@@ -932,6 +1136,7 @@ std::shared_ptr<Buffer> InjectPdfx(const uint8_t* input, size_t input_len, const
         "/OutputIntents",
         MergeOutputIntents(qpdf.get(), icc, icc_len, "GTS_PDFX", condition_identifier, info));
     UpdateOrCreatePdfxMetadata(qpdf.get(), version, conformance);
+    EnsurePdfxDocInfo(qpdf.get(), version);
 
     QPDFWriter writer{*qpdf};
     ConfigurePdfxWriter(writer, version);
@@ -1298,6 +1503,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_pdfx_file(const char* in_path, const char* 
                 "/OutputIntents", MergeOutputIntents(qpdf.get(), icc, static_cast<size_t>(icc_len),
                                                      "GTS_PDFX", condition_identifier, info));
             UpdateOrCreatePdfxMetadata(qpdf.get(), version, conformance);
+            EnsurePdfxDocInfo(qpdf.get(), version);
             QPDFWriter writer{*qpdf};
             ConfigurePdfxWriter(writer, version);
             writer.setOutputFilename(target.c_str());
