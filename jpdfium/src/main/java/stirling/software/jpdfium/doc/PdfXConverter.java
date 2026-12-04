@@ -17,8 +17,10 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  *
  * <p>This is <strong>not a PDF/X validator</strong>. It does not check or repair
  * embedded fonts, trim/art boxes, trapping, /ID, or all remaining RGB content.
- * It rejects transparency for standards that forbid it and leaves the rest to
- * an external preflight (veraPDF or Acrobat) before claiming PDF/X conformance;
+ * PDF/X-4 output keeps live transparency, page content, annotations and
+ * document metadata; transparency is rejected only for PDF/X versions whose
+ * specification forbids it. The rest is left to an external preflight
+ * (veraPDF or Acrobat) before claiming PDF/X conformance;
  * {@link #checkMetadata(byte[], PdfXOptions)} only checks the intent/ICC/version
  * wiring written here.
  */

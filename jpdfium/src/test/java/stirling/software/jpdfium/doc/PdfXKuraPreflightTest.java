@@ -1,12 +1,17 @@
 package stirling.software.jpdfium.doc;
 
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDMetadata;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
+import org.apache.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -60,6 +65,21 @@ class PdfXKuraPreflightTest {
         PdfXConverter.checkMetadata(Files.readAllBytes(output), options);
 
         try (PDDocument pdfbox = Loader.loadPDF(output.toFile())) {
+            assertEquals(1, pdfbox.getNumberOfPages(), "page count changed");
+            assertNotNull(pdfbox.getDocumentCatalog().getDocumentOutline(),
+                    "bookmarks were dropped");
+            boolean keepsTransparency = false;
+            for (COSName name : pdfbox.getPage(0).getResources().getExtGStateNames()) {
+                PDExtendedGraphicsState state =
+                        pdfbox.getPage(0).getResources().getExtGState(name);
+                Float alpha = state.getNonStrokingAlphaConstant();
+                if (alpha != null && Math.abs(alpha - 0.5f) < 0.01f) {
+                    keepsTransparency = true;
+                }
+            }
+            assertTrue(keepsTransparency,
+                    "PDF/X-4 transparency was flattened or dropped (ca=0.5 missing)");
+
             PDDocumentInformation information = pdfbox.getDocumentInformation();
             assertEquals("Untitled document", information.getTitle());
             assertNotNull(information.getCreationDate(), "/CreationDate missing");
@@ -109,7 +129,22 @@ class PdfXKuraPreflightTest {
                     cs.addRect(10 + col * 50, 180 - row * 50, 40, 40);
                     cs.fill();
                 }
+                // PDF/X-4 permits transparency; conversion must not flatten it.
+                PDExtendedGraphicsState alpha = new PDExtendedGraphicsState();
+                alpha.setNonStrokingAlphaConstant(0.5f);
+                cs.setGraphicsStateParameters(alpha);
+                cs.setNonStrokingColor(0f, 0f, 0f);
+                cs.addRect(10, 10, 40, 40);
+                cs.fill();
             }
+            PDDocumentOutline outline = new PDDocumentOutline();
+            PDOutlineItem item = new PDOutlineItem();
+            item.setTitle("Page 1");
+            PDPageFitDestination destination = new PDPageFitDestination();
+            destination.setPage(page);
+            item.setDestination(destination);
+            outline.addLast(item);
+            doc.getDocumentCatalog().setDocumentOutline(outline);
             doc.save(input.toFile());
         }
     }
