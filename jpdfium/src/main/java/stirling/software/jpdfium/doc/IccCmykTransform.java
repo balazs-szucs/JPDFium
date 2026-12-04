@@ -14,6 +14,9 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * <p>The profile is sampled once into a 33x33x33 RGB lookup table. Both vector
  * colours and image pixels go through that same table, so an sRGB fill and an
  * sRGB image pixel with identical components produce identical ink values.
+ * The JDK selects the relative-colorimetric B2A1 table for {@code fromCIEXYZ};
+ * this class swaps in the perceptual B2A0 table so RGB conversions use the
+ * same intent a PDF/X press condition is normally proofed with.
  *
  * <p>Instances are immutable after construction and can be shared between
  * threads. The one-entry source-profile cache is process-wide; it is bounded
@@ -42,7 +45,7 @@ final class IccCmykTransform {
         validateIccStructure(iccProfile);
         ICC_Profile profile;
         try {
-            profile = ICC_Profile.getInstance(iccProfile);
+            profile = ICC_Profile.getInstance(perceptualProfile(iccProfile));
         } catch (IllegalArgumentException e) {
             throw new JPDFiumException("Invalid ICC profile: " + e.getMessage(), e);
         }
@@ -173,6 +176,39 @@ final class IccCmykTransform {
 
     private static int index(int r, int g, int b) {
         return (((r * LUT_GRID) + g) * LUT_GRID + b) * 4;
+    }
+
+    /**
+     * Return a copy with the B2A0 and B2A1 payloads swapped. The JDK's
+     * fromCIEXYZ path selects the B2A1 table; the swap makes it use the
+     * profile's perceptual B2A0 table, matching the Kura default conversion.
+     */
+    private static byte[] perceptualProfile(byte[] icc) {
+        byte[] copy = icc.clone();
+        ByteBuffer buffer = ByteBuffer.wrap(copy);
+        int tagCount = buffer.getInt(128);
+        int b2a0 = -1;
+        int b2a1 = -1;
+        for (int i = 0; i < tagCount; i++) {
+            int entry = 132 + i * 12;
+            int signature = buffer.getInt(entry);
+            if (signature == 0x42324130) { // B2A0
+                b2a0 = entry;
+            } else if (signature == 0x42324131) { // B2A1
+                b2a1 = entry;
+            }
+        }
+        if (b2a0 >= 0 && b2a1 >= 0) {
+            int offset0 = buffer.getInt(b2a0 + 4);
+            int size0 = buffer.getInt(b2a0 + 8);
+            int offset1 = buffer.getInt(b2a1 + 4);
+            int size1 = buffer.getInt(b2a1 + 8);
+            buffer.putInt(b2a0 + 4, offset1);
+            buffer.putInt(b2a0 + 8, size1);
+            buffer.putInt(b2a1 + 4, offset0);
+            buffer.putInt(b2a1 + 8, size0);
+        }
+        return copy;
     }
 
     /**
