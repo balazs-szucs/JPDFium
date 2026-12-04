@@ -212,9 +212,12 @@ if (PdfColorConverter.supportsColorSpace(PdfColorConverter.ColorSpace.CMYK)) {
   only intents of the same subtype are replaced. Recheck rendering after
   changing the print condition.
 
-`PdfXConverter` applies PDF/X-3/-4 metadata and output intents through
-`applyMetadata`. It is not a PDF/X validator or a converter for PDF/X-1a/6; it
-rejects transparency for standards that forbid it but does not flatten it.
+`PdfXConverter` applies PDF/X-1a/-3/-4 metadata and output intents through
+`applyMetadata`. It is not a PDF/X validator or a converter for PDF/X-6. It
+keeps transparency for every standard and does not flatten it; PDF/X-1a and
+PDF/X-3 formally forbid transparency, so transparent output labelled with
+those standards is not conformant. Use PDF/X-4 when transparent output must
+also be conformant.
 Supply a real printing-condition ICC for production output; the bundled compact
 profile is only a fallback. Run veraPDF or Acrobat preflight before claiming
 compliance.

@@ -115,6 +115,55 @@ class PdfXKuraPreflightTest {
                         verdict, rc), StandardCharsets.UTF_8);
     }
 
+    @Test
+    void pdfx3TransparencyKuraReport() throws Exception {
+        transparencyPreflight(PdfXStandard.PDF_X_3, "x3", "pdfx3-transparent");
+    }
+
+    @Test
+    void pdfx1aTransparencyKuraReport() throws Exception {
+        transparencyPreflight(PdfXStandard.PDF_X_1A, "x1a", "pdfx1a-transparent");
+    }
+
+    private static void transparencyPreflight(PdfXStandard standard, String level, String stem)
+            throws Exception {
+        String kuraBin = System.getenv("KURA_BIN");
+        String iccPath = System.getenv("KURA_ICC");
+        assumeTrue(kuraBin != null && !kuraBin.isBlank(), "KURA_BIN not set");
+        assumeTrue(iccPath != null && !iccPath.isBlank(), "KURA_ICC not set");
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+
+        Files.createDirectories(DIR);
+        Path input = DIR.resolve(stem + "-input.pdf");
+        Path output = DIR.resolve(stem + ".pdf");
+        Path report = DIR.resolve("kura-check-" + stem + ".txt");
+        writePatches(input);
+
+        PdfXOptions options = PdfXOptions.builder()
+                .standard(standard)
+                .outputIntentProfile(Files.readAllBytes(Path.of(iccPath)))
+                .conditionIdentifier("FOGRA39")
+                .info("Coated FOGRA39")
+                .build();
+        PdfXConverter.applyMetadata(input, output, options);
+
+        List<String> command = new ArrayList<>(List.of(
+                kuraBin, "--check", "--level", level,
+                "--report", report.toString(),
+                output.toString()));
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.redirectErrorStream(true);
+        Process process = pb.start();
+        String log = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int rc = process.waitFor();
+        String summary = String.join(" ", command) + "\nexit=" + rc + "\n" + log;
+        Files.writeString(DIR.resolve("kura-check-" + stem + ".log"), summary,
+                StandardCharsets.UTF_8);
+        System.out.print(summary);
+        assertTrue(rc == 0 || rc == 1,
+                "Kura rejected " + standard + " instead of preflighting it: " + log);
+    }
+
     private static void writePatches(Path input) throws IOException {
         try (PDDocument doc = new PDDocument()) {
             PDPage page = new PDPage(new PDRectangle(320, 220));

@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import stirling.software.jpdfium.PdfDocument;
-import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
@@ -17,10 +16,12 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  *
  * <p>This is <strong>not a PDF/X validator</strong>. It does not check or repair
  * embedded fonts, trim/art boxes, trapping, /ID, or all remaining RGB content.
- * PDF/X-4 output keeps live transparency, page content, annotations and
- * document metadata; transparency is rejected only for PDF/X versions whose
- * specification forbids it. The rest is left to an external preflight
- * (veraPDF or Acrobat) before claiming PDF/X conformance;
+ * Output keeps live transparency, page content, annotations and document
+ * metadata for every standard. PDF/X-1a and PDF/X-3 formally forbid
+ * transparency, so a transparent file labelled with those standards is not
+ * conformant even though the content is preserved; use PDF/X-4 when the
+ * output must be both transparent and conformant. The rest is left to an
+ * external preflight (veraPDF or Acrobat) before claiming PDF/X conformance;
  * {@link #checkMetadata(byte[], PdfXOptions)} only checks the intent/ICC/version
  * wiring written here.
  */
@@ -98,7 +99,7 @@ public final class PdfXConverter {
         PdfXStandard standard = options.standard();
         if (!supports(standard)) {
             throw new JPDFiumException("PDF/X metadata is not supported for " + standard
-                    + " (supported: PDF/X-3 and PDF/X-4)");
+                    + " (supported: PDF/X-1a, PDF/X-3 and PDF/X-4)");
         }
         if (!isSupported()) {
             throw new JPDFiumException("PDF/X metadata application requires vector CMYK support,"
@@ -109,26 +110,8 @@ public final class PdfXConverter {
             throw new JPDFiumException("PDF/X metadata requires an output intent ICC profile");
         }
         validateCmykProfile(profile);
-        requireNoTransparency(doc, standard);
         if (options.convertColors()) {
             PdfColorConverter.convert(doc, options.colorOptions());
-        }
-    }
-
-    /**
-     * Reject transparent page content for standards whose PDF version forbids
-     * it. Package-private so the read-only probe can be tested without a
-     * native CMYK build.
-     */
-    static void requireNoTransparency(PdfDocument doc, PdfXStandard standard) {
-        if (standard.allowsTransparency()) return;
-        for (int i = 0; i < doc.pageCount(); i++) {
-            try (PdfPage page = doc.page(i)) {
-                if (PdfPageObjects.hasTransparencyStrict(page.rawHandleForRead())) {
-                    throw new JPDFiumException(standard + " forbids transparency;"
-                            + " page " + i + " requires flattening");
-                }
-            }
         }
     }
 
@@ -156,7 +139,7 @@ public final class PdfXConverter {
         if (options == null || !supports(options.standard())) {
             throw new JPDFiumException("PDF/X metadata is not supported for "
                     + (options == null ? "null" : options.standard())
-                    + " (supported: PDF/X-3 and PDF/X-4)");
+                    + " (supported: PDF/X-1a, PDF/X-3 and PDF/X-4)");
         }
     }
 

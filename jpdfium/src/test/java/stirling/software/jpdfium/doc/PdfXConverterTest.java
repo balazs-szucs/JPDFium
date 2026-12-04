@@ -286,11 +286,26 @@ class PdfXConverterTest {
     }
 
     @Test
+    void pdfx1aUsesItsOwnGtsNames() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        byte[] icc = findCmykProfile().orElse(null);
+        assumeTrue(icc != null, "no CMYK ICC profile available on this machine");
+
+        byte[] input = Files.readAllBytes(resource("/pdfs/general/minimal.pdf"));
+        PdfXOptions options = PdfXOptions.builder()
+                .standard(PdfXStandard.PDF_X_1A)
+                .outputIntentProfile(icc)
+                .conditionIdentifier("FOGRA39")
+                .build();
+        byte[] out = PdfXConverter.applyMetadata(input, options);
+        String text = new String(out, StandardCharsets.ISO_8859_1);
+        assertTrue(text.contains("PDF/X-1a:2003"), "PDF/X-1a GTS version missing");
+        assertTrue(text.contains("GTS_PDFXConformance"), "PDF/X-1a conformance missing");
+        PdfXConverter.checkMetadata(out, options);
+    }
+
+    @Test
     void unsupportedStandardsFailBeforeTouchingTheDocument() throws Exception {
-        JPDFiumException ex1A = assertThrows(JPDFiumException.class,
-                () -> PdfXConverter.applyMetadata(new byte[] {1, 2, 3},
-                        PdfXOptions.builder().standard(PdfXStandard.PDF_X_1A).build()));
-        assertTrue(ex1A.getMessage().contains("not supported"), ex1A.getMessage());
         JPDFiumException ex6 = assertThrows(JPDFiumException.class,
                 () -> PdfXConverter.applyMetadata(new byte[] {1, 2, 3},
                         PdfXOptions.builder().standard(PdfXStandard.PDF_X_6).build()));
@@ -413,41 +428,43 @@ class PdfXConverterTest {
                     "PDFium's page-level flag does not report /ca 0.5; this is the regression");
             assertTrue(PdfPageObjects.hasTransparencyStrict(page.rawHandleForRead()),
                     "strict probe must see constant alpha in the object graphics state");
-            JPDFiumException error = assertThrows(JPDFiumException.class,
-                    () -> PdfXConverter.requireNoTransparency(doc, PdfXStandard.PDF_X_3));
-            assertTrue(error.getMessage().contains("forbids transparency"), error.getMessage());
-            assertTrue(error.getMessage().contains("page 0"), error.getMessage());
             assertFalse(doc.isContentModified(),
                     "a read-only transparency probe must not mark the document modified");
         }
     }
 
     @Test
-    void pdfx3RejectsConstantAlphaEvenWhenThePageFlagIsClear() throws Exception {
+    void pdfx1aAndX3PreserveConstantAlphaEvenWhenThePageFlagIsClear() throws Exception {
         assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
         byte[] input = pageWithConstantAlpha();
 
-        PdfXOptions options = PdfXOptions.builder()
-                .standard(PdfXStandard.PDF_X_3)
-                .useCompactCmyk()
-                .build();
-        JPDFiumException error = assertThrows(JPDFiumException.class,
-                () -> PdfXConverter.applyMetadata(input, options));
-        assertTrue(error.getMessage().contains("forbids transparency"), error.getMessage());
-        assertTrue(error.getMessage().contains("page 0"), error.getMessage());
+        for (PdfXStandard standard : List.of(PdfXStandard.PDF_X_1A, PdfXStandard.PDF_X_3)) {
+            PdfXOptions options = PdfXOptions.builder()
+                    .standard(standard)
+                    .useCompactCmyk()
+                    .build();
+            byte[] output = PdfXConverter.applyMetadata(input, options);
+            PdfXConverter.checkMetadata(output, options);
+            try (PDDocument pdfbox = Loader.loadPDF(output)) {
+                boolean keepsAlpha = false;
+                for (COSName name : pdfbox.getPage(0).getResources().getExtGStateNames()) {
+                    PDExtendedGraphicsState state =
+                            pdfbox.getPage(0).getResources().getExtGState(name);
+                    Float alpha = state.getNonStrokingAlphaConstant();
+                    if (alpha != null && Math.abs(alpha - 0.5f) < 0.01f) keepsAlpha = true;
+                }
+                assertTrue(keepsAlpha, standard + " must preserve /ca 0.5");
+            }
+        }
     }
 
     @Test
     void transparencyProbeDoesNotMarkTheDocumentModified() throws Exception {
         assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
         byte[] input = pageWithConstantAlpha();
-        PdfXOptions options = PdfXOptions.builder()
-                .standard(PdfXStandard.PDF_X_3)
-                .useCompactCmyk()
-                .build();
-        try (PdfDocument doc = PdfDocument.open(input)) {
-            assertThrows(JPDFiumException.class,
-                    () -> PdfXConverter.applyMetadata(doc, options));
+        try (PdfDocument doc = PdfDocument.open(input);
+                PdfPage page = doc.page(0)) {
+            assertTrue(PdfPageObjects.hasTransparencyStrict(page.rawHandleForRead()));
             assertFalse(doc.isContentModified(),
                     "a read-only transparency preflight must not mark the document modified");
         }
