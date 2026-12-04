@@ -15,8 +15,8 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * colours and image pixels go through that same table, so an sRGB fill and an
  * sRGB image pixel with identical components produce identical ink values.
  * The JDK selects the relative-colorimetric B2A1 table for {@code fromCIEXYZ};
- * this class swaps in the perceptual B2A0 table so RGB conversions use the
- * same intent a PDF/X press condition is normally proofed with.
+ * this class applies black point compensation on that table, matching the
+ * LittleCMS/Kura default conversion rather than LittleCMS's perceptual table.
  *
  * <p>Instances are immutable after construction and can be shared between
  * threads. The one-entry source-profile cache is process-wide; it is bounded
@@ -30,6 +30,11 @@ final class IccCmykTransform {
     private static final int LUT_LAST = LUT_GRID - 1;
     private static final int LUT_BYTES = LUT_GRID * LUT_GRID * LUT_GRID * 4;
 
+    /** ICC D50 PCS white, the anchor for LittleCMS-style BPC. */
+    private static final float D50_X = 0.9642f;
+    private static final float D50_Y = 1.0f;
+    private static final float D50_Z = 0.8249f;
+
     private static final Object SOURCE_CACHE_LOCK = new Object();
     private static byte[] cachedSourceIcc;
     private static int cachedSourceComponents;
@@ -39,23 +44,66 @@ final class IccCmykTransform {
     private final ICC_ColorSpace cmyk;
     private final byte[] lut = new byte[LUT_BYTES];
     private final float[] rgb = new float[3];
+    private final float[] bpcScale = new float[3];
+    private final float[] bpcOffset = new float[3];
 
     /** Build from a 4-component CMYK ICC profile. */
     IccCmykTransform(byte[] iccProfile) {
         validateIccStructure(iccProfile);
-        ICC_Profile profile;
+        ICC_ColorSpace relative;
+        ICC_ColorSpace perceptual;
         try {
-            profile = ICC_Profile.getInstance(perceptualProfile(iccProfile));
+            relative = new ICC_ColorSpace(ICC_Profile.getInstance(iccProfile));
+            perceptual = new ICC_ColorSpace(
+                    ICC_Profile.getInstance(perceptualProfile(iccProfile)));
         } catch (IllegalArgumentException e) {
             throw new JPDFiumException("Invalid ICC profile: " + e.getMessage(), e);
         }
-        int components = profile.getNumComponents();
-        if (components != 4 || profile.getColorSpaceType() != ColorSpace.TYPE_CMYK) {
+        if (relative.getNumComponents() != 4
+                || relative.getType() != ColorSpace.TYPE_CMYK) {
             throw new JPDFiumException("ICC profile is not a CMYK profile (components="
-                    + components + "); expected 4");
+                    + relative.getNumComponents() + "); expected 4");
         }
-        this.cmyk = new ICC_ColorSpace(profile);
+        this.cmyk = relative;
+        configureBlackPointCompensation(destinationBlackPoint(perceptual, relative));
         buildLut();
+    }
+
+    private void configureBlackPointCompensation(float[] destBlack) {
+        float[] d50 = {D50_X, D50_Y, D50_Z};
+        for (int i = 0; i < 3; i++) {
+            // LittleCMS maps the source black point to the destination black
+            // point while holding D50 fixed:
+            //   a = (bpOut - D50) / (bpIn - D50)
+            //   b = -D50 * (bpOut - bpIn) / (bpIn - D50)
+            // sRGB's relative black point is zero, so bpIn = 0.
+            float denominator = -d50[i];
+            bpcScale[i] = (destBlack[i] - d50[i]) / denominator;
+            bpcOffset[i] = -d50[i] * destBlack[i] / denominator;
+        }
+    }
+
+    /**
+     * Adobe/LittleCMS output black point: Lab(0,0,0) through the perceptual
+     * B2A0 table, then back through the relative A2B1 table, clipped to L* 50
+     * and forced neutral. This reproduces cmsDetectDestinationBlackPoint().
+     */
+    private static float[] destinationBlackPoint(ICC_ColorSpace perceptual,
+                                                 ICC_ColorSpace relative) {
+        float[] device = perceptual.fromCIEXYZ(new float[] {0f, 0f, 0f});
+        float[] xyz = relative.toCIEXYZ(device);
+        double[] lab = xyzToLab(xyz[0], xyz[1], xyz[2]);
+        if (lab[0] > 50) lab[0] = 50;
+        if (lab[0] < 0) lab[0] = 0;
+        lab[1] = 0;
+        lab[2] = 0;
+        return labToXyz(lab[0], lab[1], lab[2]);
+    }
+
+    private void applyBlackPointCompensation(float[] xyz) {
+        for (int i = 0; i < 3; i++) {
+            xyz[i] = xyz[i] * bpcScale[i] + bpcOffset[i];
+        }
     }
 
     private void buildLut() {
@@ -66,7 +114,9 @@ final class IccCmykTransform {
                 rgb[1] = g / (float) LUT_LAST;
                 for (int b = 0; b < LUT_GRID; b++) {
                     rgb[2] = b / (float) LUT_LAST;
-                    float[] device = cmyk.fromCIEXYZ(srgb.toCIEXYZ(rgb));
+                    float[] xyz = srgb.toCIEXYZ(rgb);
+                    applyBlackPointCompensation(xyz);
+                    float[] device = cmyk.fromCIEXYZ(xyz);
                     for (int c = 0; c < 4; c++) {
                         lut[index++] = (byte) clamp255(device[c]);
                     }
@@ -97,6 +147,7 @@ final class IccCmykTransform {
             // Gray and CMYK source profiles already carry ink information.
             // Round-tripping them through sRGB would turn a pure K black into
             // four-colour black, so map directly into the target profile.
+            applyBlackPointCompensation(xyz);
             float[] device = cmyk.fromCIEXYZ(xyz);
             for (int i = 0; i < 4; i++) {
                 out[i] = clamp255(device[i]);
@@ -178,10 +229,42 @@ final class IccCmykTransform {
         return (((r * LUT_GRID) + g) * LUT_GRID + b) * 4;
     }
 
+    private static double labF(double t) {
+        final double epsilon = 216.0 / 24389.0;
+        final double kappa = 24389.0 / 27.0;
+        return t > epsilon ? Math.cbrt(t) : (kappa * t + 16.0) / 116.0;
+    }
+
+    private static double labInverseF(double t) {
+        final double epsilon = 216.0 / 24389.0;
+        final double kappa = 24389.0 / 27.0;
+        double cube = t * t * t;
+        return cube > epsilon ? cube : (116.0 * t - 16.0) / kappa;
+    }
+
+    private static double[] xyzToLab(float x, float y, float z) {
+        double fx = labF(x / D50_X);
+        double fy = labF(y / D50_Y);
+        double fz = labF(z / D50_Z);
+        return new double[] {116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)};
+    }
+
+    private static float[] labToXyz(double l, double a, double b) {
+        double fy = (l + 16.0) / 116.0;
+        double fx = fy + a / 500.0;
+        double fz = fy - b / 200.0;
+        return new float[] {
+            (float) (D50_X * labInverseF(fx)),
+            (float) (D50_Y * labInverseF(fy)),
+            (float) (D50_Z * labInverseF(fz))
+        };
+    }
+
     /**
      * Return a copy with the B2A0 and B2A1 payloads swapped. The JDK's
-     * fromCIEXYZ path selects the B2A1 table; the swap makes it use the
-     * profile's perceptual B2A0 table, matching the Kura default conversion.
+     * fromCIEXYZ path selects the B2A1 table; the swap exposes the perceptual
+     * B2A0 table, which {@link #destinationBlackPoint} needs for the round trip
+     * LittleCMS uses to detect the output black point.
      */
     private static byte[] perceptualProfile(byte[] icc) {
         byte[] copy = icc.clone();

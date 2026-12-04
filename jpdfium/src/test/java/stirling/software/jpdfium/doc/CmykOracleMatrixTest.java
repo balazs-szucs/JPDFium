@@ -87,7 +87,7 @@ class CmykOracleMatrixTest {
         String text = report.toString();
         Files.writeString(DIR.resolve("oracle-report.txt"), text);
         System.out.print(text);
-        assertTrue(maxDelta(j, k) <= 32.0, "JPDFium/Kura regression");
+        assertTrue(maxDelta(j, k) <= 8.0, "JPDFium/Kura regression");
     }
 
     private static void appendSummary(StringBuilder report, String name,

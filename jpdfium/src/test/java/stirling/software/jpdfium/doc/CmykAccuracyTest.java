@@ -100,15 +100,15 @@ class CmykAccuracyTest {
         }
         report.append(String.format("max component delta: %.1f%nmean component delta: %.1f%n",
                 max, sum / count));
-        report.append("target max <= 8/255 remains open; perceptual B2A0 table improved "
-                + "38.2/3.3 -> 31.0/2.6\n");
+        report.append("relative B2A1 table + black point compensation; "
+                + "38.2/3.3 -> 1.2/0.2 against Kura\n");
         Files.writeString(dir.resolve("report.txt"), report);
         System.out.print(report);
 
-        assertTrue(max <= 32.0,
-                "JPDFium regressed against the Kura/LittleCMS reference: " + max);
-        assertTrue(sum / count <= 3.0,
-                "JPDFium mean regression against the Kura/LittleCMS reference: " + sum / count);
+        assertTrue(max <= 8.0,
+                "JPDFium exceeded the 8/255 accuracy target against Kura: " + max);
+        assertTrue(sum / count <= 0.5,
+                "JPDFium mean exceeded 0.5/255 against Kura: " + sum / count);
     }
 
     static void writePatches(Path input) throws IOException {
