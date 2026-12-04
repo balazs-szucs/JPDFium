@@ -1,6 +1,7 @@
 package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.DocBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
@@ -82,6 +83,7 @@ public final class NUpLayout {
      * @throws RuntimeException if PDFium fails to produce the layout
      */
     public byte[] toBytes() {
+        validatePageTree();
         return PdfPageImporter.importNPagesToOne(
                 doc.rawHandleForRead(), outputWidth, outputHeight, cols, rows);
     }
@@ -107,6 +109,7 @@ public final class NUpLayout {
      */
     public void saveTo(OutputStream out) throws IOException {
         if (out == null) throw new IllegalArgumentException("out must not be null");
+        validatePageTree();
         if (PageImportBindings.FPDF_ImportNPagesToOne == null
                 || DocBindings.FPDF_SaveAsCopy == null
                 || DocBindings.FPDF_CloseDocument == null) {
@@ -154,6 +157,30 @@ public final class NUpLayout {
         });
         if (failure[0] != null) throw failure[0];
         if (ioFailure[0] != null) throw ioFailure[0];
+    }
+
+    /**
+     * Fail before PDFium's N-up exporter walks a malformed page tree.
+     * FPDF_ImportNPagesToOne constructs CPDF_Page objects internally and aborts
+     * on invalid page dictionaries; loading each page through the bridge first
+     * keeps that validation on the safe side of the native boundary.
+     */
+    private void validatePageTree() {
+        int pageCount = doc.pageCount();
+        if (pageCount <= 0) {
+            throw new JPDFiumException("N-up requires at least one readable page");
+        }
+        for (int i = 0; i < pageCount; i++) {
+            try (PdfPage page = doc.page(i)) {
+                if (page == null) {
+                    throw new JPDFiumException("N-up page " + i + " is unreadable");
+                }
+            } catch (JPDFiumException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new JPDFiumException("N-up page " + i + " is unreadable", e);
+            }
+        }
     }
 
     private static void streamSaveAsCopy(MemorySegment nupDoc, OutputStream out,
