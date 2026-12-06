@@ -125,6 +125,8 @@ Verify that your runtime classpath, application distribution, or container inclu
 
 Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<platform>` adds those image formats. Bundled vips natives are published for Linux (glibc), macOS, and Windows. FreeBSD x64 is prebuild-only until its asset is pinned for release.
 
+Optional: `com.stirling:jpdfium-icc` adds open fallback ICC profiles and discovery of installed professional CMYK/RGB profiles. See [installation](docs/installation.md#optional-icc-profiles).
+
 ## Editing and thread safety
 
 `redactPattern` removes matched page content and audits extracted page text. The audit does not inspect metadata or form field values. Optional sanitization removes additional document data on save. See [redaction and sanitization](docs/editing.md#redaction) for the scope and limitations.

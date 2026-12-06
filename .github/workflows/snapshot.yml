@@ -1043,6 +1043,7 @@ jobs:
             :jpdfium:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-bom:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-spring:publishAllPublicationsToCentralPortalRepository \
+            :jpdfium-icc:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-natives:jpdfium-natives-linux-x64:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-natives:jpdfium-natives-linux-arm64:publishAllPublicationsToCentralPortalRepository \
             :jpdfium-natives:jpdfium-natives-linux-musl-x64:publishAllPublicationsToCentralPortalRepository \

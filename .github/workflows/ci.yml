@@ -107,7 +107,7 @@ jobs:
         run: bash native/build-stub.sh
 
       - name: Compile main and test sources
-        run: ./gradlew :jpdfium:compileJava :jpdfium:compileTestJava :jpdfium:processResources :jpdfium-vips:compileJava :jpdfium-vips:compileTestJava :jpdfium-vips:processResources --no-daemon --stacktrace
+        run: ./gradlew :jpdfium:compileJava :jpdfium:compileTestJava :jpdfium:processResources :jpdfium-icc:compileJava :jpdfium-icc:compileTestJava :jpdfium-icc:processResources :jpdfium-vips:compileJava :jpdfium-vips:compileTestJava :jpdfium-vips:processResources --no-daemon --stacktrace
 
       - name: Full JDK with jmods for ProGuard
         if: runner.os == 'Linux'
@@ -215,7 +215,7 @@ jobs:
         run: bash native/build-stub.sh
 
       - name: Run Unit Tests
-        run: ./gradlew :jpdfium:test --no-daemon --stacktrace
+        run: ./gradlew :jpdfium:test :jpdfium-icc:test --no-daemon --stacktrace
 
   # -------------------------------------------------------------------------
   # Job 2b: Natural upstream libvips and Stirling-PDF downstream integration

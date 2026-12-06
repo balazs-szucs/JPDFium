@@ -18,6 +18,7 @@ Java 25 is the version JPDFium is built and tested against. Earlier releases are
 | `com.stirling:jpdfium-bom` | Bill of materials. Pins a consistent version across all modules below. | platform |
 | `com.stirling:jpdfium-natives-<platform>` | Prebuilt PDFium binaries for one platform. | runtime |
 | `com.stirling:jpdfium-vips` | Optional libvips image codec for additional formats. | runtime |
+| `com.stirling:jpdfium-icc` | Optional ICC profile discovery and open fallback profiles. | runtime |
 | `com.stirling:jpdfium-natives-vips-<platform>` | Prebuilt libvips binaries for one platform. | runtime |
 | `com.stirling:jpdfium-spring` | Property holders for Spring Boot applications. No auto-configuration yet. | compile |
 
@@ -117,6 +118,24 @@ Binding the properties does not configure JPDFium. Application code has to apply
 Add `com.stirling:jpdfium-vips` and the matching `jpdfium-natives-vips-<platform>` module to read and write WebP, HEIC, AVIF, JXL, and JPEG 2000. Without them, JPDFium uses `javax.imageio` and supports whatever your JDK supports. See [images.md](images.md).
 
 The vips native artifacts are published for Linux x64 and arm64, macOS x64 and arm64, and Windows x64 and arm64. FreeBSD x64 is produced by the Prebuild libvips workflow and joins the release matrix once its prebuild asset is pinned.
+
+## Optional ICC profiles
+
+Add `com.stirling:jpdfium-icc` to expose `IccProfiles`. The module bundles
+JDK-generated sRGB, linear RGB, gray and XYZ profiles plus the MIT-licensed
+`JPDFium Compact CMYK` fallback. It also discovers installed profiles from the
+standard macOS, Windows, and Linux colour directories, which is how professional
+press profiles such as ECI FOGRA, SWOP, and JapanColor become available without
+redistributing them.
+
+```java
+var cmyk = IccProfiles.cmyk();       // bundled + installed, four-channel only
+var fogra = IccProfiles.find("FOGRA39");
+```
+
+Set `JPDFIUM_ICC_PATH` to a platform-separated list of additional directories.
+Profiles are validated before they enter the registry; unreadable files are
+skipped so one broken installation cannot hide the rest.
 
 ## Verifying the installation
 

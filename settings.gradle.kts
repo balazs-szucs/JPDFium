@@ -20,6 +20,7 @@ rootProject.name = "JPDFium"
 
 include(
     "jpdfium",
+    "jpdfium-icc",
     "jpdfium-bom",
     "jpdfium-fuzz",
     "jpdfium-spring",

@@ -651,6 +651,7 @@ jobs:
             :jpdfium:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-bom:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-spring:publishAllPublicationsToGithubPackagesRepository \
+            :jpdfium-icc:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-natives:jpdfium-natives-linux-x64:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-natives:jpdfium-natives-linux-arm64:publishAllPublicationsToGithubPackagesRepository \
             :jpdfium-natives:jpdfium-natives-linux-musl-x64:publishAllPublicationsToGithubPackagesRepository \
