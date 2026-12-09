@@ -498,11 +498,24 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
         os << "\"xref_valid\":false,";
         os << "\"trailer_valid\":false,";
         os << "\"issues\":[{\"message\":\"" << escaped << "\"}]";
+    } catch (...) {
+        // Non-QPDF exceptions (bad_alloc, std::exception from qpdf internals)
+        // must not cross the FFI boundary either.
+        os.str("");
+        os.clear();
+        os << "{";
+        os << "\"status\":\"fatal\",";
+        os << "\"warning_count\":0,";
+        os << "\"page_count\":0,";
+        os << "\"xref_valid\":false,";
+        os << "\"trailer_valid\":false,";
+        os << "\"issues\":[{\"message\":\"inspect failed with unknown error\"}]";
     }
 
     os << "}";
 
     *diagnosticJson = strdup(os.str().c_str());
+    if (!*diagnosticJson) return JPDFIUM_ERR_NATIVE;
     return 0;
 }
 

@@ -565,7 +565,11 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         // Collect matches with character-level indices
         std::vector<TextMatch> matches;
 #ifdef JPDFIUM_HAS_PCRE2
-        collectPcre2Matches(tp, wtext, idxMap, pc, 0.0f, matches);
+        if (!collectPcre2Matches(tp, wtext, idxMap, pc, 0.0f, matches)) {
+            FPDFText_ClosePage(tp);
+            return JPDFIUM_ERR_REDACT_UNVERIFIABLE;  // match limit hit pre-mutation: partial scan
+                                                     // cannot be trusted
+        }
 #else
         (void)wtext;
 #endif
@@ -691,7 +695,17 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         // Padding 0: the audit re-matches the RAW pattern (the pre-redaction
         // padded bboxes were only for cover painting / geometric rules).
 #ifdef JPDFIUM_HAS_PCRE2
-        collectPcre2Matches(audit, wtext2, idxMap2, pc, 0.0f, remaining);
+        if (!collectPcre2Matches(audit, wtext2, idxMap2, pc, 0.0f, remaining) &&
+            remaining.empty()) {
+            // Audit scan incomplete, so survivors cannot be verified.
+            FPDFText_ClosePage(audit);
+            if (epdfOk) {
+                markRedactionIncomplete(pw, appliedRects);
+            } else {
+                markRedactionIncomplete(pw, matches);
+            }
+            return JPDFIUM_ERR_REDACT_INCOMPLETE;
+        }
 #endif
         std::u32string actualFp = survivingFingerprint(audit, n2, wtext2, idxMap2, {});
         FPDFText_ClosePage(audit);
@@ -1050,6 +1064,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 #endif
         int rejectedPatterns = 0;
         int compiledCount = 0;
+        int matchLimitErrors = 0;
 
         for (int32_t wi = 0; wi < wordCount; ++wi) {
             if (words[wi] && pw->core) pw->core->addRedactLiteral(words[wi]);
@@ -1057,10 +1072,15 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 #ifdef JPDFIUM_HAS_PCRE2
         scanPagePatterns(pw->core.get(), tp, wtext, idxMap, words, wordCount, wholeWord != 0,
                          caseSensitive != 0, useRegex != 0, padding, matches, &compiledPatterns,
-                         rejectedPatterns, compiledCount);
+                         rejectedPatterns, compiledCount, matchLimitErrors);
 #endif
         if (matchCount) *matchCount = logicalMatchCount(matches);
 
+        if (matchLimitErrors > 0) {
+            FPDFText_ClosePage(tp);
+            return JPDFIUM_ERR_REDACT_UNVERIFIABLE;  // partial scan pre-mutation: refuse, do not
+                                                     // partly redact
+        }
         if (rejectedPatterns > 0 && compiledCount == 0) {
             FPDFText_ClosePage(tp);
             return JPDFIUM_ERR_INVALID;
@@ -1223,7 +1243,16 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         std::vector<TextMatch>& remaining = t_redactScratch.auditRemaining;
         for (const auto& pc : compiledPatterns) {
             remaining.clear();
-            collectPcre2Matches(audit, wtext2, idxMap2, pc, 0.0f, remaining);
+            bool auditComplete = collectPcre2Matches(audit, wtext2, idxMap2, pc, 0.0f, remaining);
+            if (!auditComplete && remaining.empty()) {
+                FPDFText_ClosePage(audit);
+                if (epdfOk) {
+                    markRedactionIncomplete(pw, appliedRects);
+                } else {
+                    markRedactionIncomplete(pw, matches);
+                }
+                return JPDFIUM_ERR_REDACT_INCOMPLETE;
+            }
             if (!remaining.empty()) {
                 FPDFText_ClosePage(audit);
                 if (epdfOk) {
@@ -1418,9 +1447,14 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
 #ifdef JPDFIUM_HAS_PCRE2
         int rejectedPatterns = 0;
         int compiledCount = 0;
+        int matchLimitErrors = 0;
         scanPagePatterns(pw->core.get(), tp, wtext, idxMap, words, wordCount, wholeWord != 0,
                          caseSensitive != 0, useRegex != 0, padding, matches, nullptr,
-                         rejectedPatterns, compiledCount);
+                         rejectedPatterns, compiledCount, matchLimitErrors);
+        if (matchLimitErrors > 0) {
+            FPDFText_ClosePage(tp);
+            return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
+        }
 #endif
         alignMatchesToGraphemes(tp, unicodeSeq, matches);
 #ifdef JPDFIUM_HAS_HARFBUZZ
@@ -1685,6 +1719,9 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
 // redaction; use jpdfium_doc_save / jpdfium_doc_save_bytes (full save,
 // which drops orphaned revisions) instead.
 int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) noexcept {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
+    *data = nullptr;
+    *len = 0;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     // A redaction that stopped half-way is not savable at all (see
@@ -1713,9 +1750,10 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_INCREMENTAL)) return JPDFIUM_ERR_IO;
 
     size_t sz = bw.buf.size();
-    uint8_t* out = static_cast<uint8_t*>(malloc(sz));
+    uint8_t* out =
+        static_cast<uint8_t*>(malloc(sz ? sz : 1));  // malloc(0) may return NULL != failure
     if (!out) return JPDFIUM_ERR_NATIVE;
-    memcpy(out, bw.buf.data(), sz);
+    if (sz) memcpy(out, bw.buf.data(), sz);
     *data = out;
     *len = static_cast<int64_t>(sz);
     return JPDFIUM_OK;

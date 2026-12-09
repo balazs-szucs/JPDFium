@@ -823,7 +823,7 @@ static void appendMatchChars(CharBoxCache& chars, const std::vector<int>& idxMap
 #ifdef JPDFIUM_HAS_PCRE2
 // Run a compiled PCRE2 pattern over the search buffer -> TextMatch vector.
 // Non-overlapping matches (same iteration model as wsregex_iterator).
-static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
+static bool collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
                                 const std::vector<int>& idxMap, const Pcre2Pattern& pc,
                                 float padding, std::vector<TextMatch>& out) {
     size_t offset = 0;
@@ -831,7 +831,7 @@ static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
         int rc = pcre2_match(pc.code, reinterpret_cast<PCRE2_SPTR>(text.data()), text.size(),
                              offset, 0, pc.md, pc.mctx);
         if (rc == PCRE2_ERROR_NOMATCH) break;
-        if (rc < 0) break;  // error (limit exceeded): report what matched so far
+        if (rc < 0) return false;  // limit/other error: partial matches are not a complete scan
         PCRE2_SIZE* ov = pcre2_get_ovector_pointer(pc.md);
         PCRE2_SIZE start = ov[0];
         PCRE2_SIZE end = ov[1];
@@ -844,13 +844,14 @@ static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
                          padding, out);
         offset = end;
     }
+    return true;
 }
 
-void collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
+bool collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
                          const std::vector<int>& idxMap, const Pcre2Pattern& pc, float padding,
                          std::vector<TextMatch>& out) {
     CharBoxCache chars(textPage);
-    collectPcre2Matches(chars, text, idxMap, pc, padding, out);
+    return collectPcre2Matches(chars, text, idxMap, pc, padding, out);
 }
 
 // Must stay in sync with FastKeywordIndex.isKeywordSpace(), the prefilter that
@@ -926,7 +927,7 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                       bool wholeWord, bool caseSensitive, bool useRegex, float padding,
                       std::vector<TextMatch>& matches,
                       std::vector<Pcre2Pattern>* outCompiledPatterns, int& rejectedPatterns,
-                      int& compiledCount) {
+                      int& compiledCount, int& matchLimitErrors) {
     CharBoxCache chars(tp);
     uint64_t sig = computePatternSignature(words, wordCount, wholeWord, caseSensitive, useRegex);
     std::string key = buildCanonicalKey(words, wordCount, wholeWord, caseSensitive, useRegex);
@@ -971,7 +972,10 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                 int rc = pcre2_match(pc.code, reinterpret_cast<PCRE2_SPTR>(wtext.data()),
                                      wtext.size(), offset, 0, pc.md, pc.mctx);
                 if (rc == PCRE2_ERROR_NOMATCH) break;
-                if (rc < 0) break;
+                if (rc < 0) {
+                    ++matchLimitErrors;
+                    break;
+                }
                 PCRE2_SIZE* ov = pcre2_get_ovector_pointer(pc.md);
                 PCRE2_SIZE start = ov[0];
                 PCRE2_SIZE end = ov[1];
@@ -993,7 +997,8 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                 Pcre2Pattern pc;
                 if (createPatternFromCode(cached->codes[wi], cached->jst, pc)) {
                     compiledCount++;
-                    collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches);
+                    if (!collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches))
+                        ++matchLimitErrors;
                     if (outCompiledPatterns) outCompiledPatterns->push_back(std::move(pc));
                 } else {
                     // Wrapper allocation (match data/context) failed under
@@ -1028,7 +1033,8 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                     pc.jst = sharedJst;
                     pcre2_jit_stack_assign(pc.mctx, nullptr, sharedJst);
                 }
-                collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches);
+                if (!collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches))
+                    ++matchLimitErrors;
                 if (cache) {
                     newCodes.push_back(pc.code);
                     if (!sharedJst && pc.jst) sharedJst = pc.jst;

@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
@@ -175,16 +176,20 @@ public final class PdfDiff {
             pageHeight2 = p2.size().height();
         }
 
+        if (dpi <= 0) throw new IllegalArgumentException("visualDpi must be > 0");
         float pageWidth = Math.max(pageWidth1, pageWidth2);
         float pageHeight = Math.max(pageHeight1, pageHeight2);
-        int bmpW = (int) (pageWidth * dpi / 72.0f);
-        int bmpH = (int) (pageHeight * dpi / 72.0f);
-        if (bmpW <= 0 || bmpH <= 0) return null;
+        long lw = Math.max(1L, (long) Math.floor(pageWidth * (double) dpi / 72.0));
+        long lh = Math.max(1L, (long) Math.floor(pageHeight * (double) dpi / 72.0));
+        if (lw > Integer.MAX_VALUE || lh > Integer.MAX_VALUE
+                || lw > 268_435_456L / lh) {
+            throw new JPDFiumException("visual diff render too large: " + lw + "x" + lh);
+        }
+        int bmpW = (int) lw;
+        int bmpH = (int) lh;
 
         byte[] pixels1 = renderPage(doc1, pageIndex, bmpW, bmpH);
         byte[] pixels2 = renderPage(doc2, pageIndex, bmpW, bmpH);
-
-        if (pixels1 == null || pixels2 == null) return null;
 
         // Find bounding box of different pixels
         int minX = bmpW;
@@ -235,42 +240,36 @@ public final class PdfDiff {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
-                return null;
+                throw new JPDFiumException("FPDFBitmap_Create failed", t);
             }
-            if (bitmap.equals(MemorySegment.NULL)) return null;
+            if (bitmap.equals(MemorySegment.NULL)) {
+                throw new JPDFiumException("FPDFBitmap_Create failed for " + bmpW + "x" + bmpH);
+            }
 
             try {
                 try { RenderBindings.FPDFBitmap_FillRect.invokeExact(bitmap, 0, 0, bmpW, bmpH, 0xFFFFFFFFL); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); throw new JPDFiumException("visual diff render failed", t); }
 
                 int flags = RenderBindings.FPDF_PRINTING;
                 try { RenderBindings.FPDF_RenderPageBitmap.invokeExact(bitmap, rawPage, 0, 0, bmpW, bmpH, 0, flags); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); throw new JPDFiumException("visual diff render failed", t); }
 
                 MemorySegment bufferPtr;
                 try { bufferPtr = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); throw new JPDFiumException("visual diff render failed", t); }
 
                 int stride;
                 try { stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap); }
-                catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    return null;
-                }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); throw new JPDFiumException("visual diff render failed", t); }
 
                 MemorySegment buffer = bufferPtr.reinterpret((long) stride * bmpH);
 
                 // Copy to byte array (stride may differ from bmpW*4)
-                byte[] pixels = new byte[bmpW * bmpH * 4];
+                long packedLen = (long) bmpW * bmpH * 4;
+                if (packedLen > Integer.MAX_VALUE) {
+                    throw new JPDFiumException("visual diff render too large: " + bmpW + "x" + bmpH);
+                }
+                byte[] pixels = new byte[(int) packedLen];
                 for (int y = 0; y < bmpH; y++) {
                     MemorySegment.copy(buffer, ValueLayout.JAVA_BYTE, (long) y * stride,
                             pixels, y * bmpW * 4, bmpW * 4);

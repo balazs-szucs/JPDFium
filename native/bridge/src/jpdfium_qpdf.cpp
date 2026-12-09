@@ -1029,7 +1029,9 @@ QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int
         for (int32_t i = 0; i < count; ++i) {
             const uint8_t* in = inputs[i];
             int64_t len = inputLens[i];
-            if (!in || len <= 0) continue;
+            if (!in || len <= 0) {
+                return {nullptr, "merge input " + std::to_string(i) + " is null or empty"};
+            }
 
             auto src = QPDF::create();
             src->processMemoryFile("merge-src", reinterpret_cast<const char*>(in),
@@ -1166,6 +1168,16 @@ QpdfResult extractPages(std::span<const uint8_t> input, const int32_t* pageIndic
         auto src = QPDF::create();
         src->processMemoryFile("extract-src", reinterpret_cast<const char*>(input.data()),
                                input.size());
+        {
+            int32_t totalPages = static_cast<int32_t>(src->getAllPages().size());
+            for (int32_t i = 0; i < pageCount; ++i) {
+                int32_t idx = pageIndices[i];
+                if (idx < 0 || idx >= totalPages) {
+                    return {nullptr, "extract page index " + std::to_string(idx) +
+                                         " out of range [0," + std::to_string(totalPages) + ")"};
+                }
+            }
+        }
         assemblePages(*src,
                       {{src.get(), std::vector<int32_t>(pageIndices, pageIndices + pageCount)}});
 
@@ -1183,6 +1195,10 @@ QpdfResult extractPages(std::span<const uint8_t> input, const int32_t* pageIndic
 QpdfResult encryptPdf(std::span<const uint8_t> input, const char* userPassword,
                       const char* ownerPassword, int32_t permissions, int32_t keyLength) {
     try {
+        if (keyLength != 128 && keyLength != 256) {
+            return {nullptr, "unsupported key length " + std::to_string(keyLength) +
+                                 " (expected 128 or 256)"};
+        }
         auto qpdf = QPDF::create();
         qpdf->processMemoryFile("encrypt-in", reinterpret_cast<const char*>(input.data()),
                                 input.size());
@@ -3281,7 +3297,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_
 
         for (int32_t i = 0; i < count; ++i) {
             const char* path = paths[i];
-            if (!path || !*path) continue;
+            if (!path || !*path) {
+                std::fprintf(stderr, "jpdfium qpdf merge file: input %d is null or empty\n", i);
+                return -1;
+            }
 
             auto src = QPDF::create();
             src->processFile(path);
@@ -3333,6 +3352,18 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
     try {
         auto dest = QPDF::create();
         dest->processFile(in_path);
+        {
+            int32_t totalPages = static_cast<int32_t>(dest->getAllPages().size());
+            for (int32_t i = 0; i < pageCount; ++i) {
+                int32_t idx = pageIndices[i];
+                if (idx < 0 || idx >= totalPages) {
+                    std::fprintf(stderr,
+                                 "jpdfium qpdf extract file: page index %d out of range [0,%d)\n",
+                                 idx, totalPages);
+                    return -1;
+                }
+            }
+        }
         assemblePages(*dest,
                       {{dest.get(), std::vector<int32_t>(pageIndices, pageIndices + pageCount)}});
 
@@ -3522,6 +3553,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt_file(const char* in_path, const char
                                                  const char* ownerPassword, int32_t permissions,
                                                  int32_t keyLength) {
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
+    if (keyLength != 128 && keyLength != 256) {
+        std::fprintf(stderr, "jpdfium qpdf encrypt file: unsupported key length %d\n", keyLength);
+        return -1;
+    }
     try {
         auto qpdf = QPDF::create();
         qpdf->processFile(in_path);

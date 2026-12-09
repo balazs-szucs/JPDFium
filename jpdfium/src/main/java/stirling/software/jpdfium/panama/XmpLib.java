@@ -47,6 +47,7 @@ public final class XmpLib {
     private static int redactPatterns(long doc, String[] patterns, LongSupplier generation) {
         if (patterns == null || patterns.length == 0) return 0;
         long expectedGeneration = generation == null ? -1 : generation.getAsLong();
+        try {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment ptrs = a.allocate(ADDRESS, patterns.length);
             for (int i = 0; i < patterns.length; i++) {
@@ -114,6 +115,12 @@ public final class XmpLib {
                     // Best-effort cleanup of the native snapshot.
                 }
             }
+        }
+        } catch (JPDFiumException e) {
+            // Unimplemented stub (ERR_NOT_FOUND): degrade to zero fields.
+            // The sanitize-on-save stage still scrubs XMP literals.
+            if (e.isNotFound()) return 0;
+            throw e;
         }
     }
 

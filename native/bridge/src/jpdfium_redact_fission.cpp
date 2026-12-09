@@ -1943,6 +1943,7 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
 
     const int32_t pendingError =
         (cropReplacementFailed || promotionFailed) ? JPDFIUM_ERR_REDACT_INCOMPLETE : JPDFIUM_OK;
+    bool lateStructuralFailure = false;  // detach/remove failures in the commit phase below
 
     // 8. Fallback: remove text objects that are >70% inside a match bbox but
     //    were NOT caught by the char-to-object mapping (e.g. chars with
@@ -2094,7 +2095,12 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
         // Ownership transfers to the caller; the insertion pass below hands
         // it to the page. toPage is the cumulative transform (own matrix
         // already included), so the re-based object renders identically.
-        FPDFFormObj_RemoveObject(ref.parentForm, f);
+        if (!FPDFFormObj_RemoveObject(ref.parentForm, f)) {
+            // Still owned by the form: inserting would duplicate it and
+            // destroying would dangle. Leave it in place and report failure.
+            lateStructuralFailure = true;
+            continue;
+        }
         FPDFPageObj_SetMatrix(f, &ref.toPage);
         bool topFormDestroyed = (ref.topFormObj && objsToDestroy.count(ref.topFormObj));
         int targetIdx = topFormDestroyed ? ref.topFormPageIndex : (ref.topFormPageIndex + 1);
@@ -2139,10 +2145,16 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
             // FPDFPage_GenerateContent regenerate the form stream
             // (CPDF_PageContentGenerator::ProcessForm regenerates holders
             // with dirty streams - cpdf_pagecontentgenerator.cpp:963-970).
-            FPDFFormObj_RemoveObject(parentForm, obj);
+            if (!FPDFFormObj_RemoveObject(parentForm, obj)) {
+                lateStructuralFailure = true;
+                continue;  // still owned by the form: destroying would dangle
+            }
         } else {
             // Page-level object.
-            FPDFPage_RemoveObject(page, obj);
+            if (!FPDFPage_RemoveObject(page, obj)) {
+                lateStructuralFailure = true;
+                continue;  // still owned by the page: destroying would dangle
+            }
         }
         FPDFPageObj_Destroy(obj);
     }
@@ -2151,14 +2163,19 @@ int32_t objectFissionRedact(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tex
     paintRedactionCovers(page, matches, red, grn, blu, alf, coverAnchors, core, paintedCovers);
 
     // 11. Commit to content stream (single call for all modifications)
-    if (!FPDFPage_GenerateContent(page)) return JPDFIUM_ERR_NATIVE;
+    if (!FPDFPage_GenerateContent(page)) {
+        // Content was already removed, so the page is half-redacted in memory.
+        // Record it and return the incomplete code callers gate saves on.
+        if (core) core->contentRedacted = true;
+        return JPDFIUM_ERR_REDACT_INCOMPLETE;
+    }
 
     // Any content REMOVAL means an incremental save would keep the original,
     // un-redacted revision recoverable in the file body - record that so the
     // save APIs can refuse.
-    bool contentRemoved =
-        !objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited || pixelsErased;
+    bool contentRemoved = !objsToDestroy.empty() || !reParentForms.empty() || inPlaceEdited ||
+                          pixelsErased || lateStructuralFailure;
     recordContentRedaction(contentRemoved, core);
     if (contentRemoved && formContentChanged && core) core->formContentRedacted = true;
-    return pendingError;
+    return lateStructuralFailure ? JPDFIUM_ERR_REDACT_INCOMPLETE : pendingError;
 }

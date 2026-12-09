@@ -1345,19 +1345,23 @@ JPDFIUM_EXPORT int32_t jpdfium_color_document_images_to_cmyk_ex(int64_t doc_hand
         }
 
         std::unordered_set<FPDF_PAGE> changed_pages;
+        bool anyEmbedded = false;
         for (PendingImage& image : pending) {
             FPDF_PAGE page = image.page;
             if (!EPDFImageObj_SetJpeg(&page, 1, image.object, image.jpeg,
                                       static_cast<size_t>(image.length))) {
                 for (PendingImage& remaining : pending) std::free(remaining.jpeg);
-                return JPDFIUM_ERR_NATIVE;
+                // Earlier images are already embedded at this point, so the document is
+                // partly converted. Report the mutated-content code.
+                return anyEmbedded ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;
             }
+            anyEmbedded = true;
             std::free(image.jpeg);
             image.jpeg = nullptr;
             changed_pages.insert(image.page);
         }
         for (FPDF_PAGE page : changed_pages) {
-            if (!FPDFPage_GenerateContent(page)) return JPDFIUM_ERR_NATIVE;
+            if (!FPDFPage_GenerateContent(page)) return JPDFIUM_ERR_CONTENT_MUTATED;
         }
         *out_converted = converted;
         return JPDFIUM_OK;

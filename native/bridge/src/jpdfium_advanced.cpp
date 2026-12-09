@@ -97,7 +97,8 @@ int32_t jpdfium_pcre2_match_all(int64_t pattern_handle, const char* text, char**
         while (offset < subject_len) {
             int rc = pcre2_match(pw->code, (PCRE2_SPTR)text, subject_len, offset, 0, pw->match_data,
                                  nullptr);
-            if (rc < 0) break;
+            if (rc == PCRE2_ERROR_NOMATCH) break;
+            if (rc < 0) return JPDFIUM_ERR_NATIVE;  // limit/other error: never return partial as OK
 
             PCRE2_SIZE* ovector = pcre2_get_ovector_pointer(pw->match_data);
             PCRE2_SIZE start = ovector[0];
@@ -131,10 +132,8 @@ int32_t jpdfium_pcre2_match_all(int64_t pattern_handle, const char* text, char**
                 }
             }
 
-            char buf[256];
-            snprintf(buf, sizeof(buf), "{\"start\":%zu,\"end\":%zu,\"match\":\"%s\"}",
-                     (size_t)start, (size_t)end, escaped.c_str());
-            json += buf;
+            json += "{\"start\":" + std::to_string((size_t)start) +
+                    ",\"end\":" + std::to_string((size_t)end) + ",\"match\":\"" + escaped + "\"}";
 
             offset = (end > start) ? end : end + 1;  // advance past zero-length matches
         }
@@ -275,11 +274,34 @@ struct FlashTextProcessor {
             if (found) {
                 if (!first) result += ",";
                 first = false;
-                char buf[512];
-                snprintf(buf, sizeof(buf),
-                         "{\"start\":%zu,\"end\":%zu,\"keyword\":\"%s\",\"label\":\"%s\"}", i,
-                         matchEnd, matchKeyword.c_str(), matchLabel.c_str());
-                result += buf;
+                auto esc = [](const std::string& s) {
+                    std::string e;
+                    for (char c : s) {
+                        switch (c) {
+                            case '"':
+                                e += "\\\"";
+                                break;
+                            case '\\':
+                                e += "\\\\";
+                                break;
+                            case '\n':
+                                e += "\\n";
+                                break;
+                            case '\r':
+                                e += "\\r";
+                                break;
+                            case '\t':
+                                e += "\\t";
+                                break;
+                            default:
+                                e += c;
+                        }
+                    }
+                    return e;
+                };
+                result += "{\"start\":" + std::to_string(i) +
+                          ",\"end\":" + std::to_string(matchEnd) + ",\"keyword\":\"" +
+                          esc(matchKeyword) + "\",\"label\":\"" + esc(matchLabel) + "\"}";
                 i = matchEnd;
             } else {
                 ++i;
@@ -497,17 +519,21 @@ int32_t jpdfium_font_classify(const uint8_t* data, int64_t len, char** json) {
             }
         }
 
-        char buf[512];
-        snprintf(buf, sizeof(buf),
-                 "{\"type\":\"%s\",\"sfnt\":%s,\"has_cmap\":%s,"
-                 "\"num_glyphs\":%ld,\"units_per_em\":%d,\"has_kerning\":%s,"
-                 "\"is_subset\":%s,\"family\":\"%s\"}",
-                 type_str, sfnt ? "true" : "false", has_cmap ? "true" : "false", face->num_glyphs,
-                 (int)face->units_per_EM, has_kerning ? "true" : "false",
-                 is_subset ? "true" : "false", face->family_name ? face->family_name : "");
+        std::string famEsc;
+        for (const char* p = face->family_name ? face->family_name : ""; *p; ++p) {
+            if (*p == '"' || *p == '\\') famEsc += '\\';
+            famEsc += *p;
+        }
+        std::string buf =
+            std::string("{\"type\":\"") + type_str + "\",\"sfnt\":" + (sfnt ? "true" : "false") +
+            ",\"has_cmap\":" + (has_cmap ? "true" : "false") +
+            ",\"num_glyphs\":" + std::to_string(face->num_glyphs) +
+            ",\"units_per_em\":" + std::to_string((int)face->units_per_EM) +
+            ",\"has_kerning\":" + (has_kerning ? "true" : "false") +
+            ",\"is_subset\":" + (is_subset ? "true" : "false") + ",\"family\":\"" + famEsc + "\"}";
 
         FT_Done_Face(face);
-        *json = strdup(buf);
+        *json = strdup(buf.c_str());
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -627,7 +653,7 @@ int32_t jpdfium_font_fix_tounicode(int64_t doc, int32_t page_index, int32_t* fon
         (void)doc;
         (void)page_index;
         if (fonts_fixed) *fonts_fixed = 0;
-        return JPDFIUM_OK;
+        return JPDFIUM_ERR_NOT_FOUND;  // stub: nothing was done
 
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
@@ -645,7 +671,7 @@ int32_t jpdfium_font_repair_widths(int64_t doc, int32_t page_index, int32_t* fon
         (void)doc;
         (void)page_index;
         if (fonts_fixed) *fonts_fixed = 0;
-        return JPDFIUM_OK;
+        return JPDFIUM_ERR_NOT_FOUND;  // stub: nothing was done
 
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
@@ -657,8 +683,16 @@ int32_t jpdfium_font_normalize_page(int64_t doc, int32_t page_index, char** json
         if (!json) return JPDFIUM_ERR_INVALID;
 
         int32_t tuc_fixed = 0, w_fixed = 0;
-        jpdfium_font_fix_tounicode(doc, page_index, &tuc_fixed);
-        jpdfium_font_repair_widths(doc, page_index, &w_fixed);
+        int32_t rc1 = jpdfium_font_fix_tounicode(doc, page_index, &tuc_fixed);
+        if (rc1 != JPDFIUM_OK) {
+            *json = strdup("{\"error\":\"font ToUnicode fix not available\"}");
+            return rc1;
+        }
+        int32_t rc2 = jpdfium_font_repair_widths(doc, page_index, &w_fixed);
+        if (rc2 != JPDFIUM_OK) {
+            *json = strdup("{\"error\":\"font width repair not available\"}");
+            return rc2;
+        }
 
         char buf[256];
         snprintf(buf, sizeof(buf),
@@ -820,7 +854,7 @@ int32_t jpdfium_redact_glyph_aware(int64_t page, const char** words, int32_t wor
         (void)flags;
         *match_count = 0;
         *result_json = strdup("[]");
-        return JPDFIUM_OK;
+        return JPDFIUM_ERR_NOT_FOUND;  // stub: nothing was done
 
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
@@ -1950,10 +1984,8 @@ int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
                 }
             }
 
-            char buf[4096];
-            snprintf(buf, sizeof(buf), "{\"start\":%d,\"end\":%d,\"text\":\"%s\"}", start, end,
-                     escaped.c_str());
-            json += buf;
+            json += "{\"start\":" + std::to_string(start) + ",\"end\":" + std::to_string(end) +
+                    ",\"text\":\"" + escaped + "\"}";
 
             start = end;
             end = bi->next();

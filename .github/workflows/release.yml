@@ -562,11 +562,15 @@ jobs:
           }
 
       # ── Mandatory functional smoke gate ─────────────────────────────────────
-      # Every release platform must prove BOTH (1) the native INITs (loads into
-      # the JVM via the production NativeLoader path) and (2) it can OPEN a PDF
-      # on its own architecture without crashing, before the leg is allowed to
-      # publish. A "file exists" sanity check is not enough. Release goes RED
-      # (never green) until both pass on every platform.
+      # Each leg that executes the smoke below must prove BOTH (1) the native
+      # INITs (loads into the JVM via the production NativeLoader path) and
+      # (2) it can OPEN a PDF on its own architecture without crashing, before
+      # the leg is allowed to publish. A "file exists" sanity check is not
+      # enough. Release goes RED (never green) until both pass on every leg
+      # that runs a smoke. Known exclusions (no smoke executed - covered only
+      # by the pre-publish jar-content check, NOT runtime-verified): the
+      # freebsd-* legs and any musl leg whose prebuild was fetched and whose
+      # smoke step is skipped by its condition below.
       - name: Install jextract (for smoke build)
         # jextract only ships glibc (linux-x64/aarch64, macos, windows-x64)
         # builds. musl + windows-arm64 + the darwin-x64 Intel leg use the
@@ -670,10 +674,9 @@ jobs:
     name: Build CLI binary (${{ matrix.platform }})
     needs: build-natives
     if: always()  # build whatever platform legs succeeded; others just fail that leg
-    # CLI binaries are a release nicety, not the critical path: a failed leg
-    # must never block the Maven release publish. PR regressions are still
-    # caught hard by the dedicated cli.yml workflow.
-    continue-on-error: true
+    # Every leg runs on a matching-arch runner and CAN execute its build, so a
+    # failed/missing CLI binary fails the leg (and, via needs:, the publish)
+    # instead of being masked. PR regressions are also caught by cli.yml.
     strategy:
       fail-fast: false
       matrix:
@@ -715,7 +718,7 @@ jobs:
       - name: Build CLI native image (bundles everything)
         run: |
           if [ "${{ matrix.platform }}" = "darwin-x64" ]; then
-            arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || true
+            arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon
           else
             ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=${{ matrix.platform }} --no-daemon
           fi
@@ -729,7 +732,8 @@ jobs:
             mkdir -p native/dist/cli
             cp -v "$SRC" "native/dist/cli/jpdfium-${{ matrix.platform }}"
           else
-            echo "WARN: CLI binary missing for ${{ matrix.platform }}: $SRC"
+            echo "ERROR: CLI binary missing for ${{ matrix.platform }}: $SRC (build produced no executable)"
+            exit 1
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -737,7 +741,7 @@ jobs:
         with:
           name: cli-${{ matrix.platform }}
           path: native/dist/cli/jpdfium-${{ matrix.platform }}
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
 
   # ── Fan out: build and bundle libvips natives on each platform ─────────────
@@ -1079,6 +1083,24 @@ jobs:
           done
           echo "--- final layout ---"
           find native/dist -type f | sort
+
+      - name: Verify native jars carry libraries (pre-publish gate)
+        run: |
+          set -euo pipefail
+          # Build the natives jars for every platform actually staged above
+          # and refuse to publish if any ships no libraries/the wrong bridge.
+          # This is the ONLY content gate for legs that run no runtime smoke
+          # (freebsd-*, skipped musl): it proves jar contents, not execution.
+          TASKS=(); DIRS=()
+          for d in native/dist/*/; do
+            plat="$(basename "$d")"
+            ls "$d"/* >/dev/null 2>&1 || continue
+            TASKS+=(":jpdfium-natives:jpdfium-natives-$plat:jar")
+            DIRS+=("jpdfium-natives/jpdfium-natives-$plat/build/libs")
+          done
+          [ "${#TASKS[@]}" -gt 0 ] || { echo "ERROR: no staged native platforms found"; exit 1; }
+          ./gradlew "${TASKS[@]}" --no-daemon --stacktrace
+          bash .github/scripts/check-natives-jars.sh "${DIRS[@]}"
 
       - name: Resolve version
         id: v

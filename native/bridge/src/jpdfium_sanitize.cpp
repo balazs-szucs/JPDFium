@@ -202,10 +202,11 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
         if (pendingHex.size() >= 2) {
             const std::string& codeBytes = pendingHex[0];
             const std::string& uniBytes = pendingHex[1];
-            if (!codeBytes.empty()) {
-                int code = 0;
+            if (!codeBytes.empty() && codeBytes.size() <= 4) {
+                uint64_t code = 0;
                 for (unsigned char c : codeBytes) code = (code << 8) | c;
-                out.push_back(CmapEntry{code, static_cast<int>(codeBytes.size()), uniBytes});
+                out.push_back(CmapEntry{static_cast<int>(code), static_cast<int>(codeBytes.size()),
+                                        uniBytes});
             }
         }
         pendingHex.clear();
@@ -216,27 +217,36 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
             const std::string& loBytes = pendingHex[0];
             const std::string& hiBytes = pendingHex[1];
             const std::string& uniBytes = pendingHex[2];
-            if (!loBytes.empty() && loBytes.size() == hiBytes.size() && !uniBytes.empty()) {
-                int lo = 0, hi = 0;
+            if (!loBytes.empty() && loBytes.size() <= 4 && loBytes.size() == hiBytes.size() &&
+                !uniBytes.empty() && uniBytes.size() <= 8) {
+                uint64_t lo = 0, hi = 0;
                 for (unsigned char c : loBytes) lo = (lo << 8) | c;
                 for (unsigned char c : hiBytes) hi = (hi << 8) | c;
+                // A bfrange wider than the codespace is malformed; reject it instead of
+                // expanding it into an unbounded entry list.
+                if (hi >= lo && hi - lo > 65536) {
+                    pendingHex.clear();
+                    havePending = false;
+                    return;
+                }
                 if (pendingHex.size() == 3) {
                     // consecutive form: lo..hi -> u..u+n
-                    int unicode = 0;
+                    uint64_t unicode = 0;
                     for (unsigned char c : uniBytes) unicode = (unicode << 8) | c;
-                    for (int code = lo; code <= hi; code++) {
+                    for (uint64_t code = lo; code <= hi; code++) {
                         std::string ub(2, '\0');
                         ub[0] = static_cast<char>((unicode >> 8) & 0xFF);
                         ub[1] = static_cast<char>(unicode & 0xFF);
-                        out.push_back(CmapEntry{code, static_cast<int>(loBytes.size()), ub});
+                        out.push_back(CmapEntry{static_cast<int>(code),
+                                                static_cast<int>(loBytes.size()), ub});
                         unicode++;
                     }
                 } else {
                     // list form: pendingHex[2..] are the unicodes
-                    for (int code = lo, k = 2;
-                         code <= hi && k < static_cast<int>(pendingHex.size()); code++, k++) {
-                        out.push_back(
-                            CmapEntry{code, static_cast<int>(loBytes.size()), pendingHex[k]});
+                    for (uint64_t code = lo, k = 2; code <= hi && k < pendingHex.size();
+                         code++, k++) {
+                        out.push_back(CmapEntry{static_cast<int>(code),
+                                                static_cast<int>(loBytes.size()), pendingHex[k]});
                     }
                 }
             }
@@ -344,27 +354,30 @@ void removeActionKeys(QPDFObjectHandle obj) {
     }
 }
 
-void walkOutlines(QPDFObjectHandle outline, const std::vector<std::string>& lits,
-                  SanitizeStats& st) {
-    if (!outline.isDictionary()) return;
+void walkOutlines(QPDFObjectHandle outline, const std::vector<std::string>& lits, SanitizeStats& st,
+                  std::set<std::string>& visited, int depth) {
+    if (depth > 12 || !outline.isDictionary()) return;
     QPDFObjectHandle item = outline.getKey("/First");
     int guard = 0;
     while (item.isDictionary() && guard++ < 100000) {
+        std::string id = item.getObjGen().unparse();
+        if (!visited.insert(id).second) break;  // cycle in outline linked list
         blankStringValue(item, "/Title", lits, st.outlinesBlanked);
-        walkOutlines(item, lits, st);  // recurse into child item lists
+        walkOutlines(item, lits, st, visited, depth + 1);  // recurse into child item lists
         item = item.getKey("/Next");
     }
 }
 
-void walkFormFields(QPDFObjectHandle field, const std::vector<std::string>& lits,
-                    SanitizeStats& st) {
-    if (!field.isDictionary()) return;
+void walkFormFields(QPDFObjectHandle field, const std::vector<std::string>& lits, SanitizeStats& st,
+                    std::set<std::string>& visited, int depth) {
+    if (depth > 12 || !field.isDictionary()) return;
+    if (!visited.insert(field.getObjGen().unparse()).second) return;  // parent/kid cycle
     blankStringValue(field, "/V", lits, st.fieldsBlanked);
     blankStringValue(field, "/RV", lits, st.fieldsBlanked);
     QPDFObjectHandle kids = field.getKey("/Kids");
     if (kids.isArray()) {
         for (int i = 0; i < kids.getArrayNItems(); i++)
-            walkFormFields(kids.getArrayItem(i), lits, st);
+            walkFormFields(kids.getArrayItem(i), lits, st, visited, depth + 1);
     }
 }
 
@@ -569,11 +582,15 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                 removeActionKeys(acro);
                 if (acro.hasKey("/Fields") && acro.getKey("/Fields").isArray()) {
                     QPDFObjectHandle fields = acro.getKey("/Fields");
+                    std::set<std::string> visitedFields;
                     for (int i = 0; i < fields.getArrayNItems(); i++)
-                        walkFormFields(fields.getArrayItem(i), lits, st);
+                        walkFormFields(fields.getArrayItem(i), lits, st, visitedFields, 0);
                 }
             }
-            if (root.hasKey("/Outlines")) walkOutlines(root.getKey("/Outlines"), lits, st);
+            if (root.hasKey("/Outlines")) {
+                std::set<std::string> visitedOutlines;
+                walkOutlines(root.getKey("/Outlines"), lits, st, visitedOutlines, 0);
+            }
         }
 
         // Pages: actions, PieceInfo, Thumbs, annotations, content scans.

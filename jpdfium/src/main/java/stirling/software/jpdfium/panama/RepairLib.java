@@ -87,8 +87,7 @@ public final class RepairLib {
                     MemorySegment outPtr = outputPtrSeg.get(ADDRESS, 0);
                     long outLen = outputLenSeg.get(JAVA_LONG, 0);
                     if (outLen > 0) {
-                        outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                        JpdfiumH.jpdfium_free_buffer(outPtr);
+                        try { outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(outPtr); }
                     }
                 }
 
@@ -188,13 +187,13 @@ public final class RepairLib {
                 MemorySegment inputSeg = arena.allocateFrom(JAVA_BYTE, input);
                 MemorySegment jsonPtrSeg = arena.allocate(ADDRESS);
 
-                JpdfiumH.jpdfium_repair_inspect(
+                JpdfiumLib.check(JpdfiumH.jpdfium_repair_inspect(
                         inputSeg, input.length,
-                        jsonPtrSeg);
+                        jsonPtrSeg), "repairInspect");
 
                 MemorySegment strPtr = jsonPtrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
+                String result;
+                try { result = FfmHelper.readNativeString(strPtr); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
                 return result;
             }
         });
@@ -231,8 +230,8 @@ public final class RepairLib {
                 if (outLen <= 0)
                     return null;
 
-                byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(outPtr);
+                byte[] result;
+                try { result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(outPtr); }
                 return result;
             }
         });
@@ -266,8 +265,8 @@ public final class RepairLib {
                 if (outLen <= 0)
                     return null;
 
-                byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(outPtr);
+                byte[] result;
+                try { result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(outPtr); }
                 return result;
             }
         });
@@ -314,8 +313,7 @@ public final class RepairLib {
                     MemorySegment outPtr = outPtrSeg.get(ADDRESS, 0);
                     long outLen = outLenSeg.get(JAVA_LONG, 0);
                     if (outLen > 0) {
-                        outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                        JpdfiumH.jpdfium_free_buffer(outPtr);
+                        try { outputBytes = outPtr.reinterpret(outLen).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(outPtr); }
                     }
                 }
 
@@ -386,8 +384,8 @@ public final class RepairLib {
                 if (outLen <= 0)
                     return null;
 
-                byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(outPtr);
+                byte[] result;
+                try { result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(outPtr); }
                 return result;
             }
         });
@@ -484,8 +482,8 @@ public final class RepairLib {
                 if (outLen <= 0)
                     return null;
 
-                byte[] result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(outPtr);
+                byte[] result;
+                try { result = outPtr.reinterpret(outLen).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(outPtr); }
                 return result;
             }
         });
