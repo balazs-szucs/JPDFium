@@ -96,6 +96,7 @@ FILE* open_staging_sibling(const char* path, std::string& stagingOut) {
         stagingOut = staging_sibling(path);
         FILE* f = safe_fopen_write(stagingOut.c_str());
         if (f) return f;
+        // NOLINTNEXTLINE(clang-analyzer-unix.Errno)
         if (errno != EEXIST) return nullptr;
     }
     return nullptr;
@@ -327,6 +328,7 @@ int64_t jpdfium_abi_query(int32_t query) JPDFIUM_NOEXCEPT {
             return static_cast<int64_t>(sizeof(FS_MATRIX));
         case JPDFIUM_ABI_QUERY_FILEWRITE_SIZE:
             return static_cast<int64_t>(sizeof(FPDF_FILEWRITE));
+        // NOLINTNEXTLINE(bugprone-branch-clone)
         case JPDFIUM_ABI_QUERY_FILEWRITE_VERSION:
             // FPDF_FILEWRITE.version must be 1 per fpdf_save.h; the save path
             // sets it explicitly and the handshake pins the expected value.
@@ -370,7 +372,7 @@ int32_t jpdfium_doc_create(int64_t* handle) {
 
         auto core = makeDocCore(doc);
         auto w = std::make_unique<DocWrapper>();
-        w->core = core;
+        w->core = std::move(core);
         auto* raw = w.release();
         try {
             DocHandleRegistry::instance().add(raw);
@@ -395,7 +397,7 @@ int32_t jpdfium_doc_open(const char* path, int64_t* handle) {
         // Record the source path so a later save can refuse to overwrite it.
         auto core = makeDocCore(doc, nullptr, 0, path);
         auto w = std::make_unique<DocWrapper>();
-        w->core = core;
+        w->core = std::move(core);
         auto* raw = w.release();
         try {
             DocHandleRegistry::instance().add(raw);
@@ -428,7 +430,7 @@ int32_t jpdfium_doc_open_bytes(const uint8_t* data, int64_t len, int64_t* handle
 
         auto core = makeDocCore(doc, copy, len);  // owns doc+copy from here on
         auto w = std::make_unique<DocWrapper>();
-        w->core = core;
+        w->core = std::move(core);
         auto* raw = w.release();
         try {
             DocHandleRegistry::instance().add(raw);
@@ -460,7 +462,7 @@ int32_t jpdfium_doc_open_bytes_protected(const uint8_t* data, int64_t len, const
 
         auto core = makeDocCore(doc, copy, len);  // owns doc+copy from here on
         auto w = std::make_unique<DocWrapper>();
-        w->core = core;
+        w->core = std::move(core);
         auto* raw = w.release();
         try {
             DocHandleRegistry::instance().add(raw);
@@ -487,7 +489,7 @@ int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64
         // PDFium is still reading).
         auto core = makeDocCore(doc, nullptr, 0, path);
         auto w = std::make_unique<DocWrapper>();
-        w->core = core;
+        w->core = std::move(core);
         auto* raw = w.release();
         try {
             DocHandleRegistry::instance().add(raw);
@@ -911,6 +913,7 @@ void jpdfium_page_close(int64_t page) noexcept {
         }
     }
     PageHandleRegistry::instance().remove(pw);
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
     delete pw;
 }
 
