@@ -39,10 +39,28 @@ class ExceptionHierarchyTest {
     }
 
     @Test
+    void pdfCorruptExceptionWithNativeCodeAndCause() {
+        var cause = new JPDFiumException("native detail", JPDFiumException.NOT_FOUND);
+        var ex = new PdfCorruptException("page tree is corrupt", cause, JPDFiumException.NOT_FOUND);
+        assertEquals("page tree is corrupt", ex.getMessage());
+        assertSame(cause, ex.getCause());
+        assertEquals(JPDFiumException.NOT_FOUND, ex.nativeCode());
+        assertTrue(ex.isNotFound());
+    }
+
+    @Test
     void pdfPasswordException() {
         var ex = new PdfPasswordException("needs password");
         assertInstanceOf(JPDFiumException.class, ex);
         assertEquals("needs password", ex.getMessage());
+    }
+
+    @Test
+    void pdfPasswordExceptionWithNativeCode() {
+        var ex = new PdfPasswordException("needs password", -3);
+        assertEquals("needs password", ex.getMessage());
+        assertEquals(-3, ex.nativeCode());
+        assertNull(ex.getCause());
     }
 
     @Test

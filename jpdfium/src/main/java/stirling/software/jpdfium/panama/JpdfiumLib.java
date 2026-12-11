@@ -289,9 +289,9 @@ public final class JpdfiumLib {
     public static void check(int rc, String ctx) {
         if (rc == OK) return;
         throw switch (rc) {
-            case ERR_PASSWORD          -> new PdfPasswordException("Password required/incorrect - " + ctx);
-            case ERR_IO                -> new JPDFiumException("IO error - " + ctx);
-            case ERR_INVALID           -> new PdfCorruptException("Invalid/corrupt PDF - " + ctx);
+            case ERR_PASSWORD          -> new PdfPasswordException("Password required/incorrect - " + ctx, rc);
+            case ERR_IO                -> new JPDFiumException("IO error - " + ctx, rc);
+            case ERR_INVALID           -> new PdfCorruptException("Invalid/corrupt PDF - " + ctx, rc);
             case ERR_NOT_FOUND         -> new JPDFiumException("Resource not found - " + ctx, rc);
             case ERR_REDACTED_SAVE     -> new RedactedSaveException(
                     "Incremental save refused after content redaction (use full save) - " + ctx);
@@ -725,12 +725,38 @@ public final class JpdfiumLib {
     }
 
     public static long pageOpen(long doc, int idx) {
-        return PdfiumRuntime.executeLong(() -> {
-            check(JpdfiumH.jpdfium_page_open(doc, idx, LONG_SCRATCH), "pageOpen: " + idx);
-            long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
-            PdfiumRuntime.pageOpened();
-            return handle;
-        });
+        try {
+            return PdfiumRuntime.executeLong(() -> {
+                check(JpdfiumH.jpdfium_page_open(doc, idx, LONG_SCRATCH), "pageOpen: " + idx);
+                long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
+                PdfiumRuntime.pageOpened();
+                return handle;
+            });
+        } catch (JPDFiumException e) {
+            if (!e.isNotFound()) {
+                throw e;
+            }
+            // The native bridge reports the same NOT_FOUND for a caller asking
+            // past the end of a healthy document and for a declared page whose
+            // page-tree entry is missing/unreadable in a corrupt document. Only
+            // the second is a corrupt document; an out-of-range index keeps the
+            // original generic failure. The count probe runs on this error path
+            // only, so the successful open path pays nothing for the distinction.
+            int count;
+            try {
+                count = docPageCount(doc);
+            } catch (RuntimeException countFailure) {
+                e.addSuppressed(countFailure);
+                throw e;
+            }
+            if (idx < 0 || idx >= count) {
+                throw e;
+            }
+            throw new PdfCorruptException(
+                    "Page " + idx + " is missing or unreadable in a document that declares "
+                            + count + " page(s); the page tree is corrupt - pageOpen: " + idx,
+                    e, ERR_NOT_FOUND);
+        }
     }
 
     public static float pageWidth(long page) {

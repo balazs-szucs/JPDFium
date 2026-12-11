@@ -6,7 +6,11 @@ public class JPDFiumException extends RuntimeException {
     @Serial
     private static final long serialVersionUID = 1L;
 
-    /** Native code {@code JPDFIUM_ERR_NOT_FOUND} (-4): feature/symbol unavailable in this bridge build. */
+    /**
+     * Native code {@code JPDFIUM_ERR_NOT_FOUND} (-4): feature/symbol unavailable in
+     * this bridge build, or a referenced resource (for example a page-tree entry
+     * inside its declared page count) does not exist in the document.
+     */
     public static final int NOT_FOUND = -4;
 
     /** Native code {@code JPDFIUM_ERR_REDACTED_SAVE} (-5). */
@@ -46,6 +50,11 @@ public class JPDFiumException extends RuntimeException {
 
     public JPDFiumException(String msg, int nativeCode) {
         super(msg);
+        this.nativeCode = nativeCode;
+    }
+
+    public JPDFiumException(String msg, Throwable cause, int nativeCode) {
+        super(msg, cause);
         this.nativeCode = nativeCode;
     }
 
