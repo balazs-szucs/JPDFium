@@ -8,6 +8,8 @@ A document may be used by different threads sequentially, but access must not ov
 
 `close()` is idempotent: a second call returns without releasing the native handle again. It acquires the same lock as PDFium calls, so it cannot free the document in the middle of a single native call.
 
+Closing a document invalidates every page obtained from it: subsequent page operations fail with `IllegalStateException`, even though the native page state may survive until the page itself is closed. Call `close()` on the pages first (or let try-with-resources do it).
+
 It does not track a compound operation. A redaction or save that spans several native calls can have its handle freed by a concurrent `close()` between two of them. Do not close a document while another thread is using it.
 
 Library initialization and shutdown happen once per process. No caller action is required.
@@ -88,6 +90,8 @@ To use more than one core for native work without sharing a process, run bounded
 ## Cancellation
 
 Cancellation is cooperative. Resources that running native work still owns, such as memory arenas, permits, and staging files, are released when the task exits, not when cancellation is requested. Cancelling a `Future` does not interrupt an active native call.
+
+`Thread.interrupt()` does not abort a native call either: interrupting a thread that is inside PDFium, or waiting for the PDFium lock, leaves the call to run to completion (the interrupt flag stays set). Use a `PdfProcessPool` job timeout or process termination when work must actually stop.
 
 Because cancellation is not immediate, do not assume the document is in a known state when a cancelled task returns. Discard and reopen it unless you can confirm which step completed.
 

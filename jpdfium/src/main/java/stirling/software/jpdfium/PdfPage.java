@@ -54,6 +54,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p><strong>Thread safety:</strong> Confined to the thread that opened it.
  * Obtain a new instance per thread if concurrent access is needed.
+ * Operations fail with {@link IllegalStateException} once this page or its
+ * owning {@link PdfDocument} has been closed.
  */
 public final class PdfPage implements AutoCloseable {
 
@@ -1549,6 +1551,13 @@ public final class PdfPage implements AutoCloseable {
 
     private void ensureOpen() {
         if (closed.get()) throw new IllegalStateException("PdfPage is already closed");
+        // A closed owner invalidates its pages even though the native page
+        // wrapper keeps the document core alive: using pages after the
+        // document was closed must fail loudly, not silently succeed.
+        if (ownerDoc != null && ownerDoc.isClosed()) {
+            throw new IllegalStateException(
+                    "PdfPage's owning PdfDocument is already closed; reopen the document and page");
+        }
         if (isStale()) {
             throw new IllegalStateException(
                     "PdfPage was invalidated by a structural document operation "
