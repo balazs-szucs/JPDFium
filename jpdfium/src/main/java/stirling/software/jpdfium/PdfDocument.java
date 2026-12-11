@@ -52,11 +52,13 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
+import java.nio.charset.StandardCharsets;
 import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -189,6 +191,126 @@ public final class PdfDocument implements AutoCloseable {
         refreshRawHandle();
     }
 
+    // ------------------------------------------------------------------
+    // Header recovery
+    //
+    // A damaged first line (garbage before %PDF-, beyond the window PDFium
+    // searches, or the header line lost so xref offsets go stale) makes the
+    // native open fail before PDFium rebuilds the xref. When an open fails,
+    // one retry is attempted on header-recovered bytes: the bytes trimmed to
+    // the first %PDF- found in the first megabyte, or the same bytes behind a
+    // fresh header when the original header is unusable but the body still
+    // carries objects. Mirrors the recovery in Stirling-Office-Convert's
+    // PdfFiles (fix/header-offset-recovery). Recovery is bounded to inputs of
+    // at most 256 MiB so a failure on an unbounded stream or file cannot force
+    // a whole-document heap copy; inputs above the bound keep failing exactly
+    // as before.
+    // ------------------------------------------------------------------
+
+    private static final int HEADER_SEARCH_BYTES = 1 << 20;
+    private static final long HEADER_RECOVERY_MAX_BYTES = 256L << 20;
+    private static final byte[] PDF_MARKER = "%PDF-".getBytes(StandardCharsets.ISO_8859_1);
+    private static final byte[] ENDOBJ_MARKER = "endobj".getBytes(StandardCharsets.ISO_8859_1);
+    private static final byte[] FRESH_HEADER =
+            "%PDF-1.5\n%\u00E2\u00E3\u00CF\u00D3\n".getBytes(StandardCharsets.ISO_8859_1);
+
+    /**
+     * Returns header-recovered bytes for {@code data}, or {@code null} when no recovery
+     * applies (valid header at offset 0, or no header and no object bodies found).
+     */
+    private static byte[] recoverHeader(byte[] data) {
+        int headLimit = Math.min(data.length, HEADER_SEARCH_BYTES);
+        int at = indexOf(data, PDF_MARKER, headLimit);
+        boolean validAtStart = at == 0
+                && data.length >= 9
+                && data[5] >= '0' && data[5] <= '9'
+                && data[6] == '.'
+                && data[7] >= '0' && data[7] <= '9';
+        if (at > 0) {
+            return Arrays.copyOfRange(data, at, data.length);
+        }
+        if (!validAtStart && indexOf(data, ENDOBJ_MARKER, headLimit) >= 0) {
+            byte[] recovered = new byte[FRESH_HEADER.length + data.length];
+            System.arraycopy(FRESH_HEADER, 0, recovered, 0, FRESH_HEADER.length);
+            System.arraycopy(data, 0, recovered, FRESH_HEADER.length, data.length);
+            return recovered;
+        }
+        return null;
+    }
+
+    /** First index of {@code needle} fully inside {@code data[0, limit)}, or -1. */
+    private static int indexOf(byte[] data, byte[] needle, int limit) {
+        outer:
+        for (int i = 0; i + needle.length <= limit; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (data[i + j] != needle[j]) continue outer;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Opens {@code data} natively, retrying once on header-recovered bytes when the first
+     * attempt fails and recovery applies. Returns the opened document; on success of the
+     * retry the recovered bytes become the document's retained source bytes.
+     */
+    private static PdfDocument openBytesWithRecovery(byte[] data, String password) {
+        try {
+            PdfDocument doc = new PdfDocument(password == null
+                    ? JpdfiumLib.docOpenBytes(data)
+                    : JpdfiumLib.docOpenBytesProtected(data, password));
+            doc.sourceBytes = data;
+            return doc;
+        } catch (JPDFiumException failure) {
+            byte[] recovered = data.length <= HEADER_RECOVERY_MAX_BYTES ? recoverHeader(data) : null;
+            if (recovered == null) throw failure;
+            try {
+                PdfDocument doc = new PdfDocument(password == null
+                        ? JpdfiumLib.docOpenBytes(recovered)
+                        : JpdfiumLib.docOpenBytesProtected(recovered, password));
+                doc.sourceBytes = recovered;
+                return doc;
+            } catch (JPDFiumException ignored) {
+                throw failure;
+            }
+        }
+    }
+
+    /**
+     * Opens the file at {@code abs} natively, retrying once on header-recovered bytes
+     * when the first attempt fails and recovery applies within the size bound.
+     */
+    private static PdfDocument openPathWithRecovery(Path abs, String password) {
+        try {
+            PdfDocument doc = new PdfDocument(password == null
+                    ? JpdfiumLib.docOpen(abs.toString())
+                    : JpdfiumLib.docOpenProtected(abs.toString(), password));
+            doc.sourcePath = abs;
+            return doc;
+        } catch (JPDFiumException failure) {
+            byte[] data;
+            try {
+                if (Files.size(abs) > HEADER_RECOVERY_MAX_BYTES) throw failure;
+                data = Files.readAllBytes(abs);
+            } catch (IOException ignored) {
+                throw failure;
+            }
+            byte[] recovered = recoverHeader(data);
+            if (recovered == null) throw failure;
+            try {
+                PdfDocument doc = new PdfDocument(password == null
+                        ? JpdfiumLib.docOpenBytes(recovered)
+                        : JpdfiumLib.docOpenBytesProtected(recovered, password));
+                doc.sourcePath = abs;
+                doc.sourceBytes = recovered;
+                return doc;
+            } catch (JPDFiumException ignored) {
+                throw failure;
+            }
+        }
+    }
+
     /**
      * Open a document from a file path.
      *
@@ -197,10 +319,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public static PdfDocument open(Path path) {
         if (path == null) throw new IllegalArgumentException("path must not be null");
-        Path abs = path.toAbsolutePath();
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
-        doc.sourcePath = abs;
-        return doc;
+        return openPathWithRecovery(path.toAbsolutePath(), null);
     }
 
     /**
@@ -214,13 +333,13 @@ public final class PdfDocument implements AutoCloseable {
     public static PdfDocument open(byte[] data) {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
-        // Retained by reference (not copied): an eager whole-document copy cost
-        // more than the open itself on hot paths and regressed the byte-open
-        // benchmark, so the snapshot contract moves to the caller: do not mutate
-        // the array until the document is closed. sourceBytes() still clones.
-        doc.sourceBytes = data;
-        return doc;
+        // Retained by reference (not copied) on the direct path: an eager
+        // whole-document copy cost more than the open itself on hot paths and
+        // regressed the byte-open benchmark, so the snapshot contract moves to
+        // the caller: do not mutate the array until the document is closed.
+        // sourceBytes() still clones. On header recovery the retained bytes are
+        // the recovered copy actually opened.
+        return openBytesWithRecovery(data, null);
     }
 
     /**
@@ -233,11 +352,7 @@ public final class PdfDocument implements AutoCloseable {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
         if (password == null) throw new IllegalArgumentException("password must not be null");
-        PdfDocument doc = password.isEmpty()
-                ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
-                : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
-        doc.sourceBytes = data;
-        return doc;
+        return openBytesWithRecovery(data, password.isEmpty() ? null : password);
     }
 
     /**
@@ -312,9 +427,22 @@ public final class PdfDocument implements AutoCloseable {
         long handle = 0;
         boolean ok = false;
         try {
-            handle = password == null
-                    ? JpdfiumLib.docOpen(spooled.toAbsolutePath().toString())
-                    : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
+            try {
+                handle = password == null
+                        ? JpdfiumLib.docOpen(spooled.toAbsolutePath().toString())
+                        : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
+            } catch (JPDFiumException failure) {
+                // One header-recovery retry from the spooled bytes (see
+                // recoverHeader); the recovered document is bytes-backed, so the
+                // spool file is deleted below via the !ok cleanup path.
+                PdfDocument recovered = recoverFromSpool(spooled, password, failure);
+                if (recovered != null) {
+                    deleteQuietly(spooled);
+                    ok = true;
+                    return recovered;
+                }
+                throw failure;
+            }
             PdfDocument doc = new PdfDocument(handle, spooled);
             ok = true;
             return doc;
@@ -362,6 +490,29 @@ public final class PdfDocument implements AutoCloseable {
             // RuntimeException, so a partially written spool is never left behind.
             deleteQuietly(tmp);
             throw e;
+        }
+    }
+
+    /**
+     * Header-recovery retry for a failed spooled-stream open: reads the spool file
+     * (within the recovery size bound) and opens header-recovered bytes. Returns
+     * {@code null} when recovery does not apply, leaving the caller to rethrow the
+     * original failure.
+     */
+    private static PdfDocument recoverFromSpool(Path spooled, String password, JPDFiumException failure) {
+        byte[] data;
+        try {
+            if (Files.size(spooled) > HEADER_RECOVERY_MAX_BYTES) return null;
+            data = Files.readAllBytes(spooled);
+        } catch (IOException ignored) {
+            return null;
+        }
+        byte[] recovered = recoverHeader(data);
+        if (recovered == null) return null;
+        try {
+            return openBytesWithRecovery(recovered, password);
+        } catch (JPDFiumException ignored) {
+            return null;
         }
     }
 
@@ -413,10 +564,24 @@ public final class PdfDocument implements AutoCloseable {
             // Heap buffers still copy once via docOpenBytes (jextract downcalls reject them).
             int remaining = buffer.remaining();
             MemorySegment seg = MemorySegment.ofBuffer(buffer.duplicate());
-            long handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
-            // Advance position to match the heap path (buffer.get(bytes) does the same).
-            buffer.position(buffer.position() + remaining);
-            return new PdfDocument(handle);
+            try {
+                long handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+                // Advance position to match the heap path (buffer.get(bytes) does the same).
+                buffer.position(buffer.position() + remaining);
+                return new PdfDocument(handle);
+            } catch (JPDFiumException failure) {
+                // Header-recovery fallback (see recoverHeader): materialise the
+                // remaining bytes once and retry through the recovering byte open.
+                byte[] bytes = new byte[remaining];
+                buffer.duplicate().get(bytes);
+                try {
+                    PdfDocument doc = openBytesWithRecovery(bytes, null);
+                    buffer.position(buffer.position() + remaining);
+                    return doc;
+                } catch (JPDFiumException ignored) {
+                    throw failure;
+                }
+            }
         }
         byte[] bytes = new byte[buffer.remaining()];
         buffer.get(bytes);
@@ -454,10 +619,7 @@ public final class PdfDocument implements AutoCloseable {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         if (password == null) throw new IllegalArgumentException("password must not be null");
         if (password.isEmpty()) return open(path);
-        PdfDocument doc =
-                new PdfDocument(JpdfiumLib.docOpenProtected(path.toAbsolutePath().toString(), password));
-        doc.sourcePath = path.toAbsolutePath();
-        return doc;
+        return openPathWithRecovery(path.toAbsolutePath(), password);
     }
 
     /** Original open path, or null when not file-backed. Never deleted here. */
