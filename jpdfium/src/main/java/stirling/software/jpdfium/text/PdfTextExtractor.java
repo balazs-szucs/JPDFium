@@ -73,6 +73,23 @@ public final class PdfTextExtractor {
     }
 
     /**
+     * Extracts every page, then strips running heads/feet (repeated
+     * header/footer furniture) via {@link RunningHeadDetector}. Opt-in only:
+     * {@link #extractAll} remains faithful and never removes lines. Page size
+     * is taken from page 0, so this assumes a uniform page size.
+     */
+    public static List<PageText> extractAllWithoutRunningHeads(PdfDocument doc) {
+        List<PageText> pages = extractAll(doc);
+        if (pages.size() < 2) return pages;
+        try (PdfPage first = doc.page(0)) {
+            var size = first.size();
+            return RunningHeadDetector.strip(pages, size.width(), size.height());
+        } catch (RuntimeException _) {
+            return pages;
+        }
+    }
+
+    /**
      * Extract structured text from a file path.
      *
      * @param path path to the PDF file
