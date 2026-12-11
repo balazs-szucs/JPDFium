@@ -35,7 +35,7 @@ public final class RunningHeadDetector {
     private static final float ZONE = 0.13f;
     private static final float MIN_SHARE = 0.4f;
     private static final Pattern DIGITS = Pattern.compile("[0-9]+");
-    private static final Pattern ROMAN_ONLY = Pattern.compile("(?i)^[-– ]*[ivxlc]{1,6}[-– ]*$");
+    private static final Pattern ROMAN_ONLY = Pattern.compile("(?i)^[-\u2013 ]*[ivxlc]{1,6}[-\u2013 ]*$");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     private RunningHeadDetector() {}
