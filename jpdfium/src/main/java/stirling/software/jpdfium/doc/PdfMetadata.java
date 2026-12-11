@@ -61,11 +61,31 @@ public final class PdfMetadata {
      * @return the value, or empty if not present
      */
     public Optional<String> get(MetadataTag tag) {
-        if (rawDocSegment == null || rawDocSegment.equals(MemorySegment.NULL) || rawDocSegment.address() == 0) {
+        return get(tag.pdfKey());
+    }
+
+    /**
+     * Get a metadata value by arbitrary {@code /Info} key name (for example
+     * {@code "MyCustom"} or {@code "GTS_PDFXVersion"}), via
+     * {@code FPDF_GetMetaText}. This is the read counterpart of the custom
+     * keys writable through {@code PdfDocument.setMetadata} /
+     * {@code PdfMetadataEditor}; {@link #all()} still reports only the eight
+     * standard tags (PDFium exposes no {@code /Info} key enumeration).
+     * A leading {@code /} is stripped. {@code null}/empty keys and empty
+     * values read as {@link Optional#empty()}.
+     *
+     * @param tag the {@code /Info} key name
+     * @return the value, or empty if not present
+     */
+    public Optional<String> get(String tag) {
+        if (tag == null || tag.isEmpty()) return Optional.empty();
+        String key = tag.startsWith("/") ? tag.substring(1) : tag;
+        if (key.isEmpty()
+                || rawDocSegment == null || rawDocSegment.equals(MemorySegment.NULL) || rawDocSegment.address() == 0) {
             return Optional.empty();
         }
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment tagSegment = arena.allocateFrom(tag.pdfKey());
+            MemorySegment tagSegment = arena.allocateFrom(key);
 
             long needed = PdfiumRuntime.executeLong(() -> {
                 try {

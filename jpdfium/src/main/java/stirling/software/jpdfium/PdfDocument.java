@@ -1728,14 +1728,44 @@ public final class PdfDocument implements AutoCloseable {
         JpdfiumLib.docSetSanitizeOnSave(handle, enable);
     }
 
-    /** Set a document information metadata value through the EmbedPDF extension. */
+    /**
+     * Set a document information metadata value through the EmbedPDF extension.
+     *
+     * <p>Standard tag names are matched case-insensitively and written with
+     * their canonical spelling ({@code "title"} writes {@code /Title}).
+     * Custom keys are accepted and stay readable via {@link #metadata(String)}.
+     * {@code /Info} only: any XMP packet is left untouched, so XMP copies of
+     * the field (e.g. {@code dc:title}) are <em>not</em> kept in sync.
+     *
+     * @throws IllegalArgumentException if {@code tag} is null/empty or contains
+     *         NUL, if {@code value} is null (use {@code PdfMetadataEditor} to
+     *         remove a key) or contains NUL (the native C string would
+     *         silently truncate it), or if {@code tag} is a date field and
+     *         {@code value} is not a valid PDF date
+     */
     public void setMetadata(String tag, String value) {
         ensureOpen();
+        if (tag == null || tag.isEmpty() || tag.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("metadata tag must not be null, empty, or contain NUL");
+        }
+        if (value == null) {
+            throw new IllegalArgumentException(
+                    "metadata value must not be null; use PdfMetadataEditor to remove a key");
+        }
+        if (value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("metadata value must not contain NUL");
+        }
+        String canonicalTag = MetadataTag.canonicalKey(tag);
+        if (MetadataTag.isDateKey(canonicalTag) && !MetadataTag.isValidPdfDate(value)) {
+            throw new IllegalArgumentException(
+                    "invalid PDF date for " + canonicalTag + ": " + value
+                            + " (expected D:YYYYMMDDHHmmSS with optional zone, e.g. D:20240101120000+01'00')");
+        }
         if (DocBindings.EPDF_SetMetaText == null) {
             throw new JPDFiumException("EPDF_SetMetaText is not available in this PDFium build");
         }
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment tagSeg = arena.allocateFrom(tag);
+            MemorySegment tagSeg = arena.allocateFrom(canonicalTag);
             MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
             int ok = (int) DocBindings.EPDF_SetMetaText.invokeExact(
                     rawHandle(), tagSeg, valueSeg);
@@ -1829,14 +1859,17 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Get a specific metadata value by tag (e.g., "Title", "Author", "Creator").
+     * Standard tags match case-insensitively; any other {@code /Info} key
+     * (custom keys, {@code "GTS_PDFXVersion"}) is looked up verbatim.
      */
     public Optional<String> metadata(String tag) {
+        if (tag == null) return Optional.empty();
         for (MetadataTag metadataTag : MetadataTag.values()) {
             if (metadataTag.pdfKey().equalsIgnoreCase(tag)) {
                 return PdfMetadata.of(rawHandleForRead()).get(metadataTag);
             }
         }
-        return Optional.empty();
+        return PdfMetadata.of(rawHandleForRead()).get(tag);
     }
 
     /**
