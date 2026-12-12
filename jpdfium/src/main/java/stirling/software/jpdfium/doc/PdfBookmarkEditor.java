@@ -81,6 +81,19 @@ public final class PdfBookmarkEditor {
             doc.saveTo(output, durable ? SaveOptions.fast() : SaveOptions.ephemeral());
             return;
         }
+        // The appendix below is written as plaintext on top of the staged
+        // full save. When the staged save is encrypted (PDFium preserves
+        // encryption for password-opened documents), readers decrypt the
+        // appended outline strings into garbage and the newest trailer
+        // lacks /Encrypt, so other readers drop encryption entirely.
+        // Refuse loudly instead of publishing a corrupt outline; decrypt
+        // first with PdfEncryption.decrypt(Path, Path, String).
+        // Note: "> 0", not "!= 0" - unencrypted documents report -1 here.
+        if (doc.securityHandlerRevision() > 0) {
+            throw new JPDFiumException("Refusing to append bookmarks to an encrypted document: "
+                    + "the appended outline revision cannot be encrypted here, so it would "
+                    + "silently corrupt bookmark titles. Decrypt the document first.");
+        }
         // Stage the base, append the outline, then publish once, so a crash can
         // never leave a half-written outline on the destination.
         SaveOptions policy = durable ? SaveOptions.fast() : SaveOptions.ephemeral();
@@ -228,6 +241,16 @@ public final class PdfBookmarkEditor {
         int tailLen = (int) Math.min(fileSize, 8192L);
         String tail = readWindow(file, fileSize - tailLen, tailLen);
 
+        // Defence in depth: encryption pending at save time (set via
+        // EPDF_SetEncryption) may not be visible through the document's
+        // security handler revision, but the staged trailer always carries
+        // /Encrypt when the staged bytes are encrypted.
+        if (trailerContainsEncrypt(tail)) {
+            throw new JPDFiumException("Refusing to append bookmarks to an encrypted document: "
+                    + "the appended outline revision cannot be encrypted here, so it would "
+                    + "silently corrupt bookmark titles. Decrypt the document first.");
+        }
+
         long prevXrefStart = findPreviousXref(tail);
         int trailerSize = findTrailerSize(tail);
         int rootObjNum = findRootObjectNumber(tail);
@@ -244,6 +267,14 @@ public final class PdfBookmarkEditor {
             throw new JPDFiumException("Catalog object " + rootObjNum + " is not a readable dictionary");
         }
         return new OutlineMetadata(prevXrefStart, trailerSize, rootObjNum, rootDict);
+    }
+
+    private static boolean trailerContainsEncrypt(String tail) {
+        int idx = tail.lastIndexOf("trailer");
+        if (idx < 0) return false;
+        int end = tail.indexOf("startxref", idx);
+        String trailer = end >= 0 ? tail.substring(idx, end) : tail.substring(idx);
+        return trailer.contains("/Encrypt");
     }
 
     private static String readWindow(Path file, long offset, int len) throws IOException {
