@@ -217,7 +217,7 @@ class PdfFontEmbedderRoundTripTest {
                     if (".notdef".equals(glyph)) continue;
                     float expected = Standard14Fonts.getAFM(afm.getName()).getCharacterWidth(glyph);
                     if (expected <= 0) continue;
-                    float actual = ((COSNumber) widths.getObject(code)).floatValue();
+                    float actual = ((org.apache.pdfbox.cos.COSNumber) widths.getObject(code)).floatValue();
                     assertEquals(expected, actual, 2.0f, name + " width of code " + code);
                     checked++;
                 }
@@ -266,9 +266,9 @@ class PdfFontEmbedderRoundTripTest {
         }
     }
 
-    private static byte[] save(PDDocument doc) throws IOException {
+    private static byte[] save(PDDocument doc) throws java.io.IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        doc.save(out, CompressParameters.NO_COMPRESSION);
+        doc.save(out, org.apache.pdfbox.pdfwriter.compress.CompressParameters.NO_COMPRESSION);
         return out.toByteArray();
     }
 
@@ -283,12 +283,12 @@ class PdfFontEmbedderRoundTripTest {
                 String name = target.getNameAsString(COSName.BASE_FONT);
                 if (program == null || name == null) continue;
                 try (var in = program.createInputStream()) {
-                    var ttf = new TTFParser().parse(
-                            new RandomAccessReadBuffer(in.readAllBytes()));
+                    var ttf = new org.apache.fontbox.ttf.TTFParser().parse(
+                            new org.apache.pdfbox.io.RandomAccessReadBuffer(in.readAllBytes()));
                     if (ttf.getName() != null) {
                         assertEquals(style(name), style(ttf.getName()), name + " embedded as " + ttf.getName());
                     }
-                } catch (IOException unparsableByPdfBox) {
+                } catch (java.io.IOException unparsableByPdfBox) {
                 }
             }
         }

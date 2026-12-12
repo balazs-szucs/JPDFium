@@ -402,9 +402,9 @@ class PdfFontEmbedderTest {
             COSDictionary resources = new COSDictionary();
             resources.setItem(COSName.FONT, fonts);
             page.setResources(new PDResources(resources));
-            page.setContents(new PDStream(pdf, new ByteArrayInputStream(
+            page.setContents(new PDStream(pdf, new java.io.ByteArrayInputStream(
                     "BT /F1 12 Tf 40 700 Td (Hello) Tj /F2 12 Tf (A) Tj ET".getBytes(
-                            StandardCharsets.US_ASCII))));
+                            java.nio.charset.StandardCharsets.US_ASCII))));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             pdf.save(out);
             input = out.toByteArray();
@@ -951,13 +951,13 @@ class PdfFontEmbedderTest {
         try (PDDocument pdf = new PDDocument()) {
             PDPage page = new PDPage();
             pdf.addPage(page);
-            var sigDict = new COSDictionary();
+            var sigDict = new org.apache.pdfbox.cos.COSDictionary();
             sigDict.setItem(COSName.TYPE, COSName.getPDFName("Sig"));
-            var byteRange = new COSArray();
-            byteRange.add(COSInteger.get(0));
-            byteRange.add(COSInteger.get(100));
-            byteRange.add(COSInteger.get(200));
-            byteRange.add(COSInteger.get(300));
+            var byteRange = new org.apache.pdfbox.cos.COSArray();
+            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(0));
+            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(100));
+            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(200));
+            byteRange.add(org.apache.pdfbox.cos.COSInteger.get(300));
             sigDict.setItem(COSName.getPDFName("ByteRange"), byteRange);
             pdf.getDocumentCatalog().getCOSObject().setItem(COSName.getPDFName("MockSig"), sigDict);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -995,7 +995,7 @@ class PdfFontEmbedderTest {
             assertNotNull(pdf.getDocumentCatalog().getMetadata(),
                     "XMP metadata must survive font replacement");
             String xmp = new String(pdf.getDocumentCatalog().getMetadata().toByteArray(),
-                    StandardCharsets.UTF_8);
+                    java.nio.charset.StandardCharsets.UTF_8);
             assertTrue(xmp.contains("Memory Font Data"),
                     "XMP title must survive font replacement");
             assertFalse(pdf.getDocumentCatalog().getOutputIntents().isEmpty(),
@@ -1022,7 +1022,7 @@ class PdfFontEmbedderTest {
                 assertNotNull(pdf.getDocumentCatalog().getMetadata(),
                         "XMP metadata must survive font replacement on PdfDocument overload");
                 String xmp = new String(pdf.getDocumentCatalog().getMetadata().toByteArray(),
-                        StandardCharsets.UTF_8);
+                        java.nio.charset.StandardCharsets.UTF_8);
                 assertTrue(xmp.contains("Memory Font Data"),
                         "XMP title must survive font replacement on PdfDocument overload");
                 assertFalse(pdf.getDocumentCatalog().getOutputIntents().isEmpty(),
@@ -1232,7 +1232,7 @@ class PdfFontEmbedderTest {
     }
 
     private static Map<String, byte[]> findAllEmbeddedFonts(byte[] input) throws Exception {
-        Map<String, byte[]> fonts = new HashMap<>();
+        Map<String, byte[]> fonts = new java.util.HashMap<>();
         try (PDDocument pdf = Loader.loadPDF(input)) {
             for (PDPage page : pdf.getPages()) {
                 PDResources resources = page.getResources();
