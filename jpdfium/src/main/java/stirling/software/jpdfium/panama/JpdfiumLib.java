@@ -52,6 +52,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link GlyphLib}, {@link XmpLib}, {@link IcuLib}.
  */
 public final class JpdfiumLib {
+    public static final long HARD_MAX_RENDER_PIXELS = 268_435_456L;
 
     public static final int OK                     =   0;
     public static final int ERR_INVALID            =  -1;

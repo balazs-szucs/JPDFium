@@ -94,6 +94,16 @@ void extractImages(Path input) throws IOException {
 
 Extraction is per page and read-only. It returns images as they are stored, without re-encoding, so a JPEG comes out as JPEG. `stats` reports counts and byte totals without decoding, which is the cheaper way to inventory a document.
 
+The byte fields have distinct meanings:
+
+| Field | Meaning |
+|---|---|
+| `rawBytes()` | The encoded stream as stored (JPEG bytes for `DCTDecode`, the codestream for `JPXDecode`). PDFium strips ASCII85/ASCIIHex pre-filters, so a wrapped stream can differ from the file bytes. |
+| `decodedBytes()` | Stored-orientation pixels from `FPDFImageObj_GetBitmap`: palette expanded, `/Decode` applied, CMYK converted to RGB, but no placement transform and no SMask compositing. Row order is BGR for RGB-like spaces. |
+| `renderedBytes()` | `FPDFImageObj_GetRenderedBitmap` pixels: BGRA with the placement transform and mask alpha applied (RGB may be zeroed where alpha is 0) - this matches a page render, not the stored image. |
+
+`width()`, `height()`, `bitsPerPixel()` and `colorSpace()` describe the stored image. Extraction is per placement (the same XObject placed twice yields two entries, unlike `mutool extract`, which deduplicates by object), includes inline images (which `mutool extract` skips), and recurses into form XObjects - `bounds()` and `objectIndex()` are then form-local. `hasTransparency()` reports SMask/image-mask images. Filter names are those PDFium reports; an ASCII85-wrapped Flate stream reports only `FlateDecode`.
+
 ## Converting between PDFs and images
 
 `PdfImageConverter` handles both directions.
