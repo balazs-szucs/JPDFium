@@ -29,6 +29,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.locks.Lock;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -97,6 +99,13 @@ public final class JpdfiumLib {
      * Negative values are invalid configuration and are rejected.
      */
     private static final long DEFAULT_MAX_RENDER_PIXELS = 0L;
+
+    /**
+     * Hard render ceiling, matching kMaxRenderPixelsInt in the bridge.
+     * Render paths must not allocate beyond it; callers can lower it via
+     * jpdfium.maxRenderPixels.
+     */
+    public static final long HARD_MAX_RENDER_PIXELS = 268_435_456L;
 
     static {
         NativeLoader.ensureLoaded();
@@ -882,12 +891,10 @@ public final class JpdfiumLib {
         }
         int stride = checkedRgbaStride(width);
         long requiredSize = (long) stride * height;
-        long maxPixels = maxRenderPixels();
-        if (maxPixels > 0 && (long) width * height > maxPixels) {
-            throw new JPDFiumException(String.format(
-                    "refusing to render %dx%d pixels - exceeds jpdfium.maxRenderPixels=%d. "
-                            + "Reduce the dimensions or raise -Djpdfium.maxRenderPixels (0 disables the bound)",
-                    width, height, maxPixels));
+        long maxPixels = renderPixelCap();
+        if (width > maxPixels / height) {
+            throw refusingRender(width, height, maxPixels,
+                    String.format("refusing to render %dx%d pixels - ", width, height));
         }
         if (targetBitmap.byteSize() < requiredSize) {
             throw new IllegalArgumentException(
@@ -960,22 +967,123 @@ public final class JpdfiumLib {
         return len;
     }
 
-    /** Refuse renders whose pixel dimensions exceed the configured bound. */
+    /**
+     * Effective render-pixel ceiling: the configured bound when set, otherwise the hard
+     * ceiling the native bridge enforces on every render allocation. The hard ceiling
+     * applies even when {@code jpdfium.maxRenderPixels=0} ("unlimited" only ever meant
+     * no bound below the hard ceiling), so a Java-side allocation can never be sized
+     * past what the native side will refuse.
+     */
+    public static long renderPixelCap() {
+        long v = maxRenderPixels();
+        return v > 0 ? Math.min(v, HARD_MAX_RENDER_PIXELS) : HARD_MAX_RENDER_PIXELS;
+    }
+
+    /** Refuse renders whose pixel dimensions exceed the configured bound or the hard ceiling. */
     private static void checkRenderBounds(long page, int dpi) {
-        long maxPixels = maxRenderPixels();
-        if (maxPixels <= 0) return;
+        long maxPixels = renderPixelCap();
         double scale = dpi / 72.0;
         float pw = pageWidth0(page);
         float ph = pageHeight0(page);
         long w = Math.max(1, (long) Math.floor(pw * scale));
         long h = Math.max(1, (long) Math.floor(ph * scale));
-        long pixels = w * h;
-        if (pixels > maxPixels) {
-            throw new JPDFiumException(String.format(
-                    "refusing to render %dx%d pixels (page %.1fx%.1f pt at %d dpi) - "
-                            + "exceeds jpdfium.maxRenderPixels=%d. Reduce the DPI or raise "
-                            + "-Djpdfium.maxRenderPixels (0 disables the bound)",
-                    w, h, pw, ph, dpi, maxPixels));
+        // Overflow-safe comparison: w*h itself can wrap for absurd page
+        // boxes, which would read as under-budget.
+        if (w > maxPixels / h) {
+            throw refusingRender(w, h, maxPixels, String.format(
+                    "refusing to render %dx%d pixels (page %.1fx%.1f pt at %d dpi) - ",
+                    w, h, pw, ph, dpi));
+        }
+        checkImageSizes(page, maxPixels);
+    }
+
+    private static JPDFiumException refusingRender(long w, long h, long cap, String prefix) {
+        if (maxRenderPixels() > 0) {
+            return new JPDFiumException(prefix + String.format(
+                    "exceeds jpdfium.maxRenderPixels=%d. Reduce the DPI or raise "
+                            + "-Djpdfium.maxRenderPixels (0 disables the bound below the hard ceiling of %d)",
+                    maxRenderPixels(), HARD_MAX_RENDER_PIXELS));
+        }
+        return new JPDFiumException(prefix + String.format(
+                "exceeds the hard ceiling of %d pixels", HARD_MAX_RENDER_PIXELS));
+    }
+
+    /**
+     * Refuse a page holding an image whose declared dimensions alone exceed the render
+     * ceiling. PDFium decodes such an image at its declared size before scaling it to
+     * the drawn size, so a 200000x200000 image drawn into a letter page still costs
+     * gigabytes of native memory (measured: 2.2 GB peak footprint for a 20000x20000
+     * RGB lie with a 100 KB stream), while the output bitmap stays small and the
+     * page-box check above never fires. Metadata is read without decoding; a probe
+     * that cannot answer fails open, leaving the native decode refusal as the bound.
+     * Form XObjects are walked once per distinct form, to a bounded depth and object
+     * budget, so fan-out nesting cannot make the check itself explode.
+     */
+    private static void checkImageSizes(long page, long cap) {
+        try {
+            MemorySegment rawPage = pageRawHandle0(page);
+            if (rawPage.equals(MemorySegment.NULL)) {
+                return;
+            }
+            int count = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
+            Set<Long> seenForms = new HashSet<>();
+            int[] budget = {MAX_IMAGE_PROBE_OBJECTS};
+            for (int i = 0; i < count && budget[0] > 0; i++) {
+                MemorySegment obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                if (obj != null && !obj.equals(MemorySegment.NULL)) {
+                    checkObjectImageSize(obj, rawPage, cap, seenForms, budget, 0);
+                }
+            }
+        } catch (JPDFiumException e) {
+            throw e;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+        }
+    }
+
+    private static final int MAX_IMAGE_PROBE_OBJECTS = 200_000;
+    private static final int MAX_IMAGE_PROBE_DEPTH = 64;
+
+    private static void checkObjectImageSize(MemorySegment obj, MemorySegment rawPage, long cap,
+            Set<Long> seenForms, int[] budget, int depth) throws Throwable {
+        if (budget[0]-- <= 0) {
+            return;
+        }
+        int type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj);
+        if (type == 3) { // IMAGE
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment meta = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
+                int ok = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, meta);
+                if (ok != 0) {
+                    int w = meta.get(JAVA_INT, 0);
+                    int h = meta.get(JAVA_INT, 4);
+                    if (w > 0 && h > 0 && w > cap / h) {
+                        throw new JPDFiumException(String.format(
+                                "refusing to render a page with a %dx%d image - %d pixels exceeds "
+                                        + "the render ceiling of %d pixels (jpdfium.maxRenderPixels, "
+                                        + "hard ceiling %d). The image is decoded at its declared size "
+                                        + "before it is scaled to the page.",
+                                w, h, (long) w * h, cap, HARD_MAX_RENDER_PIXELS));
+                    }
+                }
+            } catch (JPDFiumException e) {
+                throw e;
+            }
+            return;
+        }
+        if (type != 5 || depth >= MAX_IMAGE_PROBE_DEPTH || !PageEditBindings.formTraversalAvailable()) {
+            return;
+        }
+        long identity = PageEditBindings.formObjectNumber(obj);
+        if (identity != 0 && !seenForms.add(identity)) {
+            return;
+        }
+        int children = (int) PageEditBindings.FPDFFormObj_CountObjects.invokeExact(obj);
+        for (int i = 0; i < children && budget[0] > 0; i++) {
+            MemorySegment child = PageEditBindings.formObject(obj, i);
+            if (child != null && !child.equals(MemorySegment.NULL)) {
+                checkObjectImageSize(child, rawPage, cap, seenForms, budget, depth + 1);
+            }
         }
     }
 
