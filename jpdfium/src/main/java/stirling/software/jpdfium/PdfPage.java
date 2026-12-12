@@ -361,6 +361,12 @@ public final class PdfPage implements AutoCloseable {
      * Guarantees zero Java heap allocation in steady state when the same cached
      * {@code targetBitmap} view is reused (wrapping per call allocates a view object).
      *
+     * <p>The page is scaled to fill {@code width x height} exactly (no margin,
+     * no aspect preservation, and no sub-region/clip offset - crop a full
+     * render or set the page CropBox for region renders). The target is not
+     * background-filled: pre-fill with {@code 0xFF} for opaque white, matching
+     * one-shot renders.
+     *
      * @param targetBitmap pre-allocated MemorySegment (at least width * height * 4 bytes)
      * @param width        render width in pixels
      * @param height       render height in pixels
@@ -438,6 +444,13 @@ public final class PdfPage implements AutoCloseable {
      * segment's arena alive until the session closes, and must not close this
      * page before the session completes. Only one session may be active per
      * page at a time.
+     *
+     * <p>Background: unlike one-shot renders (which fill opaque white first),
+     * this path renders over the caller's existing buffer contents. Pre-fill
+     * the target with {@code 0xFF} for an opaque-white background matching
+     * {@link #renderAt(int)}, or leave it zeroed for a transparent background.
+     * Covered pixels are identical either way (verified pixel-exact against
+     * one-shot renders); only uncovered page background differs.
      */
     public ProgressiveSession startProgressiveRender(MemorySegment targetBitmap, int width, int height, int flags) {
         ensureOpen();

@@ -1,7 +1,9 @@
 package stirling.software.jpdfium;
 
 import javax.imageio.ImageIO;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.internal.ImageCodecs;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.ImageFormat;
 
@@ -329,16 +331,24 @@ public final class PdfImageIO {
             throw new IllegalArgumentException("images must not be empty");
         }
         int maxWidth = 0;
-        int totalHeight = 0;
+        long totalHeightLong = 0;
         for (BufferedImage img : images) {
             if (img != null) {
                 maxWidth = Math.max(maxWidth, img.getWidth());
-                totalHeight += img.getHeight();
+                totalHeightLong += img.getHeight();
             }
         }
-        if (maxWidth <= 0 || totalHeight <= 0) {
+        if (maxWidth <= 0 || totalHeightLong <= 0) {
             throw new IllegalArgumentException("Combined image dimensions must be greater than zero");
         }
+        long cap = JpdfiumLib.renderPixelCap();
+        if (totalHeightLong > cap / maxWidth) {
+            throw new JPDFiumException(String.format(
+                    "refusing to stitch %dx%d pixels - exceeds the render ceiling of %d pixels "
+                            + "(jpdfium.maxRenderPixels, hard ceiling %d)",
+                    maxWidth, totalHeightLong, cap, JpdfiumLib.HARD_MAX_RENDER_PIXELS));
+        }
+        int totalHeight = (int) totalHeightLong;
 
         int targetType;
         if (colorType != null) {
