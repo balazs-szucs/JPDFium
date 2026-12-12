@@ -18,7 +18,12 @@ import java.util.regex.Pattern;
  * each object, locates the catalog by its {@code /Type /Catalog} entry, and
  * appends a new xref table and trailer (preserving any {@code /Info},
  * {@code /Encrypt} and {@code /ID} entries that still resolve). A header is
- * prepended when the file has none.
+ * prepended when the file has none. When no catalog object survives (for
+ * example a download truncated before the catalog was written) but a
+ * {@code /Type /Pages} root does, a minimal catalog pointing at it is
+ * synthesised; a trailing object whose stream is cut off by end-of-file is
+ * dropped, since its declared stream length runs past the rebuilt xref and
+ * makes the native parser reject the whole file.
  *
  * <p>This is only ever tried after a normal open has already failed, and callers
  * rethrow the original failure when the rebuilt bytes do not open either, so
@@ -31,6 +36,7 @@ final class PdfSalvage {
 
     private static final Pattern OBJECT_HEADER = Pattern.compile("(\\d+) (\\d+) obj\\b");
     private static final Pattern CATALOG_TYPE = Pattern.compile("/Type\\s*/Catalog(?![A-Za-z])");
+    private static final Pattern PAGES_TYPE = Pattern.compile("/Type\\s*/Pages(?![A-Za-z])");
     private static final Pattern TRAILER_REF =
             Pattern.compile("/(Encrypt|Info)\\s+(\\d+)\\s+(\\d+)\\s+R");
     private static final Pattern TRAILER_ID =
@@ -44,7 +50,7 @@ final class PdfSalvage {
 
     /**
      * Returns rebuilt bytes with a synthesised xref section and trailer, or
-     * {@code null} when no catalog object can be located.
+     * {@code null} when neither a catalog nor a pages root can be located.
      */
     static byte[] rebuild(byte[] data) {
         if (data == null || data.length < 8) {
@@ -56,6 +62,9 @@ final class PdfSalvage {
 
         Map<Integer, ObjRef> objects = new LinkedHashMap<>();
         ObjRef catalog = null;
+        ObjRef pages = null;
+        int unterminatedStart = -1;
+        int unterminatedNumber = -1;
         Matcher matcher = OBJECT_HEADER.matcher(text);
         int skipUntil = -1;
         int pos = 0;
@@ -82,16 +91,50 @@ final class PdfSalvage {
             int dictEnd = streamKw == -1 ? bodyEnd : streamKw;
             ObjRef ref = new ObjRef(number, generation, shift + matcher.start());
             objects.put(number, ref);
-            if (CATALOG_TYPE.matcher(text.substring(bodyStart, Math.min(dictEnd, bodyStart + 65536))).find()) {
+            String dictText = text.substring(bodyStart, Math.min(dictEnd, bodyStart + 65536));
+            if (CATALOG_TYPE.matcher(dictText).find()) {
                 catalog = ref;
+            } else if (PAGES_TYPE.matcher(dictText).find()) {
+                pages = ref;
             }
             if (streamKw != -1) {
                 int endstream = text.indexOf("endstream", streamKw);
+                if (endstream == -1 && endobj == -1) {
+                    unterminatedStart = matcher.start();
+                    unterminatedNumber = number;
+                }
                 skipUntil = endstream == -1 ? bodyEnd : endstream + "endstream".length();
             }
         }
-        if (catalog == null || objects.isEmpty()) {
+        if (objects.isEmpty()) {
             return null;
+        }
+        int cut = data.length;
+        if (unterminatedStart != -1) {
+            cut = unterminatedStart;
+            objects.remove(unterminatedNumber);
+            if (objects.isEmpty() || (pages != null && !objects.containsKey(pages.number()))) {
+                return null;
+            }
+            if (catalog != null && !objects.containsKey(catalog.number())) {
+                catalog = null;
+            }
+        }
+        byte[] synthCatalog = new byte[0];
+        if (catalog == null) {
+            if (pages == null) {
+                return null;
+            }
+            int synthNumber = 0;
+            for (Integer number : objects.keySet()) {
+                synthNumber = Math.max(synthNumber, number);
+            }
+            synthNumber++;
+            synthCatalog = (synthNumber + " 0 obj\n<< /Type /Catalog /Pages "
+                    + pages.number() + ' ' + pages.generation() + " R >>\nendobj\n")
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            catalog = new ObjRef(synthNumber, 0, shift + cut);
+            objects.put(synthNumber, catalog);
         }
 
         int max = 0;
@@ -123,12 +166,12 @@ final class PdfSalvage {
         }
         xref.append("trailer\n").append(trailer).append('\n');
 
-        byte[] base = new byte[prefix.length + data.length
-                + (data.length > 0 && data[data.length - 1] == '\n' ? 0 : 1)
+        byte[] base = new byte[prefix.length + cut + synthCatalog.length + 1
                 + xref.length() + 64];
         System.arraycopy(prefix, 0, base, 0, prefix.length);
-        System.arraycopy(data, 0, base, prefix.length, data.length);
-        int at = prefix.length + data.length;
+        System.arraycopy(data, 0, base, prefix.length, cut);
+        System.arraycopy(synthCatalog, 0, base, prefix.length + cut, synthCatalog.length);
+        int at = prefix.length + cut + synthCatalog.length;
         if (at > 0 && base[at - 1] != '\n') {
             base[at++] = '\n';
         }
