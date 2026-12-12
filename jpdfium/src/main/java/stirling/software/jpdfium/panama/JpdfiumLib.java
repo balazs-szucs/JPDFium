@@ -793,8 +793,15 @@ public final class JpdfiumLib {
         return (float) PdfiumRuntime.executeDouble(() -> pageHeight0(page));
     }
 
-    /** Width and height resolved under a single domain admission. */
-    public record PageInfo(float width, float height) {}
+    /**
+     * Width, height and /UserUnit resolved under a single domain admission.
+     * {@code userUnit} is 1 when it was not fetched or the lookup is absent.
+     */
+    public record PageInfo(float width, float height, float userUnit) {
+        public PageInfo(float width, float height) {
+            this(width, height, 1f);
+        }
+    }
 
     /**
      * Coarse page-geometry query: width plus height in one native validation
@@ -804,14 +811,27 @@ public final class JpdfiumLib {
      * bridges that predate the coarse entry.
      */
     public static PageInfo pageInfo(long page) {
+        return pageInfo(page, null, -1);
+    }
+
+    /**
+     * As {@link #pageInfo(long)}, plus the page's /UserUnit fetched inside
+     * the same admission (never a second one), for callers that scale the
+     * size to displayed points. A null doc segment or negative index
+     * leaves the unit at 1.
+     */
+    public static PageInfo pageInfo(long page, MemorySegment doc, int index) {
         return PdfiumRuntime.executeBatch(() -> {
+            float width;
+            float height;
             MethodHandle coarse = PageInfoHandle.HANDLE;
             if (coarse != null) {
                 try {
                     int rc = (int) coarse.invokeExact(page, FLOAT_SCRATCH, FLOAT2_SCRATCH);
                     if (rc == OK) {
-                        return new PageInfo(
-                                FLOAT_SCRATCH.get(JAVA_FLOAT, 0), FLOAT2_SCRATCH.get(JAVA_FLOAT, 0));
+                        width = FLOAT_SCRATCH.get(JAVA_FLOAT, 0);
+                        height = FLOAT2_SCRATCH.get(JAVA_FLOAT, 0);
+                        return new PageInfo(width, height, userUnit0(doc, index));
                     }
                     // Native rejection (e.g. stale handle) is authoritative;
                     // do not fall back to leaves that would re-validate.
@@ -824,8 +844,28 @@ public final class JpdfiumLib {
                     // to leaves so old bridges still work.
                 }
             }
-            return new PageInfo(pageWidth0(page), pageHeight0(page));
+            return new PageInfo(pageWidth0(page), pageHeight0(page), userUnit0(doc, index));
         });
+    }
+
+    /** /UserUnit inside the caller's admission; 1 when unavailable or invalid. */
+    private static float userUnit0(MemorySegment doc, int index) {
+        MethodHandle getUnit = EmbedPdfDocumentBindings.EPDF_GetPageUserUnitByIndex;
+        if (getUnit == null || doc == null || index < 0) {
+            return 1f;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buf = arena.allocate(JAVA_FLOAT);
+            int ok = (int) getUnit.invokeExact(doc, index, buf);
+            if (ok == 0) {
+                return 1f;
+            }
+            float unit = buf.get(JAVA_FLOAT, 0);
+            return Float.isFinite(unit) && unit > 0 ? unit : 1f;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return 1f;
+        }
     }
 
     /** Optional coarse geometry handle; null on bridges predating the entry. */

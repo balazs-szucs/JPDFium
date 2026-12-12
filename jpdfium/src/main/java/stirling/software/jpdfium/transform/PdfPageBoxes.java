@@ -125,7 +125,18 @@ public final class PdfPageBoxes {
             float bottom = b.get(ValueLayout.JAVA_FLOAT, 0);
             float right = r.get(ValueLayout.JAVA_FLOAT, 0);
             float top = t.get(ValueLayout.JAVA_FLOAT, 0);
-            return Optional.of(new Rect(left, bottom, right - left, top - bottom));
+            // Normalize inverted corners (some producers write x1 > x2) and
+            // treat a box with no positive area as unset: damaged arrays
+            // (short, non-numeric) come back from PDFium as zeros, and a
+            // zero-area Rect would poison every consumer's arithmetic.
+            float x = Math.min(left, right);
+            float y = Math.min(bottom, top);
+            float width = Math.abs(right - left);
+            float height = Math.abs(top - bottom);
+            if (!(width > 0) || !(height > 0)) {
+                return Optional.empty();
+            }
+            return Optional.of(new Rect(x, y, width, height));
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return Optional.empty();

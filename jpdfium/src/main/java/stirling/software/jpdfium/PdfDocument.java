@@ -1330,7 +1330,9 @@ public final class PdfDocument implements AutoCloseable {
                 Rect mediaBox = queryBoxByIndex(getBox, pageIndex, 0, rectBuf)
                         .orElseGet(() -> {
                             try (PdfPage p = page(pageIndex)) {
-                                return new Rect(0, 0, p.size().width(), p.size().height());
+                                // Boxes are user units; size() is displayed points.
+                                float unit = p.getUserUnit();
+                                return new Rect(0, 0, p.size().width() / unit, p.size().height() / unit);
                             }
                         });
                 Optional<Rect> cropBox = queryBoxByIndex(getBox, pageIndex, 1, rectBuf);
@@ -1344,8 +1346,11 @@ public final class PdfDocument implements AutoCloseable {
                 NativeRuntime.rethrowFatal(t);
             }
         }
+        // Raw direct boxes only: PdfPage.boxes() consults this method for
+        // inherited boxes, so delegating to it here would recurse whenever
+        // the native by-index lookup is unavailable.
         try (PdfPage p = page(pageIndex)) {
-            return p.boxes();
+            return stirling.software.jpdfium.transform.PdfPageBoxes.getAll(p.rawHandle());
         }
     }
 
@@ -1364,7 +1369,14 @@ public final class PdfDocument implements AutoCloseable {
             float bottom = rectBuf.get(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("bottom")));
             float right = rectBuf.get(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("right")));
             float top = rectBuf.get(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("top")));
-            return Optional.of(new Rect(left, bottom, right - left, top - bottom));
+            // Same normalization as the loaded-page getters: inverted corners
+            // flip to a positive size, zero-area (damaged) boxes read as unset.
+            float width = Math.abs(right - left);
+            float height = Math.abs(top - bottom);
+            if (!(width > 0) || !(height > 0)) {
+                return Optional.empty();
+            }
+            return Optional.of(new Rect(Math.min(left, right), Math.min(bottom, top), width, height));
         } catch (Throwable t) {
             return Optional.empty();
         }
