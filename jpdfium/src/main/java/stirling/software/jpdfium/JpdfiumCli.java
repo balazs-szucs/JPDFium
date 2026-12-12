@@ -978,6 +978,14 @@ public final class JpdfiumCli {
     }
 
     private static int parseColor(String s) {
+        if (s.contains("(")) {
+            // CSS functional color (oklch/lab/hwb/rgb/hsl/...); see CssColor.
+            try {
+                return CssColor.parse(s);
+            } catch (IllegalArgumentException e) {
+                throw new UsageError("invalid color '" + s + "'");
+            }
+        }
         String hex = s;
         if (hex.startsWith("0x") || hex.startsWith("0X")) {
             hex = hex.substring(2);

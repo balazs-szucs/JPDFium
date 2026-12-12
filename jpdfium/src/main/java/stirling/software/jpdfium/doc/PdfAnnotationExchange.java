@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.CssColor;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
@@ -20,6 +21,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -605,7 +607,16 @@ public final class PdfAnnotationExchange {
     }
 
     private static int[] parseColorString(String color) {
-        if (color == null || !(!color.isEmpty() && color.charAt(0) == '#') || color.length() < 7) return null;
+        if (color == null || color.isEmpty()) return null;
+        // CSS functional colors (oklch/lab/hwb/...) resolve through CssColor;
+        // plain #RRGGBB keeps its exact historical parse.
+        if (color.charAt(0) != '#') {
+            OptionalInt argb = CssColor.tryParse(color);
+            if (argb.isEmpty()) return null;
+            int v = argb.getAsInt();
+            return new int[] {(v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF};
+        }
+        if (color.length() < 7) return null;
         try {
             return new int[]{
                     Integer.parseInt(color.substring(1, 3), 16),
