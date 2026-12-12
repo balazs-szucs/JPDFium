@@ -697,6 +697,39 @@ else:
 PY_EOF
 fi
 
+# JPDFIUM(pd05): text clipping must be decided at show time, not at ET.
+# AddTextObject() already appends a clone to clip_text_list_ only when the
+# glyphs were shown under a clip mode (Tr 4-7). Handle_EndText() then
+# re-tested the *current* Tr at ET, so a well-formed stream that resets Tr
+# before ET (`7 Tr (x) Tj 0 Tr ET`) silently lost its clip and later painting
+# escaped the glyph mask (pdf.js decides at show time and clips). Drop the
+# ET re-test: list membership is the show-time decision.
+STREAM_PARSER="core/fpdfapi/page/cpdf_streamcontentparser.cpp"
+if [ -f "${STREAM_PARSER}" ]; then
+    echo "  Patching Handle_EndText() to clip by show-time mode (pd05)..."
+    python3 - "${STREAM_PARSER}" <<'PY_EOF'
+import sys
+path = sys.argv[1]
+with open(path) as f:
+    src = f.read()
+target = """  if (TextRenderingModeIsClipMode(cur_states_->text_state().GetTextMode())) {
+    cur_states_->mutable_clip_path().AppendTexts(&clip_text_list_);
+  }"""
+replacement = """  // JPDFIUM(pd05): clip_text_list_ membership is the show-time decision
+  // (AddTextObject only collects glyphs shown under Tr 4-7); re-testing the
+  // Tr in effect at ET dropped clips from streams that reset Tr before ET.
+  cur_states_->mutable_clip_path().AppendTexts(&clip_text_list_);"""
+if replacement in src:
+    print("  Handle_EndText show-time clip already applied.")
+elif target in src:
+    with open(path, 'w') as f:
+        f.write(src.replace(target, replacement, 1))
+    print("  Patched Handle_EndText() to append clip texts unconditionally (show-time decision).")
+else:
+    raise SystemExit("ERROR: Handle_EndText clip-mode re-test not found in " + path)
+PY_EOF
+fi
+
 # FreeBSD patches for Chromium build configuration and system headers
 if [ "${TARGET_OS:-}" = "freebsd" ]; then
     echo "  Applying FreeBSD patches to build/ and partition_alloc..."
