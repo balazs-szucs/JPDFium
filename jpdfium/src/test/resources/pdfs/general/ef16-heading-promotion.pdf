@@ -1,0 +1,40 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 709 >>
+stream
+BT /F1 24 Tf 72 720 Td (Chapter One Heading) Tj ET
+BT /F1 11 Tf 72 690 Td (Body text under the first true heading stays ordinary prose.) Tj ET
+BT /F1 11 Tf 72 672 Td (A second ordinary body line follows with no heading styling.) Tj ET
+BT /F1 16 Tf 72 640 Td (EF16PARA This paragraph is set at sixteen points but) Tj ET
+BT /F1 16 Tf 72 618 Td (it is ordinary wrapped prose, not a heading for any) Tj ET
+BT /F1 16 Tf 72 596 Td (outline or navigation list in this document here.) Tj ET
+BT /F1 20 Tf 72 560 Td (Chapter Two Heading) Tj ET
+BT /F1 11 Tf 72 530 Td (Body text under the second true heading stays plain prose.) Tj ET
+BT /F1 11 Tf 72 512 Td (A closing ordinary line completes the synthetic page.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000001000 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1097
+%%EOF
