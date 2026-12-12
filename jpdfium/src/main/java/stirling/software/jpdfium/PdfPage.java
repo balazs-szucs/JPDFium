@@ -42,6 +42,7 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.ref.Cleaner;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -53,10 +54,41 @@ import java.util.concurrent.atomic.AtomicReference;
  * Represents an open page within a {@link PdfDocument}.
  *
  * <p><strong>Thread safety:</strong> Confined to the thread that opened it.
- * Obtain a new instance per thread if concurrent access is needed.
+ * Obtain a new instance per thread if concurrent access is needed. Every
+ * native call enters the PdfiumRuntime domain, and the {@link Cleaner}
+ * backstop that reclaims an abandoned page closes it the same way, so
+ * reclamation can never interleave with an in-flight native call. Callers
+ * invoking bindings with {@link #rawHandle()} themselves bypass the domain
+ * and must keep the page strongly reachable until such calls finish.
  */
 public final class PdfPage implements AutoCloseable {
 
+    private static final Cleaner CLEANER = Cleaner.create();
+
+    /**
+     * Cleaner state holding only the native page handle - never the page or
+     * its document - so an abandoned page can become phantom-reachable while
+     * its document stays in use. Closing the page native-side also drops the
+     * bridge's document reference, which is what finally releases the parsed
+     * document when the document handle was already closed.
+     */
+    private static final class PageCleanup implements Runnable {
+        private final long handle;
+        private final AtomicBoolean done = new AtomicBoolean();
+
+        PageCleanup(long handle) {
+            this.handle = handle;
+        }
+
+        @Override
+        public void run() {
+            if (!done.compareAndSet(false, true)) return;
+            JpdfiumLib.pageClose(handle);
+        }
+    }
+
+    private final PageCleanup cleanupState;
+    private final Cleaner.Cleanable cleanable;
     private final PdfDocument ownerDoc;
     private final int ownerEpoch;
     private final long handle;
@@ -84,6 +116,22 @@ public final class PdfPage implements AutoCloseable {
                 } catch (Throwable ignored) {
                     t.addSuppressed(ignored);
                 }
+            }
+            throw t;
+        }
+        // Register the backstop only once the handle is fully published. The
+        // action runs exactly once, either synchronously from close() (after
+        // any progressive session has been retired) or on the Cleaner thread
+        // when the page is abandoned; both paths enter the PdfiumRuntime
+        // domain inside pageClose, so an in-flight native call finishes first.
+        this.cleanupState = new PageCleanup(handle);
+        try {
+            this.cleanable = CLEANER.register(this, cleanupState);
+        } catch (Throwable t) {
+            try {
+                cleanupState.run();
+            } catch (Throwable ignored) {
+                t.addSuppressed(ignored);
             }
             throw t;
         }
@@ -1559,7 +1607,11 @@ public final class PdfPage implements AutoCloseable {
 
     /**
      * Close this page handle and release native state. Idempotent; also retires
-     * any in-flight {@link ProgressiveSession}.
+     * any in-flight {@link ProgressiveSession}. A page abandoned without this
+     * call is reclaimed by a {@link Cleaner} backstop once it becomes
+     * unreachable (an active session keeps its page reachable, so reclamation
+     * never races a live session); explicit close remains the deterministic
+     * path and retires the session against a still-valid native page.
      */
     @Override
     public void close() {
@@ -1589,8 +1641,11 @@ public final class PdfPage implements AutoCloseable {
                 // jpdfium_page_close handles stale wrappers without touching freed
                 // PDFium state, and releases the DocCore reference held by this page.
                 // Skipping the call leaks the DocCore (replacement FPDF_DOCUMENT, byte
-                // buffer, loaded fonts) for the life of the process.
-                JpdfiumLib.pageClose(handle);
+                // buffer, loaded fonts) for the life of the process. Routed through
+                // the Cleaner registration so the native close (and its registry
+                // accounting) happens exactly once whether it runs here or from
+                // the Cleaner thread after abandonment.
+                cleanable.clean();
             } catch (RuntimeException re) {
                 if (sessionFailure != null) {
                     re.addSuppressed(sessionFailure);
