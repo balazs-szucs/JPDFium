@@ -672,6 +672,41 @@ public final class PdfPage implements AutoCloseable {
             }
         }
 
+        /**
+         * Drive this session to a terminal status, invoking {@code onStep}
+         * after every {@link #step()} (including the terminal step). The
+         * callback may call {@link #cancel()} on the captured session to stop
+         * rendering; the next step is then terminal. If the callback (or a
+         * step) throws, the session is closed before the failure propagates,
+         * so the page never stays marked progressive-active.
+         *
+         * @param onStep status callback, or {@code null} to simply run to completion
+         * @return the terminal status (anything other than {@code TO_BE_CONTINUED})
+         */
+        public ProgressiveStatus runToCompletion(
+                java.util.function.Consumer<? super ProgressiveStatus> onStep) {
+            try {
+                while (true) {
+                    ProgressiveStatus status = step();
+                    if (onStep != null) {
+                        onStep.accept(status);
+                    }
+                    if (status != ProgressiveStatus.TO_BE_CONTINUED) {
+                        return status;
+                    }
+                }
+            } catch (RuntimeException | Error e) {
+                try {
+                    close();
+                } catch (Throwable closeFailure) {
+                    if (closeFailure != e) {
+                        e.addSuppressed(closeFailure);
+                    }
+                }
+                throw e;
+            }
+        }
+
         /** Retire the session and release its native progressive context. */
         @Override
         public void close() {

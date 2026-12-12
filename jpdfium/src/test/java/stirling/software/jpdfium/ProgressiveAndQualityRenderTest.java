@@ -11,8 +11,12 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProgressiveAndQualityRenderTest {
@@ -115,6 +119,54 @@ class ProgressiveAndQualityRenderTest {
                 // render and reports FAILED so callers never spin on
                 // TO_BE_CONTINUED forever.
                 assertTrue(status == ProgressiveStatus.FAILED || status == ProgressiveStatus.DONE);
+            }
+        }
+    }
+
+    @Test
+    void testProgressiveRunToCompletionInvokesCallback() {
+        try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF);
+             PdfPage page = doc.page(0);
+             Arena arena = Arena.ofConfined()) {
+            int w = (int) page.size().width();
+            int h = (int) page.size().height();
+            MemorySegment buf = arena.allocate((long) w * h * 4);
+
+            List<ProgressiveStatus> seen = new ArrayList<>();
+            try (PdfPage.ProgressiveSession session =
+                         page.startProgressiveRender(buf, w, h, RenderQuality.SCREEN)) {
+                ProgressiveStatus terminal = session.runToCompletion(seen::add);
+                assertEquals(ProgressiveStatus.DONE, terminal);
+            }
+            assertTrue(!seen.isEmpty());
+            assertEquals(ProgressiveStatus.DONE, seen.getLast());
+            // TO_BE_CONTINUED may only appear before the terminal status.
+            for (int i = 0; i < seen.size() - 1; i++) {
+                assertEquals(ProgressiveStatus.TO_BE_CONTINUED, seen.get(i));
+            }
+        }
+    }
+
+    @Test
+    void testProgressiveRunToCompletionClosesOnCallbackThrow() {
+        try (PdfDocument doc = PdfDocument.open(MINIMAL_PDF);
+             PdfPage page = doc.page(0);
+             Arena arena = Arena.ofConfined()) {
+            int w = (int) page.size().width();
+            int h = (int) page.size().height();
+            MemorySegment buf = arena.allocate((long) w * h * 4);
+
+            PdfPage.ProgressiveSession session =
+                    page.startProgressiveRender(buf, w, h, RenderQuality.SCREEN);
+            assertThrows(IllegalStateException.class, () -> session.runToCompletion(status -> {
+                throw new IllegalStateException("stop");
+            }));
+            // Closed by the failure path: step() is a no-op DONE, and the page
+            // accepts a fresh progressive session.
+            assertEquals(ProgressiveStatus.DONE, session.step());
+            try (PdfPage.ProgressiveSession next =
+                         page.startProgressiveRender(buf, w, h, RenderQuality.SCREEN)) {
+                assertEquals(ProgressiveStatus.DONE, next.runToCompletion(null));
             }
         }
     }
