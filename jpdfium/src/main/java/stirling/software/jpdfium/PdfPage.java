@@ -1485,7 +1485,19 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
-        return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        try {
+            int removed = EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+            markRedacted();
+            return removed;
+        } catch (RuntimeException | Error e) {
+            try {
+                markRedacted();
+            } catch (Throwable markFailure) {
+                NativeRuntime.rethrowFatal(markFailure);
+                e.addSuppressed(markFailure);
+            }
+            throw e;
+        }
     }
 
     /**
@@ -1495,7 +1507,21 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
-        return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        try {
+            boolean applied = EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+            if (applied) {
+                markRedacted();
+            }
+            return applied;
+        } catch (RuntimeException | Error e) {
+            try {
+                markRedacted();
+            } catch (Throwable markFailure) {
+                NativeRuntime.rethrowFatal(markFailure);
+                e.addSuppressed(markFailure);
+            }
+            throw e;
+        }
     }
 
     /**
