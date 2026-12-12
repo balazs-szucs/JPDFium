@@ -1,8 +1,11 @@
 package stirling.software.jpdfium;
 
 import stirling.software.jpdfium.doc.PdfPageEditor;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.Position;
+import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.PageEditBindings;
 
 import java.awt.AlphaComposite;
 import java.awt.Graphics2D;
@@ -132,11 +135,75 @@ public final class WatermarkApplier {
                 targetWidth, targetHeight, watermark.margin());
 
         MemorySegment imageObject = PdfPageEditor.createImageObject(rawDoc);
+        setImageBitmap(imageObject, imageWithAlpha);
 
         PdfPageEditor.transform(imageObject, targetWidth, 0, 0, targetHeight, positionCoordinates[0], positionCoordinates[1]);
 
         PdfPageEditor.insertObject(rawPage, imageObject);
         PdfPageEditor.generateContent(rawPage);
+    }
+
+    // Embed the (opacity-folded) pixels into the image object as a BGRA bitmap.
+    // Without FPDFImageObj_SetBitmap the object stays empty and no image is drawn.
+    private static void setImageBitmap(MemorySegment imageObject, BufferedImage image) {
+        int width = image.getWidth();
+        int height = image.getHeight();
+        MemorySegment bitmap;
+        try {
+            bitmap = (MemorySegment) PageEditBindings.FPDFBitmap_CreateEx.invokeExact(
+                    width, height, 4, MemorySegment.NULL, 0); // 4 = FPDF_BITMAP_BGRA
+        } catch (Throwable t) {
+            throw new JPDFiumException("FPDFBitmap_CreateEx failed for image watermark", t);
+        }
+        if (bitmap.equals(MemorySegment.NULL)) {
+            throw new JPDFiumException("FPDFBitmap_CreateEx failed for image watermark");
+        }
+        try {
+            int fmt;
+            int stride;
+            MemorySegment bufferSeg;
+            try {
+                fmt = (int) PageEditBindings.FPDFBitmap_GetFormat.invokeExact(bitmap);
+                stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
+                bufferSeg = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
+            } catch (Throwable t) {
+                throw new JPDFiumException("FPDFBitmap query failed for image watermark", t);
+            }
+            if (fmt != 4 || bufferSeg.equals(MemorySegment.NULL)
+                    || stride < width * 4L || (long) stride * height > Integer.MAX_VALUE) {
+                throw new JPDFiumException("FPDFBitmap_CreateEx returned an unusable bitmap"
+                        + " (format=" + fmt + ", stride=" + stride + ")");
+            }
+            int[] argb = image.getRGB(0, 0, width, height, null, 0, width);
+            byte[] raw = new byte[stride * height];
+            for (int y = 0; y < height; y++) {
+                int dst = y * stride;
+                int src = y * width;
+                for (int x = 0; x < width; x++) {
+                    int px = argb[src + x];
+                    raw[dst++] = (byte) px;          // B
+                    raw[dst++] = (byte) (px >> 8);   // G
+                    raw[dst++] = (byte) (px >> 16);  // R
+                    raw[dst++] = (byte) (px >>> 24); // A, opacity already folded in
+                }
+            }
+            MemorySegment buf = bufferSeg.reinterpret(raw.length);
+            MemorySegment.copy(MemorySegment.ofArray(raw), 0, buf, 0, raw.length);
+
+            int ok;
+            try {
+                ok = (int) PageEditBindings.FPDFImageObj_SetBitmap.invokeExact(
+                        MemorySegment.NULL, 0, imageObject, bitmap);
+            } catch (Throwable t) {
+                throw new JPDFiumException("FPDFImageObj_SetBitmap failed for image watermark", t);
+            }
+            if (ok == 0) {
+                throw new JPDFiumException("FPDFImageObj_SetBitmap failed for image watermark");
+            }
+        } finally {
+            try { PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap); }
+            catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+        }
     }
 
     private static BufferedImage applyOpacity(BufferedImage sourceImage, float opacity) {
