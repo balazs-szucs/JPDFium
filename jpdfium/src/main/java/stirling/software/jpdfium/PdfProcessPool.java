@@ -22,6 +22,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 
@@ -323,7 +324,8 @@ public final class PdfProcessPool implements AutoCloseable {
             String line = readLine(timeoutMillis, "startup");
             if (line == null || !"READY".equals(line.trim())) {
                 broken = true;
-                throw new JPDFiumException("worker did not start correctly (got " + line + ")");
+                throw new JPDFiumException(
+                        "worker did not start correctly (got " + line + ")" + exitSuffix());
             }
         }
 
@@ -336,29 +338,51 @@ public final class PdfProcessPool implements AutoCloseable {
         }
 
         int run(List<String> argv) {
-            try {
-                if (DEBUG) {
-                    System.err.println("POOL-> " + argv);
-                }
-                toChild.write(Integer.toString(argv.size()));
-                toChild.newLine();
-                for (String token : argv) {
-                    toChild.write(JpdfiumWorker.escape(token));
-                    toChild.newLine();
-                }
-                toChild.flush();
-            } catch (IOException e) {
+            if (DEBUG) {
+                System.err.println("POOL-> " + argv);
+            }
+            // Bound the frame write by the same job deadline as the reply wait: a
+            // pipe write cannot be interrupted, so the write runs on a daemon
+            // thread joined against the deadline. Without this bound, a worker
+            // that stops draining stdin turns submit() into an unbounded block
+            // once the frame exceeds the pipe buffer (small frames fit the
+            // buffer and never block, which is why this only bites large argv).
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(jobTimeoutMillis);
+            AtomicReference<IOException> writeFailure = new AtomicReference<>();
+            Thread writer =
+                    new Thread(
+                            () -> {
+                                try {
+                                    toChild.write(Integer.toString(argv.size()));
+                                    toChild.newLine();
+                                    for (String token : argv) {
+                                        toChild.write(JpdfiumWorker.escape(token));
+                                        toChild.newLine();
+                                    }
+                                    toChild.flush();
+                                } catch (IOException e) {
+                                    writeFailure.set(e);
+                                }
+                            },
+                            "jpdfium-pool-writer");
+            writer.setDaemon(true);
+            writer.start();
+            joinWriter(writer, deadline);
+            IOException ioFailure = writeFailure.get();
+            if (ioFailure != null) {
                 broken = true;
-                throw new JPDFiumException("worker I/O failure: " + e.getMessage(), e);
+                throw new JPDFiumException(
+                        "worker I/O failure: " + ioFailure.getMessage() + exitSuffix(), ioFailure);
             }
 
-            String reply = readLine(jobTimeoutMillis, "job");
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            String reply = readLine(Math.max(0, remainingMs), "job");
             if (DEBUG) {
                 System.err.println("POOL<- " + reply);
             }
             if (reply == null) {
                 broken = true;
-                throw new JPDFiumException("worker process exited mid-job");
+                throw new JPDFiumException("worker process exited mid-job" + exitSuffix());
             }
             reply = reply.trim();
             if (reply.startsWith("OK ")) {
@@ -377,9 +401,73 @@ public final class PdfProcessPool implements AutoCloseable {
             throw new JPDFiumException("unexpected worker reply: " + reply);
         }
 
+        /**
+         * Waits for the frame-writer thread until {@code deadlineNanos}. On timeout or interrupt
+         * the worker is killed so the blocked pipe write unblocks (EPIPE) instead of leaking the
+         * writer thread; {@code recycle()} then destroys the corpse and respawns.
+         */
+        private void joinWriter(Thread writer, long deadlineNanos) {
+            while (writer.isAlive()) {
+                long remainingMs =
+                        TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remainingMs <= 0) {
+                    broken = true;
+                    process.destroyForcibly();
+                    joinQuietly(writer, 2_000);
+                    throw new JPDFiumException(
+                            "worker did not accept job within " + jobTimeoutMillis + " ms (job)"
+                                    + exitSuffix());
+                }
+                try {
+                    writer.join(Math.min(remainingMs, 100));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    broken = true;
+                    process.destroyForcibly();
+                    joinQuietly(writer, 2_000);
+                    throw new JPDFiumException("interrupted writing job to worker (job)", e);
+                }
+            }
+        }
+
+        /** Joins {@code t} for at most {@code millis}, preserving the interrupt flag. */
+        private static void joinQuietly(Thread t, long millis) {
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            boolean interrupted = false;
+            while (t.isAlive()) {
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime());
+                if (remainingMs <= 0) {
+                    break;
+                }
+                try {
+                    t.join(remainingMs);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        /** Exit code of a dead worker, for crash diagnostics; empty while it is still running. */
+        private String exitSuffix() {
+            try {
+                return " (worker exit=" + process.exitValue() + ")";
+            } catch (IllegalThreadStateException e) {
+                return "";
+            }
+        }
+
         /** Reads one protocol line bounded by {@code timeoutMillis}; a failure marks it broken. */
         private String readLine(long timeoutMillis, String what) {
             try {
+                // A reply already queued wins over an expired deadline (the writer
+                // may have consumed the whole budget before the worker answered).
+                String queued = lines.poll();
+                if (queued != null) {
+                    return queued;
+                }
                 String line = lines.poll(timeoutMillis, TimeUnit.MILLISECONDS);
                 if (line != null) {
                     return line;
@@ -408,13 +496,31 @@ public final class PdfProcessPool implements AutoCloseable {
                     process.destroy();
                     if (!process.waitFor(2, TimeUnit.SECONDS)) {
                         process.destroyForcibly();
+                        reapQuietly();
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     process.destroyForcibly();
+                    reapQuietly();
                 }
             } finally {
                 closeQuietly(fromChild);
+            }
+        }
+
+        /**
+         * Reaps a forcibly killed worker explicitly: after {@code destroyForcibly()} the child
+         * stays a zombie until somebody waits for it, and {@code destroyQuietly()} must not rely
+         * on the JDK waiter as a side effect. Best effort: a child stuck in uninterruptible sleep
+         * is left for the JDK waiter.
+         */
+        private void reapQuietly() {
+            try {
+                process.onExit().get(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+                // Still running after the bound; nothing more a well-behaved caller can do.
             }
         }
 
@@ -492,14 +598,27 @@ public final class PdfProcessPool implements AutoCloseable {
 
         /** How long to wait for each worker to report ready. Defaults to 30 seconds. */
         public Builder startupTimeout(Duration timeout) {
-            this.startupTimeout = Objects.requireNonNull(timeout, "timeout");
+            this.startupTimeout = requirePositive(timeout, "startupTimeout");
             return this;
         }
 
         /** How long a single job may run before its worker is treated as hung. Defaults to 10 min. */
         public Builder jobTimeout(Duration timeout) {
-            this.jobTimeout = Objects.requireNonNull(timeout, "timeout");
+            this.jobTimeout = requirePositive(timeout, "jobTimeout");
             return this;
+        }
+
+        /**
+         * Timeouts are polled in whole milliseconds: zero, negative, or sub-millisecond values
+         * would fail every job spuriously, so reject them at configuration time.
+         */
+        private static Duration requirePositive(Duration timeout, String name) {
+            Objects.requireNonNull(timeout, "timeout");
+            if (timeout.toMillis() <= 0) {
+                throw new IllegalArgumentException(
+                        name + " must be positive (at least 1 ms): " + timeout);
+            }
+            return timeout;
         }
 
         public PdfProcessPool build() {
