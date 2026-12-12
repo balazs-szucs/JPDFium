@@ -1,0 +1,112 @@
+%PDF-1.3
+%¿÷¢þ
+1 0 obj
+<< /Outlines 2 0 R /Pages 3 0 R /Type /Catalog >>
+endobj
+2 0 obj
+<< /Count 9 /First 4 0 R /Last 5 0 R /Type /Outlines >>
+endobj
+3 0 obj
+<< /Count 5 /Kids [ 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R ] /Type /Pages >>
+endobj
+4 0 obj
+<< /A << /D [ 8 0 R /Fit ] /S /GoTo /Type /Action >> /Next 11 0 R /Parent 2 0 R /Title (ACT-goto) >>
+endobj
+5 0 obj
+<< /Count 1 /First 12 0 R /Last 12 0 R /Parent 2 0 R /Prev 13 0 R /Title (ACT-header-only) >>
+endobj
+6 0 obj
+<< /Contents 14 0 R /MediaBox [ 0 0 612 792 ] /Parent 3 0 R /Resources << >> /Type /Page >>
+endobj
+7 0 obj
+<< /Contents 15 0 R /MediaBox [ 0 0 612 792 ] /Parent 3 0 R /Resources << >> /Type /Page >>
+endobj
+8 0 obj
+<< /Contents 16 0 R /MediaBox [ 0 0 612 792 ] /Parent 3 0 R /Resources << >> /Type /Page >>
+endobj
+9 0 obj
+<< /Contents 17 0 R /MediaBox [ 0 0 612 792 ] /Parent 3 0 R /Resources << >> /Type /Page >>
+endobj
+10 0 obj
+<< /Contents 18 0 R /MediaBox [ 0 0 612 792 ] /Parent 3 0 R /Resources << >> /Type /Page >>
+endobj
+11 0 obj
+<< /A << /D [ 2 /XYZ 0 800 0 ] /F (other.pdf) /S /GoToR /Type /Action >> /Next 19 0 R /Parent 2 0 R /Prev 4 0 R /Title (ACT-gotor) >>
+endobj
+12 0 obj
+<< /Dest [ 10 0 R /Fit ] /Parent 5 0 R /Title (ACT-header-child) >>
+endobj
+13 0 obj
+<< /A << /S /URI /Type /Action /URI (https://both.example/) >> /Dest [ 6 0 R /Fit ] /Next 5 0 R /Parent 2 0 R /Prev 20 0 R /Title (ACT-both-dest-and-uri) >>
+endobj
+14 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+15 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+16 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+17 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+18 0 obj
+<< /Length 0 >>
+stream
+
+endstream
+endobj
+19 0 obj
+<< /A << /D (extchap) /F (other.pdf) /S /GoToR /Type /Action >> /Next 21 0 R /Parent 2 0 R /Prev 11 0 R /Title (ACT-gotor-named) >>
+endobj
+20 0 obj
+<< /A << /D [ 7 0 R /Fit ] /F (other.pdf) /S /GoToE /Type /Action >> /Next 13 0 R /Parent 2 0 R /Prev 22 0 R /Title (ACT-gotoe) >>
+endobj
+21 0 obj
+<< /A << /S /URI /Type /Action /URI (https://example.org/x?y=1) >> /Next 22 0 R /Parent 2 0 R /Prev 19 0 R /Title (ACT-uri) >>
+endobj
+22 0 obj
+<< /A << /F (reader.exe) /S /Launch /Type /Action >> /Next 20 0 R /Parent 2 0 R /Prev 21 0 R /Title (ACT-launch) >>
+endobj
+xref
+0 23
+0000000000 65535 f 
+0000000015 00000 n 
+0000000080 00000 n 
+0000000151 00000 n 
+0000000235 00000 n 
+0000000351 00000 n 
+0000000460 00000 n 
+0000000567 00000 n 
+0000000674 00000 n 
+0000000781 00000 n 
+0000000888 00000 n 
+0000000996 00000 n 
+0000001146 00000 n 
+0000001230 00000 n 
+0000001403 00000 n 
+0000001453 00000 n 
+0000001503 00000 n 
+0000001553 00000 n 
+0000001603 00000 n 
+0000001653 00000 n 
+0000001801 00000 n 
+0000001948 00000 n 
+0000002091 00000 n 
+trailer << /Root 1 0 R /Size 23 /ID [<9832cb52566d7da885553a5040169cee><9832cb52566d7da885553a5040169cee>] >>
+startxref
+2223
+%%EOF

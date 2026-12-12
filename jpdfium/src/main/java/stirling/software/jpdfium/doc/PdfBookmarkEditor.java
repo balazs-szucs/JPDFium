@@ -345,16 +345,29 @@ public final class PdfBookmarkEditor {
         int nextObjNum = -1;
         int firstChildObjNum = -1;
         int lastChildObjNum = -1;
-        int count = 0;
+        int count;
         final ActionType actionType;
         final String uri;
+        final String filePath;
+        final ViewType viewType;
+        final List<Float> destParams;
+        final int sourceCount;
 
         OutlineNode(String title, int pageIndex, int objNum, ActionType actionType, String uri) {
+            this(title, pageIndex, objNum, actionType, uri, null, ViewType.UNKNOWN, List.of(), 0);
+        }
+
+        OutlineNode(String title, int pageIndex, int objNum, ActionType actionType, String uri,
+                String filePath, ViewType viewType, List<Float> destParams, int sourceCount) {
             this.title = title;
             this.pageIndex = pageIndex;
             this.objNum = objNum;
             this.actionType = actionType != null ? actionType : ActionType.GOTO;
             this.uri = uri;
+            this.filePath = filePath;
+            this.viewType = viewType != null ? viewType : ViewType.UNKNOWN;
+            this.destParams = destParams != null ? destParams : List.of();
+            this.sourceCount = sourceCount;
         }
     }
 
@@ -389,7 +402,7 @@ public final class PdfBookmarkEditor {
         List<long[]> xrefEntries = new ArrayList<>();
 
         writeCatalogRevision(appendix, xrefEntries, rootObjNum, metadata.rootDict(), outlinesObjNum, appendOffset);
-        writeOutlinesDictionary(appendix, xrefEntries, outlinesObjNum, topLevel, allNodes.size(), appendOffset);
+        writeOutlinesDictionary(appendix, xrefEntries, outlinesObjNum, topLevel, visibleRootCount(bookmarks), appendOffset);
         writeOutlineNodes(appendix, xrefEntries, allNodes, pageCount, appendOffset);
         writeXrefAndTrailer(appendix, xrefEntries, metadata, outlinesObjNum, allNodes, appendOffset);
 
@@ -454,10 +467,18 @@ public final class PdfBookmarkEditor {
                 appendix.append(" /Count ").append(node.count);
             }
             if (node.actionType == ActionType.URI && node.uri != null) {
-                appendix.append(" /A << /Type /Action /S /URI /URI ").append(pdfString(node.uri)).append(" >>");
+                appendix.append(" /A << /Type /Action /S /URI /URI ").append(pdfByteString(node.uri)).append(" >>");
+            } else if (node.actionType == ActionType.REMOTE_GOTO && node.filePath != null) {
+                appendix.append(" /A << /Type /Action /S /GoToR /F ").append(pdfByteString(node.filePath))
+                        .append(" /D [").append(Math.max(0, node.pageIndex)).append(destViewSpec(node)).append("] >>");
+            } else if (node.actionType == ActionType.LAUNCH && node.filePath != null) {
+                appendix.append(" /A << /Type /Action /S /Launch /F ").append(pdfByteString(node.filePath)).append(" >>");
+            } else if (node.actionType == ActionType.EMBEDDED_GOTO && node.filePath != null) {
+                appendix.append(" /A << /Type /Action /S /GoToE /F ").append(pdfByteString(node.filePath))
+                        .append(" /D [").append(Math.max(0, node.pageIndex)).append(destViewSpec(node)).append("] >>");
             } else if (node.pageIndex >= 0) {
-                int targetPage = Math.clamp(node.pageIndex, 0, pageCount - 1);
-                appendix.append(" /Dest [").append(targetPage).append(" /Fit]");
+                int targetPage = pageCount > 0 ? Math.clamp(node.pageIndex, 0, pageCount - 1) : 0;
+                appendix.append(" /Dest [").append(targetPage).append(destViewSpec(node)).append("]");
             }
             appendix.append(" >>\n");
             appendix.append("endobj\n");
@@ -516,7 +537,11 @@ public final class PdfBookmarkEditor {
                     bookmark.pageIndex(),
                 currentObjNum,
                     bookmark.actionType(),
-                    bookmark.uri().orElse(null)
+                    bookmark.uri().orElse(null),
+                    bookmark.filePath().orElse(null),
+                    bookmark.viewType(),
+                    bookmark.destParams(),
+                    bookmark.count()
             );
             currentObjNum++;
             node.parentObjNum = parentObjNum;
@@ -550,7 +575,9 @@ public final class PdfBookmarkEditor {
                 if (!directChildren.isEmpty()) {
                     node.firstChildObjNum = directChildren.get(0).objNum;
                     node.lastChildObjNum = directChildren.get(directChildren.size() - 1).objNum;
-                    node.count = countDescendants(bookmark.children());
+                    node.count = bookmark.count() < 0
+                            ? -countDescendants(bookmark.children())
+                            : visibleDescendants(bookmark.children());
                 }
             }
         }
@@ -565,6 +592,52 @@ public final class PdfBookmarkEditor {
             }
         }
         return count;
+    }
+
+    private static int visibleDescendants(List<Bookmark> list) {
+        int count = 0;
+        for (Bookmark bookmark : list) {
+            count += 1;
+            if (bookmark.count() >= 0 && bookmark.hasChildren()) {
+                count += visibleDescendants(bookmark.children());
+            }
+        }
+        return count;
+    }
+
+    private static int visibleRootCount(List<Bookmark> bookmarks) {
+        int count = 0;
+        for (Bookmark bookmark : bookmarks) {
+            count += 1;
+            if (bookmark.count() >= 0 && bookmark.hasChildren()) {
+                count += visibleDescendants(bookmark.children());
+            }
+        }
+        return count;
+    }
+
+    /** Destination view suffix for an explicit destination array, e.g */
+    private static String destViewSpec(OutlineNode node) {
+        List<Float> p = node.destParams;
+        return switch (node.viewType) {
+            case XYZ -> p.size() >= 3
+                    ? " /XYZ " + fmtNum(p.get(0)) + " " + fmtNum(p.get(1)) + " " + fmtNum(p.get(2)) : " /Fit";
+            case FIT_H -> p.size() >= 1 ? " /FitH " + fmtNum(p.get(0)) : " /Fit";
+            case FIT_V -> p.size() >= 1 ? " /FitV " + fmtNum(p.get(0)) : " /Fit";
+            case FIT_R -> p.size() >= 4
+                    ? " /FitR " + fmtNum(p.get(0)) + " " + fmtNum(p.get(1)) + " " + fmtNum(p.get(2)) + " " + fmtNum(p.get(3)) : " /Fit";
+            case FIT_B -> " /FitB";
+            case FIT_BH -> p.size() >= 1 ? " /FitBH " + fmtNum(p.get(0)) : " /FitB";
+            case FIT_BV -> p.size() >= 1 ? " /FitBV " + fmtNum(p.get(0)) : " /FitB";
+            default -> " /Fit";
+        };
+    }
+
+    private static String fmtNum(float value) {
+        if (Float.isFinite(value) && value == Math.rint(value) && Math.abs(value) < 1e15) {
+            return Long.toString(Math.round(value));
+        }
+        return Float.toString(value);
     }
 
     private static List<HeadingCandidate> extractHeadings(PageText pageText, int pageIndex, float minFontSize) {
@@ -661,6 +734,28 @@ public final class PdfBookmarkEditor {
             sb.append(String.format("%04X", (int) str.charAt(i)));
         }
         sb.append('>');
+        return sb.toString();
+    }
+
+    /** Literal PDF byte string for URIs and file paths */
+    private static String pdfByteString(String str) {
+        byte[] bytes = str.getBytes(StandardCharsets.UTF_8);
+        StringBuilder sb = new StringBuilder(bytes.length + 2);
+        sb.append('(');
+        for (byte b : bytes) {
+            int v = b & 0xFF;
+            if (v == '(' || v == ')' || v == '\\') {
+                sb.append('\\').append((char) v);
+            } else if (v >= 0x20 && v < 0x7F) {
+                sb.append((char) v);
+            } else {
+                sb.append('\\')
+                        .append((char) ('0' + ((v >> 6) & 7)))
+                        .append((char) ('0' + ((v >> 3) & 7)))
+                        .append((char) ('0' + (v & 7)));
+            }
+        }
+        sb.append(')');
         return sb.toString();
     }
 

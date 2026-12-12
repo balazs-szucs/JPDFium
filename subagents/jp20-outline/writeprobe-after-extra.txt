@@ -1,0 +1,12 @@
+WROTE /Users/brios/IdeaProjects/wt-jp20-outline/subagents/jp20-outline/write-after-extra.pdf bytes=2649
+REOPEN PAGES 5
+BM 0 0 GOTO  view=FIT params=[] count=1 open=true Deep parent
+BM 1 1 GOTO  view=FIT params=[] count=0 open=true Deep child
+BM 0 -1 REMOTE_GOTO file=other.pdf view=UNKNOWN params=[] count=0 open=true Remote
+BM 0 -1 LAUNCH file=reader.exe view=UNKNOWN params=[] count=0 open=true LaunchMe
+BM 0 -1 URI uri=https://example.org/ view=UNKNOWN params=[] count=0 open=true Web
+BM 0 -1 UNSUPPORTED  view=UNKNOWN params=[] count=0 open=true NoDest
+BM 0 3 GOTO  view=FIT params=[] count=0 open=true 第十二章
+BM 0 4 GOTO  view=XYZ params=[72.0, 700.0, 2.5] count=0 open=true XYZspot
+BM 0 0 GOTO  view=FIT params=[] count=-1 open=false ClosedParent
+BM 1 1 GOTO  view=FIT_H params=[750.0] count=0 open=true Closed kid

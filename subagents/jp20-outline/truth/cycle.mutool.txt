@@ -1,0 +1,4 @@
+rc=1
+
+[stderr]
+format error: Cycle detected in outlines

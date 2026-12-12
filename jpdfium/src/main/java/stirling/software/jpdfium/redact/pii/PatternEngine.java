@@ -98,7 +98,7 @@ public final class PatternEngine implements AutoCloseable {
         List<Match> allMatches = new ArrayList<>();
         for (CompiledPattern cp : patterns) {
             String json = Pcre2Lib.matchAll(cp.handle, text);
-            List<Match> parsed = parseMatchesJson(json, cp.category);
+            List<Match> parsed = parseMatchesJson(json, cp.category, text);
 
             if (PiiCategory.CREDIT_CARD == cp.category) {
                 parsed = parsed.stream()
@@ -160,13 +160,70 @@ public final class PatternEngine implements AutoCloseable {
     private record CompiledPattern(long handle, PiiCategory category, String regex) {}
 
     static List<Match> parseMatchesJson(String json, PiiCategory category) {
+        return parseMatchesJson(json, category, null);
+    }
+
+     /**
+      * @param sourceText the text that was searched, or null to take offsets
+      * as-is (unit tests). Native PCRE2 reports UTF-8 byte offsets; Match
+      * offsets are UTF-16 character offsets, so convert when known.
+      */
+    static List<Match> parseMatchesJson(String json, PiiCategory category, String sourceText) {
         List<Match> matches = new ArrayList<>();
+        int[] byteToUtf16 = sourceText == null ? null : utf8ByteToUtf16Map(sourceText);
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
-            int start = Integer.parseInt(fields.getOrDefault("start", "0"));
-            int end = Integer.parseInt(fields.getOrDefault("end", "0"));
+            int start = NativeJsonParser.intField(fields, "start");
+            int end = NativeJsonParser.intField(fields, "end");
             String matchText = fields.getOrDefault("match", "");
+            if (byteToUtf16 != null) {
+                start = byteOffsetToUtf16(byteToUtf16, start);
+                end = byteOffsetToUtf16(byteToUtf16, end);
+            }
             matches.add(new Match(start, end, matchText, category));
         }
         return matches;
+    }
+
+    /** byteOffset -> UTF-16 index for every code-point boundary (-1 mid-character). */
+    static int[] utf8ByteToUtf16Map(String s) {
+        int utf8Len = 0;
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            utf8Len += utf8Length(cp);
+            i += Character.charCount(cp);
+        }
+        int[] map = new int[utf8Len + 1];
+        java.util.Arrays.fill(map, -1);
+        int bytePos = 0;
+        int utf16Pos = 0;
+        map[0] = 0;
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            bytePos += utf8Length(cp);
+            utf16Pos += Character.charCount(cp);
+            map[bytePos] = utf16Pos;
+            i += Character.charCount(cp);
+        }
+        return map;
+    }
+
+    private static int utf8Length(int cp) {
+        if (cp < 0x80) return 1;
+        if (cp < 0x800) return 2;
+        if (cp < 0x10000) return 3;
+        return 4;
+    }
+
+    static int byteOffsetToUtf16(int[] map, int byteOffset) {
+        if (byteOffset <= 0) return 0;
+        if (byteOffset >= map.length) return map[map.length - 1];
+        int v = map[byteOffset];
+        if (v >= 0) return v;
+        // Mid-character match boundary (byte-oriented pattern): snap down to
+        // the enclosing code point's start.
+        for (int b = byteOffset - 1; b >= 0; b--) {
+            if (map[b] >= 0) return map[b];
+        }
+        return 0;
     }
 }

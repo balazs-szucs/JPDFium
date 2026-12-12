@@ -1,0 +1,12 @@
+rc=0
+|	"XYZ"	#page=1&zoom=250,72,92
+|	"Fit"	#page=2&view=Fit
+|	"FitH"	#page=3&view=FitH,42
+|	"FitV"	#page=4&view=FitV,100
+|	"FitR"	#page=5&viewrect=10,392,290,380
+|	"FitB"	#page=1&view=FitB
+|	"FitBH"	#page=2&view=FitBH,142
+|	"FitBV"	#page=3&view=FitBV,50
+|	"XYZnulls"	#page=4
+
+[stderr]

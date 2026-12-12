@@ -1,0 +1,767 @@
+{
+ "deep20.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "L0",
+    "page": 0,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 1,
+    "title": "L1",
+    "page": 1,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 2,
+    "title": "L2",
+    "page": 2,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 3,
+    "title": "L3",
+    "page": 3,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 4,
+    "title": "L4",
+    "page": 4,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 5,
+    "title": "L5",
+    "page": 0,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 6,
+    "title": "L6",
+    "page": 1,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 7,
+    "title": "L7",
+    "page": 2,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 8,
+    "title": "L8",
+    "page": 3,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 9,
+    "title": "L9",
+    "page": 4,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 10,
+    "title": "L10",
+    "page": 0,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 11,
+    "title": "L11",
+    "page": 1,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 12,
+    "title": "L12",
+    "page": 2,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 13,
+    "title": "L13",
+    "page": 3,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 14,
+    "title": "L14",
+    "page": 4,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 15,
+    "title": "L15",
+    "page": 0,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 16,
+    "title": "L16",
+    "page": 1,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 17,
+    "title": "L17",
+    "page": 2,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 18,
+    "title": "L18",
+    "page": 3,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 19,
+    "title": "L19",
+    "page": 4,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "RootB",
+    "page": 4,
+    "dest": [
+     "Fit"
+    ]
+   }
+  ],
+  "named": []
+ },
+ "dest-types.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "XYZ",
+    "page": 0,
+    "dest": [
+     "XYZ",
+     72,
+     700,
+     2.5
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "Fit",
+    "page": 1,
+    "dest": [
+     "Fit"
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "FitH",
+    "page": 2,
+    "dest": [
+     "FitH",
+     750
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "FitV",
+    "page": 3,
+    "dest": [
+     "FitV",
+     100
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "FitR",
+    "page": 4,
+    "dest": [
+     "FitR",
+     10,
+     20,
+     300,
+     400
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "FitB",
+    "page": 0,
+    "dest": [
+     "FitB"
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "FitBH",
+    "page": 1,
+    "dest": [
+     "FitBH",
+     650
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "FitBV",
+    "page": 2,
+    "dest": [
+     "FitBV",
+     50
+    ]
+   },
+   {
+    "depth": 0,
+    "title": "XYZnulls",
+    "page": 3,
+    "dest": [
+     "XYZ",
+     null,
+     null,
+     null
+    ]
+   }
+  ],
+  "named": []
+ },
+ "namedests.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "ND-dest-string",
+    "page": 0,
+    "how": "dest-string"
+   },
+   {
+    "depth": 0,
+    "title": "ND-dest-name",
+    "page": 1,
+    "how": "dest-name"
+   },
+   {
+    "depth": 0,
+    "title": "ND-goto-string",
+    "page": 2,
+    "how": "goto-string"
+   },
+   {
+    "depth": 0,
+    "title": "ND-goto-explicit",
+    "page": 3,
+    "how": "goto-explicit"
+   },
+   {
+    "depth": 0,
+    "title": "ND-dest-dictobj",
+    "page": 4,
+    "how": "dest-dictobj"
+   }
+  ],
+  "named": [
+   {
+    "name": "ch1",
+    "page": 0,
+    "dest": [
+     "XYZ",
+     10,
+     700,
+     1.5
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "ch2",
+    "page": 1,
+    "dest": [
+     "FitH",
+     720
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "ch3",
+    "page": 2,
+    "dest": [
+     "FitR",
+     0,
+     100,
+     400,
+     700
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "fitb",
+    "page": 0,
+    "dest": [
+     "FitB"
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "fitbh",
+    "page": 1,
+    "dest": [
+     "FitBH",
+     650
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "fitbv",
+    "page": 2,
+    "dest": [
+     "FitBV",
+     50
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "fitname",
+    "page": 3,
+    "dest": [
+     "Fit"
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "int999",
+    "page": 999,
+    "dest": [
+     "Fit"
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "intneg",
+    "page": -5,
+    "dest": [
+     "FitH",
+     100
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "my dest",
+    "page": 4,
+    "dest": [
+     "FitV",
+     33
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "xyznulls",
+    "page": 3,
+    "dest": [
+     "XYZ",
+     null,
+     null,
+     null
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "章二",
+    "page": 4,
+    "dest": [
+     "XYZ",
+     5,
+     6,
+     0
+    ],
+    "form": "nametree"
+   },
+   {
+    "name": "dict1",
+    "page": 1,
+    "dest": [
+     "XYZ",
+     1,
+     2,
+     3
+    ],
+    "form": "dict",
+    "note": ""
+   },
+   {
+    "name": "dict2",
+    "page": 4,
+    "dest": [
+     "Fit"
+    ],
+    "form": "dict",
+    "note": ""
+   },
+   {
+    "name": "ch1",
+    "page": 4,
+    "dest": [
+     "Fit"
+    ],
+    "form": "dict",
+    "note": "dup-of-nametree"
+   }
+  ]
+ },
+ "actions.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "ACT-goto",
+    "page": 2,
+    "how": "goto-explicit"
+   },
+   {
+    "depth": 0,
+    "title": "ACT-gotor",
+    "page": -1,
+    "how": "gotor-other.pdf-p2"
+   },
+   {
+    "depth": 0,
+    "title": "ACT-gotor-named",
+    "page": -1,
+    "how": "gotor-named"
+   },
+   {
+    "depth": 0,
+    "title": "ACT-uri",
+    "page": -1,
+    "how": "uri"
+   },
+   {
+    "depth": 0,
+    "title": "ACT-launch",
+    "page": -1,
+    "how": "launch"
+   },
+   {
+    "depth": 0,
+    "title": "ACT-gotoe",
+    "page": -1,
+    "how": "gotoe"
+   },
+   {
+    "depth": 0,
+    "title": "ACT-both-dest-and-uri",
+    "page": 0,
+    "how": "dest-pg1+uri-action"
+   },
+   {
+    "depth": 0,
+    "title": "ACT-header-only",
+    "page": -999,
+    "how": "no-dest-no-action"
+   },
+   {
+    "depth": 1,
+    "title": "ACT-header-child",
+    "page": 4,
+    "how": "dest"
+   }
+  ],
+  "named": []
+ },
+ "broken.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "BRK-int-oob",
+    "page": -1,
+    "how": "int-999"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-int-neg",
+    "page": -1,
+    "how": "int--5"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-nonpage-ref",
+    "page": -1,
+    "how": "ref-to-nonpage-obj"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-orphaned-page",
+    "page": -1,
+    "how": "ref-to-removed-page"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-named-missing",
+    "page": -1,
+    "how": "named-missing"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-goto-missing-named",
+    "page": -1,
+    "how": "goto-named-missing"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-empty-dest-arr",
+    "page": -1,
+    "how": "empty-array"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-dest-int-in-unknown-type",
+    "page": 1,
+    "how": "unknown-viewtype"
+   },
+   {
+    "depth": 0,
+    "title": "BRK-ok-control",
+    "page": 1,
+    "how": "ok"
+   }
+  ],
+  "named": []
+ },
+ "count-lies.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "CL-closed-lie",
+    "page": 0,
+    "count": -5
+   },
+   {
+    "depth": 1,
+    "title": "CL-closed-lie.0",
+    "page": 0
+   },
+   {
+    "depth": 1,
+    "title": "CL-closed-lie.1",
+    "page": 1
+   },
+   {
+    "depth": 0,
+    "title": "CL-open-lie",
+    "page": 1,
+    "count": 99
+   },
+   {
+    "depth": 1,
+    "title": "CL-open-lie.0",
+    "page": 1
+   },
+   {
+    "depth": 1,
+    "title": "CL-open-lie.1",
+    "page": 2
+   },
+   {
+    "depth": 1,
+    "title": "CL-open-lie.2",
+    "page": 3
+   },
+   {
+    "depth": 0,
+    "title": "CL-zero-with-kids",
+    "page": 2,
+    "count": 0
+   },
+   {
+    "depth": 1,
+    "title": "CL-zero-with-kids.0",
+    "page": 2
+   },
+   {
+    "depth": 0,
+    "title": "CL-leaf-count-neg",
+    "page": 3,
+    "count": -3
+   },
+   {
+    "depth": 0,
+    "title": "CL-leaf-count-pos",
+    "page": 4,
+    "count": 7
+   }
+  ],
+  "named": [],
+  "rootCount": 777
+ },
+ "openclosed.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "OC-open",
+    "page": 0,
+    "count": 2,
+    "state": "open"
+   },
+   {
+    "depth": 1,
+    "title": "OC-open.1",
+    "page": 0
+   },
+   {
+    "depth": 1,
+    "title": "OC-open.2",
+    "page": 0
+   },
+   {
+    "depth": 0,
+    "title": "OC-closed",
+    "page": 1,
+    "count": -2,
+    "state": "closed"
+   },
+   {
+    "depth": 1,
+    "title": "OC-closed.1",
+    "page": 1
+   },
+   {
+    "depth": 1,
+    "title": "OC-closed.2",
+    "page": 1
+   },
+   {
+    "depth": 0,
+    "title": "OC-chain",
+    "page": 2,
+    "count": 2,
+    "state": "open"
+   },
+   {
+    "depth": 1,
+    "title": "OC-chain-mid",
+    "page": 2,
+    "count": 1,
+    "state": "open"
+   },
+   {
+    "depth": 2,
+    "title": "OC-chain-leaf",
+    "page": 2
+   }
+  ],
+  "named": [],
+  "rootCount": 7
+ },
+ "unicode.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "第十二章 概览",
+    "page": 0
+   },
+   {
+    "depth": 0,
+    "title": "Emoji 🎉🔥 test",
+    "page": 1
+   },
+   {
+    "depth": 0,
+    "title": "العربية عنوان",
+    "page": 2
+   },
+   {
+    "depth": 0,
+    "title": "é combining",
+    "page": 3
+   },
+   {
+    "depth": 0,
+    "title": "Ñoño - dash ‘quotes’",
+    "page": 4
+   },
+   {
+    "depth": 0,
+    "title": "",
+    "page": 0
+   },
+   {
+    "depth": 0,
+    "title": "Tab\tand newline\ninside",
+    "page": 1
+   },
+   {
+    "depth": 0,
+    "title": "日本語テスト・タイトル",
+    "page": 2
+   },
+   {
+    "depth": 0,
+    "title": "Long xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "page": 3
+   },
+   {
+    "depth": 0,
+    "title": "Ωμέγα αλφα",
+    "page": 4
+   }
+  ],
+  "named": []
+ },
+ "cycle.pdf": {
+  "entries": [
+   {
+    "depth": 0,
+    "title": "CY-A",
+    "page": 0,
+    "note": "First-cycle to CY-B"
+   },
+   {
+    "depth": 1,
+    "title": "CY-B",
+    "page": 1,
+    "note": "First cycles back to CY-A"
+   },
+   {
+    "depth": 0,
+    "title": "CY-sibling",
+    "page": 2,
+    "note": "Next self-loop"
+   }
+  ],
+  "named": []
+ }
+}

@@ -1,0 +1,4 @@
+rc=1
+
+[stderr]
+format error: cannot find page 1000 in page tree

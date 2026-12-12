@@ -1,0 +1,132 @@
+{
+  "version": 2,
+  "parameters": {
+    "decodelevel": "generalized"
+  },
+  "outlines": [
+    {
+      "dest": [
+        "6 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 1,
+      "kids": [
+        {
+          "dest": [
+            "6 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 1,
+          "kids": [],
+          "object": "11 0 R",
+          "open": true,
+          "title": "CL-closed-lie.0"
+        },
+        {
+          "dest": [
+            "7 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 2,
+          "kids": [],
+          "object": "12 0 R",
+          "open": true,
+          "title": "CL-closed-lie.1"
+        }
+      ],
+      "object": "4 0 R",
+      "open": false,
+      "title": "CL-closed-lie"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 2,
+      "kids": [
+        {
+          "dest": [
+            "7 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 2,
+          "kids": [],
+          "object": "20 0 R",
+          "open": true,
+          "title": "CL-open-lie.0"
+        },
+        {
+          "dest": [
+            "8 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 3,
+          "kids": [],
+          "object": "23 0 R",
+          "open": true,
+          "title": "CL-open-lie.1"
+        },
+        {
+          "dest": [
+            "9 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 4,
+          "kids": [],
+          "object": "21 0 R",
+          "open": true,
+          "title": "CL-open-lie.2"
+        }
+      ],
+      "object": "13 0 R",
+      "open": true,
+      "title": "CL-open-lie"
+    },
+    {
+      "dest": [
+        "8 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 3,
+      "kids": [
+        {
+          "dest": [
+            "8 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 3,
+          "kids": [],
+          "object": "24 0 R",
+          "open": true,
+          "title": "CL-zero-with-kids.0"
+        }
+      ],
+      "object": "22 0 R",
+      "open": true,
+      "title": "CL-zero-with-kids"
+    },
+    {
+      "dest": [
+        "9 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 4,
+      "kids": [],
+      "object": "14 0 R",
+      "open": false,
+      "title": "CL-leaf-count-neg"
+    },
+    {
+      "dest": [
+        "10 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 5,
+      "kids": [],
+      "object": "5 0 R",
+      "open": true,
+      "title": "CL-leaf-count-pos"
+    }
+  ]
+}

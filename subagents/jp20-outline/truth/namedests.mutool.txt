@@ -1,0 +1,8 @@
+rc=0
+|	"ND-dest-string"	#nameddest=ch1
+|	"ND-dest-name"	#nameddest=ch2
+|	"ND-goto-string"	#nameddest=ch3
+|	"ND-goto-explicit"	#page=4&zoom=900,9,783
+|	"ND-dest-dictobj"	#nameddest=dict2
+
+[stderr]

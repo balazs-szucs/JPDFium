@@ -1,0 +1,12 @@
+rc=0
+|	"ACT-goto"	#page=3&view=Fit
+|	"ACT-gotor"	file:other.pdf#page=3&zoom=nan,0,800
+|	"ACT-gotor-named"	file:other.pdf#nameddest=extchap
+|	"ACT-uri"	https://example.org/x?y=1
+|	"ACT-launch"	file:reader.exe#page=1
+|	"ACT-gotoe"	(null)
+|	"ACT-both-dest-and-uri"	#page=1&view=Fit
+-	"ACT-header-only"	(null)
+|		"ACT-header-child"	#page=5&view=Fit
+
+[stderr]

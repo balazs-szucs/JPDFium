@@ -1,0 +1,121 @@
+{
+  "version": 2,
+  "parameters": {
+    "decodelevel": "generalized"
+  },
+  "outlines": [
+    {
+      "dest": [
+        "6 0 R",
+        "/XYZ",
+        72,
+        700,
+        2.5
+      ],
+      "destpageposfrom1": 1,
+      "kids": [],
+      "object": "4 0 R",
+      "open": true,
+      "title": "XYZ"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 2,
+      "kids": [],
+      "object": "11 0 R",
+      "open": true,
+      "title": "Fit"
+    },
+    {
+      "dest": [
+        "8 0 R",
+        "/FitH",
+        750
+      ],
+      "destpageposfrom1": 3,
+      "kids": [],
+      "object": "18 0 R",
+      "open": true,
+      "title": "FitH"
+    },
+    {
+      "dest": [
+        "9 0 R",
+        "/FitV",
+        100
+      ],
+      "destpageposfrom1": 4,
+      "kids": [],
+      "object": "20 0 R",
+      "open": true,
+      "title": "FitV"
+    },
+    {
+      "dest": [
+        "10 0 R",
+        "/FitR",
+        10,
+        20,
+        300,
+        400
+      ],
+      "destpageposfrom1": 5,
+      "kids": [],
+      "object": "22 0 R",
+      "open": true,
+      "title": "FitR"
+    },
+    {
+      "dest": [
+        "6 0 R",
+        "/FitB"
+      ],
+      "destpageposfrom1": 1,
+      "kids": [],
+      "object": "21 0 R",
+      "open": true,
+      "title": "FitB"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/FitBH",
+        650
+      ],
+      "destpageposfrom1": 2,
+      "kids": [],
+      "object": "19 0 R",
+      "open": true,
+      "title": "FitBH"
+    },
+    {
+      "dest": [
+        "8 0 R",
+        "/FitBV",
+        50
+      ],
+      "destpageposfrom1": 3,
+      "kids": [],
+      "object": "12 0 R",
+      "open": true,
+      "title": "FitBV"
+    },
+    {
+      "dest": [
+        "9 0 R",
+        "/XYZ",
+        null,
+        null,
+        null
+      ],
+      "destpageposfrom1": 4,
+      "kids": [],
+      "object": "5 0 R",
+      "open": true,
+      "title": "XYZnulls"
+    }
+  ]
+}

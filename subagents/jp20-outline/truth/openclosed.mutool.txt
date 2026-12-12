@@ -1,0 +1,12 @@
+rc=0
+-	"OC-open"	#page=1&view=Fit
+|		"OC-open.1"	#page=1&view=Fit
+|		"OC-open.2"	#page=1&view=Fit
++	"OC-closed"	#page=2&view=Fit
+|		"OC-closed.1"	#page=2&view=Fit
+|		"OC-closed.2"	#page=2&view=Fit
+-	"OC-chain"	#page=3&view=Fit
+-		"OC-chain-mid"	#page=3&view=Fit
+|			"OC-chain-leaf"	#page=3&view=Fit
+
+[stderr]

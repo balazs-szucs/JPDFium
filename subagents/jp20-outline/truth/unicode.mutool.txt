@@ -1,0 +1,13 @@
+rc=0
+|	"第十二章 概览"	#page=1&view=Fit
+|	"Emoji 🎉🔥 test"	#page=2&view=Fit
+|	"العربية عنوان"	#page=3&view=Fit
+|	"é combining"	#page=4&view=Fit
+|	"Ñoño - dash ‘quotes’"	#page=5&view=Fit
+|	""	#page=1&view=Fit
+|	"Tab\tand newline\ninside"	#page=2&view=Fit
+|	"日本語テスト・タイトル"	#page=3&view=Fit
+|	"Long xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"	#page=4&view=Fit
+|	"Ωμέγα αλφα"	#page=5&view=Fit
+
+[stderr]

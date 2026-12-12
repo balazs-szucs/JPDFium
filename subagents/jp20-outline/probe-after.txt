@@ -1,0 +1,141 @@
+CASE actions.pdf
+PAGES 5
+BM 0 2 GOTO  view=FIT params=[] count=0 open=true ACT-goto
+BM 0 -1 REMOTE_GOTO file=other.pdf view=UNKNOWN params=[] count=0 open=true ACT-gotor
+BM 0 -1 REMOTE_GOTO file=other.pdf view=UNKNOWN params=[] count=0 open=true ACT-gotor-named
+BM 0 -1 URI uri=https://example.org/x?y=1 view=UNKNOWN params=[] count=0 open=true ACT-uri
+BM 0 -1 LAUNCH file=reader.exe view=UNKNOWN params=[] count=0 open=true ACT-launch
+BM 0 -1 EMBEDDED_GOTO file=other.pdf view=UNKNOWN params=[] count=0 open=true ACT-gotoe
+BM 0 -1 URI uri=https://both.example/ view=UNKNOWN params=[] count=0 open=true ACT-both-dest-and-uri
+BM 0 -1 UNSUPPORTED  view=UNKNOWN params=[] count=1 open=true ACT-header-only
+BM 1 4 GOTO  view=FIT params=[] count=0 open=true ACT-header-child
+ENDCASE actions.pdf
+CASE broken.pdf
+PAGES 4
+BM 0 -1 GOTO  view=FIT params=[] count=0 open=true BRK-int-oob
+BM 0 -1 GOTO  view=FIT params=[] count=0 open=true BRK-int-neg
+BM 0 -1 GOTO  view=FIT params=[] count=0 open=true BRK-nonpage-ref
+BM 0 -1 GOTO  view=FIT params=[] count=0 open=true BRK-orphaned-page
+BM 0 -1 UNSUPPORTED  view=UNKNOWN params=[] count=0 open=true BRK-named-missing
+BM 0 -1 GOTO  view=UNKNOWN params=[] count=0 open=true BRK-goto-missing-named
+BM 0 -1 GOTO  view=UNKNOWN params=[] count=0 open=true BRK-empty-dest-arr
+BM 0 1 GOTO  view=UNKNOWN params=[] count=0 open=true BRK-dest-int-in-unknown-type
+BM 0 1 GOTO  view=FIT params=[] count=0 open=true BRK-ok-control
+ENDCASE broken.pdf
+CASE count-lies.pdf
+PAGES 5
+BM 0 0 GOTO  view=FIT params=[] count=-5 open=false CL-closed-lie
+BM 1 0 GOTO  view=FIT params=[] count=0 open=true CL-closed-lie.0
+BM 1 1 GOTO  view=FIT params=[] count=0 open=true CL-closed-lie.1
+BM 0 1 GOTO  view=FIT params=[] count=99 open=true CL-open-lie
+BM 1 1 GOTO  view=FIT params=[] count=0 open=true CL-open-lie.0
+BM 1 2 GOTO  view=FIT params=[] count=0 open=true CL-open-lie.1
+BM 1 3 GOTO  view=FIT params=[] count=0 open=true CL-open-lie.2
+BM 0 2 GOTO  view=FIT params=[] count=0 open=true CL-zero-with-kids
+BM 1 2 GOTO  view=FIT params=[] count=0 open=true CL-zero-with-kids.0
+BM 0 3 GOTO  view=FIT params=[] count=-3 open=true CL-leaf-count-neg
+BM 0 4 GOTO  view=FIT params=[] count=7 open=true CL-leaf-count-pos
+ENDCASE count-lies.pdf
+CASE cycle.pdf
+PAGES 3
+BM 0 0 GOTO  view=FIT params=[] count=1 open=true CY-A
+BM 1 1 GOTO  view=FIT params=[] count=1 open=true CY-B
+BM 0 2 GOTO  view=FIT params=[] count=0 open=true CY-sibling
+ENDCASE cycle.pdf
+CASE deep20.pdf
+PAGES 5
+BM 0 0 GOTO  view=FIT params=[] count=19 open=true L0
+BM 1 1 GOTO  view=FIT params=[] count=18 open=true L1
+BM 2 2 GOTO  view=FIT params=[] count=17 open=true L2
+BM 3 3 GOTO  view=FIT params=[] count=16 open=true L3
+BM 4 4 GOTO  view=FIT params=[] count=15 open=true L4
+BM 5 0 GOTO  view=FIT params=[] count=14 open=true L5
+BM 6 1 GOTO  view=FIT params=[] count=13 open=true L6
+BM 7 2 GOTO  view=FIT params=[] count=12 open=true L7
+BM 8 3 GOTO  view=FIT params=[] count=11 open=true L8
+BM 9 4 GOTO  view=FIT params=[] count=10 open=true L9
+BM 10 0 GOTO  view=FIT params=[] count=9 open=true L10
+BM 11 1 GOTO  view=FIT params=[] count=8 open=true L11
+BM 12 2 GOTO  view=FIT params=[] count=7 open=true L12
+BM 13 3 GOTO  view=FIT params=[] count=6 open=true L13
+BM 14 4 GOTO  view=FIT params=[] count=5 open=true L14
+BM 15 0 GOTO  view=FIT params=[] count=4 open=true L15
+BM 16 1 GOTO  view=FIT params=[] count=3 open=true L16
+BM 17 2 GOTO  view=FIT params=[] count=2 open=true L17
+BM 18 3 GOTO  view=FIT params=[] count=1 open=true L18
+BM 19 4 GOTO  view=FIT params=[] count=0 open=true L19
+BM 0 4 GOTO  view=FIT params=[] count=0 open=true RootB
+ENDCASE deep20.pdf
+CASE dest-types.pdf
+PAGES 5
+BM 0 0 GOTO  view=XYZ params=[72.0, 700.0, 2.5] count=0 open=true XYZ
+BM 0 1 GOTO  view=FIT params=[] count=0 open=true Fit
+BM 0 2 GOTO  view=FIT_H params=[750.0] count=0 open=true FitH
+BM 0 3 GOTO  view=FIT_V params=[100.0] count=0 open=true FitV
+BM 0 4 GOTO  view=FIT_R params=[10.0, 20.0, 300.0, 400.0] count=0 open=true FitR
+BM 0 0 GOTO  view=FIT_B params=[] count=0 open=true FitB
+BM 0 1 GOTO  view=FIT_BH params=[650.0] count=0 open=true FitBH
+BM 0 2 GOTO  view=FIT_BV params=[50.0] count=0 open=true FitBV
+BM 0 3 GOTO  view=XYZ params=[0.0, 0.0, 0.0] count=0 open=true XYZnulls
+ENDCASE dest-types.pdf
+CASE namedests.pdf
+PAGES 5
+BM 0 0 GOTO  view=XYZ params=[10.0, 700.0, 1.5] count=0 open=true ND-dest-string
+BM 0 1 GOTO  view=FIT_H params=[720.0] count=0 open=true ND-dest-name
+BM 0 2 GOTO  view=FIT_R params=[0.0, 100.0, 400.0, 700.0] count=0 open=true ND-goto-string
+BM 0 3 GOTO  view=XYZ params=[9.0, 9.0, 9.0] count=0 open=true ND-goto-explicit
+BM 0 4 GOTO  view=FIT params=[] count=0 open=true ND-dest-dictobj
+ND ch1 0 10,00 700,0 1,500 XYZ
+NDFIND ch1 -> 0,XYZ,10.0,700.0,1.5
+ND ch2 1 0,000 720,0 0,000 FIT_H
+NDFIND ch2 -> 1,FIT_H,0.0,720.0,0.0
+ND ch3 2 0,000 100,0 0,000 FIT_R
+NDFIND ch3 -> 2,FIT_R,0.0,100.0,0.0
+ND fitb 0 0,000 0,000 0,000 FIT_B
+NDFIND fitb -> 0,FIT_B,0.0,0.0,0.0
+ND fitbh 1 0,000 650,0 0,000 FIT_BH
+NDFIND fitbh -> 1,FIT_BH,0.0,650.0,0.0
+ND fitbv 2 50,00 0,000 0,000 FIT_BV
+NDFIND fitbv -> 2,FIT_BV,50.0,0.0,0.0
+ND fitname 3 0,000 0,000 0,000 FIT
+NDFIND fitname -> 3,FIT,0.0,0.0,0.0
+ND int999 -1 0,000 0,000 0,000 FIT
+NDFIND int999 -> -1,FIT,0.0,0.0,0.0
+ND intneg -1 0,000 100,0 0,000 FIT_H
+NDFIND intneg -> -1,FIT_H,0.0,100.0,0.0
+ND my dest 4 33,00 0,000 0,000 FIT_V
+NDFIND my dest -> 4,FIT_V,33.0,0.0,0.0
+ND xyznulls 3 0,000 0,000 0,000 XYZ
+NDFIND xyznulls -> 3,XYZ,0.0,0.0,0.0
+ND 章二 4 5,000 6,000 0,000 XYZ
+NDFIND 章二 -> 4,XYZ,5.0,6.0,0.0
+ND dict1 1 1,000 2,000 3,000 XYZ
+NDFIND dict1 -> 1,XYZ,1.0,2.0,3.0
+ND dict2 4 0,000 0,000 0,000 FIT
+NDFIND dict2 -> 4,FIT,0.0,0.0,0.0
+ENDCASE namedests.pdf
+CASE openclosed.pdf
+PAGES 5
+BM 0 0 GOTO  view=FIT params=[] count=2 open=true OC-open
+BM 1 0 GOTO  view=FIT params=[] count=0 open=true OC-open.1
+BM 1 0 GOTO  view=FIT params=[] count=0 open=true OC-open.2
+BM 0 1 GOTO  view=FIT params=[] count=-2 open=false OC-closed
+BM 1 1 GOTO  view=FIT params=[] count=0 open=true OC-closed.1
+BM 1 1 GOTO  view=FIT params=[] count=0 open=true OC-closed.2
+BM 0 2 GOTO  view=FIT params=[] count=2 open=true OC-chain
+BM 1 2 GOTO  view=FIT params=[] count=1 open=true OC-chain-mid
+BM 2 2 GOTO  view=FIT params=[] count=0 open=true OC-chain-leaf
+ENDCASE openclosed.pdf
+CASE unicode.pdf
+PAGES 5
+BM 0 0 GOTO  view=FIT params=[] count=0 open=true 第十二章 概览
+BM 0 1 GOTO  view=FIT params=[] count=0 open=true Emoji 🎉🔥 test
+BM 0 2 GOTO  view=FIT params=[] count=0 open=true العربية عنوان
+BM 0 3 GOTO  view=FIT params=[] count=0 open=true é combining
+BM 0 4 GOTO  view=FIT params=[] count=0 open=true Ñoño - dash ‘quotes’
+BM 0 0 GOTO  view=FIT params=[] count=0 open=true 
+BM 0 1 GOTO  view=FIT params=[] count=0 open=true Tab and newline inside
+BM 0 2 GOTO  view=FIT params=[] count=0 open=true 日本語テスト・タイトル
+BM 0 3 GOTO  view=FIT params=[] count=0 open=true Long xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+BM 0 4 GOTO  view=FIT params=[] count=0 open=true Ωμέγα αλφα
+ENDCASE unicode.pdf

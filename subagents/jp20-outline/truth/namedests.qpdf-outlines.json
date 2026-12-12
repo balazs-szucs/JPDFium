@@ -1,0 +1,67 @@
+{
+  "version": 2,
+  "parameters": {
+    "decodelevel": "generalized"
+  },
+  "outlines": [
+    {
+      "dest": [
+        "9 0 R",
+        "/XYZ",
+        10,
+        700,
+        1.5
+      ],
+      "destpageposfrom1": 1,
+      "kids": [],
+      "object": "12 0 R",
+      "open": true,
+      "title": "ND-dest-string"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "17 0 R",
+      "open": true,
+      "title": "ND-dest-name"
+    },
+    {
+      "dest": [
+        "10 0 R",
+        "/FitR",
+        0,
+        100,
+        400,
+        700
+      ],
+      "destpageposfrom1": 3,
+      "kids": [],
+      "object": "19 0 R",
+      "open": true,
+      "title": "ND-goto-string"
+    },
+    {
+      "dest": [
+        "11 0 R",
+        "/XYZ",
+        9,
+        9,
+        9
+      ],
+      "destpageposfrom1": 4,
+      "kids": [],
+      "object": "18 0 R",
+      "open": true,
+      "title": "ND-goto-explicit"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "13 0 R",
+      "open": true,
+      "title": "ND-dest-dictobj"
+    }
+  ]
+}

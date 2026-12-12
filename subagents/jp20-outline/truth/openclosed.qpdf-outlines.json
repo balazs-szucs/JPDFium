@@ -1,0 +1,111 @@
+{
+  "version": 2,
+  "parameters": {
+    "decodelevel": "generalized"
+  },
+  "outlines": [
+    {
+      "dest": [
+        "6 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 1,
+      "kids": [
+        {
+          "dest": [
+            "6 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 1,
+          "kids": [],
+          "object": "11 0 R",
+          "open": true,
+          "title": "OC-open.1"
+        },
+        {
+          "dest": [
+            "6 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 1,
+          "kids": [],
+          "object": "12 0 R",
+          "open": true,
+          "title": "OC-open.2"
+        }
+      ],
+      "object": "4 0 R",
+      "open": true,
+      "title": "OC-open"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 2,
+      "kids": [
+        {
+          "dest": [
+            "7 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 2,
+          "kids": [],
+          "object": "20 0 R",
+          "open": true,
+          "title": "OC-closed.1"
+        },
+        {
+          "dest": [
+            "7 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 2,
+          "kids": [],
+          "object": "21 0 R",
+          "open": true,
+          "title": "OC-closed.2"
+        }
+      ],
+      "object": "13 0 R",
+      "open": false,
+      "title": "OC-closed"
+    },
+    {
+      "dest": [
+        "8 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 3,
+      "kids": [
+        {
+          "dest": [
+            "8 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 3,
+          "kids": [
+            {
+              "dest": [
+                "8 0 R",
+                "/Fit"
+              ],
+              "destpageposfrom1": 3,
+              "kids": [],
+              "object": "22 0 R",
+              "open": true,
+              "title": "OC-chain-leaf"
+            }
+          ],
+          "object": "14 0 R",
+          "open": true,
+          "title": "OC-chain-mid"
+        }
+      ],
+      "object": "5 0 R",
+      "open": true,
+      "title": "OC-chain"
+    }
+  ]
+}

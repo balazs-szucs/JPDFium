@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "parameters": {
+    "decodelevel": "generalized"
+  },
+  "outlines": [
+    {
+      "dest": [
+        "8 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 3,
+      "kids": [],
+      "object": "4 0 R",
+      "open": true,
+      "title": "ACT-goto"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "11 0 R",
+      "open": true,
+      "title": "ACT-gotor"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "19 0 R",
+      "open": true,
+      "title": "ACT-gotor-named"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "21 0 R",
+      "open": true,
+      "title": "ACT-uri"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "22 0 R",
+      "open": true,
+      "title": "ACT-launch"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "20 0 R",
+      "open": true,
+      "title": "ACT-gotoe"
+    },
+    {
+      "dest": [
+        "6 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 1,
+      "kids": [],
+      "object": "13 0 R",
+      "open": true,
+      "title": "ACT-both-dest-and-uri"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [
+        {
+          "dest": [
+            "10 0 R",
+            "/Fit"
+          ],
+          "destpageposfrom1": 5,
+          "kids": [],
+          "object": "12 0 R",
+          "open": true,
+          "title": "ACT-header-child"
+        }
+      ],
+      "object": "5 0 R",
+      "open": true,
+      "title": "ACT-header-only"
+    }
+  ]
+}

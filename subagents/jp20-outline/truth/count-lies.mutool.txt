@@ -1,0 +1,14 @@
+rc=0
++	"CL-closed-lie"	#page=1&view=Fit
+|		"CL-closed-lie.0"	#page=1&view=Fit
+|		"CL-closed-lie.1"	#page=2&view=Fit
+-	"CL-open-lie"	#page=2&view=Fit
+|		"CL-open-lie.0"	#page=2&view=Fit
+|		"CL-open-lie.1"	#page=3&view=Fit
+|		"CL-open-lie.2"	#page=4&view=Fit
++	"CL-zero-with-kids"	#page=3&view=Fit
+|		"CL-zero-with-kids.0"	#page=3&view=Fit
+|	"CL-leaf-count-neg"	#page=4&view=Fit
+|	"CL-leaf-count-pos"	#page=5&view=Fit
+
+[stderr]

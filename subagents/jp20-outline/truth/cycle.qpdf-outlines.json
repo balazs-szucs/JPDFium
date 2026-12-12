@@ -1,0 +1,6 @@
+rc=3
+WARNING: /Users/brios/IdeaProjects/wt-jp20-outline/subagents/jp20-outline/cases/cycle.pdf, object 4 0 at offset 232: Loop detected loop in /Outlines tree
+WARNING: /Users/brios/IdeaProjects/wt-jp20-outline/subagents/jp20-outline/cases/cycle.pdf, object 5 0 at offset 348: Loop detected loop in /Outlines tree
+WARNING: /Users/brios/IdeaProjects/wt-jp20-outline/subagents/jp20-outline/cases/cycle.pdf, object 5 0 at offset 348: Loop detected loop in /Outlines tree
+WARNING: /Users/brios/IdeaProjects/wt-jp20-outline/subagents/jp20-outline/cases/cycle.pdf, object 5 0 at offset 348: Loop detected loop in /Outlines tree
+qpdf: operation succeeded with warnings

@@ -1,0 +1,98 @@
+{
+  "version": 2,
+  "parameters": {
+    "decodelevel": "generalized"
+  },
+  "outlines": [
+    {
+      "dest": [
+        999,
+        "/Fit"
+      ],
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "4 0 R",
+      "open": true,
+      "title": "BRK-int-oob"
+    },
+    {
+      "dest": [
+        -5,
+        "/Fit"
+      ],
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "10 0 R",
+      "open": true,
+      "title": "BRK-int-neg"
+    },
+    {
+      "dest": [
+        "18 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "16 0 R",
+      "open": true,
+      "title": "BRK-nonpage-ref"
+    },
+    {
+      "dest": [
+        "21 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "19 0 R",
+      "open": true,
+      "title": "BRK-orphaned-page"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "22 0 R",
+      "open": true,
+      "title": "BRK-named-missing"
+    },
+    {
+      "dest": null,
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "20 0 R",
+      "open": true,
+      "title": "BRK-goto-missing-named"
+    },
+    {
+      "dest": [],
+      "destpageposfrom1": null,
+      "kids": [],
+      "object": "17 0 R",
+      "open": true,
+      "title": "BRK-empty-dest-arr"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/Bogus"
+      ],
+      "destpageposfrom1": 2,
+      "kids": [],
+      "object": "11 0 R",
+      "open": true,
+      "title": "BRK-dest-int-in-unknown-type"
+    },
+    {
+      "dest": [
+        "7 0 R",
+        "/Fit"
+      ],
+      "destpageposfrom1": 2,
+      "kids": [],
+      "object": "5 0 R",
+      "open": true,
+      "title": "BRK-ok-control"
+    }
+  ]
+}

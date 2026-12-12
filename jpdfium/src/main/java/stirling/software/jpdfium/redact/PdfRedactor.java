@@ -56,6 +56,10 @@ import java.util.regex.Pattern;
  */
 public final class PdfRedactor {
 
+    // Native redaction skips unmatched pages itself, so for a few literal words the prefilter only
+    // adds a second text load per matching page; long lists still gain from per-page narrowing.
+    private static final int PREFILTER_MIN_WORDS = 8;
+
     private static final Pattern REGEX_METACHAR = Pattern.compile("([\\\\.*+?^${}()|\\[\\]])");
 
     private PdfRedactor() {}
@@ -146,9 +150,19 @@ public final class PdfRedactor {
         long[] pagePrefilterNs = new long[totalPages];
         int[] pageCharCounts = new int[totalPages];
 
+        // Metadata patterns are native PCRE2 patterns. Run them before any page
+        // edit so an invalid pattern cannot leave a partially redacted document.
+        int metadataRedacted = 0;
+        if (options.stripAllMetadata()) {
+            XmpRedactor.stripAll(doc);
+            metadataRedacted = -1;
+        } else if (options.redactMetadata()) {
+            metadataRedacted = runMetadataRedaction(doc, options);
+        }
+
         try (PageTextScratchBuffer scratch = new PageTextScratchBuffer()) {
             if (!options.words().isEmpty()) {
-                if (options.useRegex()) {
+                if (options.useRegex() || (!needPageTexts && options.words().size() < PREFILTER_MIN_WORDS)) {
                     for (int i = 0; i < totalPages; i++) {
                         pageRedactionWords.computeIfAbsent(i, k -> new HashSet<>()).addAll(options.words());
                     }
@@ -158,7 +172,7 @@ public final class PdfRedactor {
                         long tAcqStart = System.nanoTime();
                         int charCount;
                         try (PdfPage page = doc.page(i)) {
-                            charCount = scratch.extractChars(page.rawHandle());
+                            charCount = scratch.extractChars(page.rawHandleForRead());
                         }
                         pageTextAcqNs[i] = System.nanoTime() - tAcqStart;
                         pageCharCounts[i] = Math.max(0, charCount);
@@ -170,7 +184,10 @@ public final class PdfRedactor {
 
                         long tPrefilterStart = System.nanoTime();
                         scratchMatches.clear();
-                        kwIndex.findMatches(scratch.charBuffer(), charCount, options.wholeWord(), scratchMatches);
+                        // Screen by substring even for whole-word requests: FPDFText_GetText drops
+                        // characters the native matcher reads (U+0002 word gaps in some fonts), so a
+                        // boundary missing here can still be a native \b match.
+                        kwIndex.findMatches(scratch.charBuffer(), charCount, false, scratchMatches);
                         pagePrefilterNs[i] = System.nanoTime() - tPrefilterStart;
 
                         if (!scratchMatches.isEmpty()) {
@@ -304,14 +321,6 @@ public final class PdfRedactor {
         }
 
         long outputStart = System.nanoTime();
-        int metadataRedacted = 0;
-        if (options.stripAllMetadata()) {
-            XmpRedactor.stripAll(doc);
-            metadataRedacted = -1;
-        } else if (options.redactMetadata()) {
-            metadataRedacted = runMetadataRedaction(doc, options);
-        }
-
         long durationMs = (System.nanoTime() - t0) / 1_000_000;
         if (profiler != null) {
             profiler.recordOutput(System.nanoTime() - outputStart);
@@ -384,7 +393,8 @@ public final class PdfRedactor {
                 if (text.isEmpty()) continue;
 
                 String json = FlashTextLib.find(handle, text);
-                List<EntityRedactor.EntityMatch> entities = EntityRedactor.parseEntityJson(json, i);
+                List<EntityRedactor.EntityMatch> entities =
+                        EntityRedactor.parseEntityJson(json, i, text);
                 allEntityMatches.addAll(entities);
 
                 if (!entities.isEmpty()) {
@@ -403,7 +413,12 @@ public final class PdfRedactor {
         int total = 0;
 
         if (!options.words().isEmpty()) {
-            total += XmpRedactor.redactWords(doc, options.words());
+            if (options.useRegex()) {
+                total += XmpRedactor.redactPatterns(
+                        doc, options.caseSensitive(), options.words().toArray(String[]::new));
+            } else {
+                total += XmpRedactor.redactWords(doc, options.words(), options.caseSensitive());
+            }
         }
 
         if (!options.piiPatterns().isEmpty()) {
