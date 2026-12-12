@@ -234,6 +234,28 @@ jobs:
           STREAM_COUNT="$(find native/build-fuzz/stream-corpus -maxdepth 1 -type f | wc -l | tr -d ' ')"
           echo "seeded $STREAM_COUNT stream fixtures"
 
+          # The lifecycle harness needs JPLF-framed seeds (magic "JPLF" + u32LE pdf length + pdf bytes + opcode tail), not bare PDFs - an unframed seed is rejected by the harness in its first instruction, which would make the lifecycle target a no-op. Frame a deterministic spread of the same fixtures so the smoke gate actually exercises open/close/stale/invalidate operations. Opcodes are the fixed tail each step reads (open page, size, render, text, close).
+          LC=0
+          while IFS= read -r -d '' pdf; do
+            {
+              printf 'JPLF'
+              len=$(wc -c < "$pdf" | tr -d ' ')
+              # u32 little-endian, matching readU32LE() in the harness
+              printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' \
+                "$(( len & 0xff ))" "$(( (len >> 8) & 0xff ))" \
+                "$(( (len >> 16) & 0xff ))" "$(( (len >> 24) & 0xff ))")"
+              cat "$pdf"
+              printf '\x01\x02\x03\x04\x05\x00\x06\x07\x00\x08\x00\x09\x00\x0a\x00'
+            } > "native/build-fuzz/lifecycle-corpus/$(printf '%04d' "$LC").jplf"
+            LC=$((LC + 1))
+            [ "$LC" -ge 40 ] && break
+          done < <(find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 | sort -z)
+          echo "framed $LC lifecycle seeds"
+          [ "$LC" -gt 0 ] || {
+            echo "ERROR: no lifecycle seeds framed - the lifecycle fuzzer would be a no-op"
+            exit 1
+          }
+
       - name: Smoke - fuzzer must start and run the seed corpus
         run: |
           # Runs every seed PDF through the harness under ASan/UBSan. If the
