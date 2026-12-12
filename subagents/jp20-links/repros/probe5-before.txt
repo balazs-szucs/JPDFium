@@ -1,0 +1,63 @@
+P5 safe-start
+P5 border0 ok=1 h=0.0 v=0.0 w=2.0
+P5 annot0 key=H has=1 strVal='I'
+P5 annot0 key=Border has=1 strVal='<empty>'
+P5 annot0 key=BS has=1 strVal='<empty>'
+P5 annot0 key=QuadPoints has=1 strVal='<empty>'
+P5 annot0 key=A has=1 strVal='<empty>'
+P5 annot0 key=Dest has=0 strVal='<empty>'
+P5 border-done
+P5 LINK[0] filePathStd='' qpCount=1 qp=ok=0 [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,]
+P5 LINK[1] filePathStd='' qpCount=0 qp=
+P5 LINK[2] filePathStd='<noact>' qpCount=0 qp=
+P5 LINK[3] filePathStd='' qpCount=0 qp=
+P5 LINK[4] filePathStd='' qpCount=0 qp=
+P5 LINK[5] filePathStd='remote-other.pdf' qpCount=0 qp=
+P5 LINK[6] filePathStd=':tmp:jp20-links-canary:launch-target.sh' qpCount=0 qp=
+P5 LINK[7] filePathStd='' qpCount=0 qp=
+P5 LINK[8] filePathStd='' qpCount=0 qp=
+P5 LINK[9] filePathStd='embedded-target.pdf' qpCount=0 qp=
+P5 LINK[10] filePathStd='<noact>' qpCount=0 qp=
+P5 LINK[11] filePathStd='' qpCount=0 qp=
+P5 LINK[12] filePathStd='' qpCount=0 qp=
+P5 LINK[13] filePathStd='' qpCount=0 qp=
+P5 LINK[14] filePathStd='<noact>' qpCount=0 qp=
+P5 LINK[15] filePathStd='' qpCount=2 qp=ok=0 [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,] [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,]
+P5 links-done
+P5 docJsCount=1
+P5 JS name need=10 buflen=need wrote=10 wide(need*2)='init?????' wide(w*2)='init?????'
+P5 JS script need=92 buflen=need wrote=92 wide(need*2)='app.alert('JP20_DOC_JS_CANARY'); // doc-level??????????????????????????????????????????????' wide(w*2)='app.alert('JP20_DOC_JS_CANARY'); // doc-level??????????????????????????????????????????????'
+P5 js-done
+P5 EPDF annot1 start
+P5 EPDF annot1 model=MemorySegment{ kind: native, address: 0x10372f0e0, byteSize: 0 }
+P5  annot1 count=1 type0=1 sub='GoTo' name='' file='' js=''
+P5 EPDF annot5 start
+P5 EPDF annot5 model=MemorySegment{ kind: native, address: 0x10372f0e0, byteSize: 0 }
+P5  annot5 count=1 type0=2 sub='GoToR' name='' file='remote-other.pdf' js=''
+P5 EPDF annot9 start
+P5 EPDF annot9 model=MemorySegment{ kind: native, address: 0x10372f0e0, byteSize: 0 }
+P5  annot9 count=1 type0=3 sub='GoToE' name='' file='embedded-target.pdf' js=''
+P5 EPDF annot12 start
+P5 EPDF annot12 model=MemorySegment{ kind: native, address: 0x7997684000, byteSize: 0 }
+P5  annot12 count=1 type0=11 sub='SubmitForm' name='' file='' js=''
+P5 EPDF annot13 start
+P5 EPDF annot13 model=MemorySegment{ kind: native, address: 0x7997684010, byteSize: 0 }
+P5  annot13 count=2 type0=6 sub='URI' name='' file='' js=''
+P5 epdf-safe-done
+P5 annot8 got handle=MemorySegment{ kind: native, address: 0x799cc3c040, byteSize: 0 }
+P5 annot8 before EPDFGetColor
+P5 annot8 EPDFGetColor ok=0
+P5 annot8 before GetActionModel
+P5 annot8 model=MemorySegment{ kind: native, address: 0x7997684010, byteSize: 0 }
+P5 annot8 before count
+P5 annot8 count=1
+P5 annot8 before type
+P5 annot8 type0=14
+P5 annot8 before sub
+P5 annot8 sub='JavaScript'
+P5 annot8 before js
+P5 annot8 js='a?p?p?.?a?l?e?r?t?(?'?J?P?2?0?_?J?S?_?C?A?N?A?R?Y?'?)?;? ?/?/? ?E?X?E?C?U?T?E?D?-?M?A?R?K?E?R? ?j?p?2?0?-?j?s?-?c?a?n?a?r?y?-?v?1??'
+P5 annot8 before name
+P5 annot8 name=''
+P5 annot8 closed
+P5 ALL-done

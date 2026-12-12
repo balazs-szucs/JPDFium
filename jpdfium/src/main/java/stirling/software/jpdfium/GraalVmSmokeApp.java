@@ -16,6 +16,9 @@ import java.util.List;
  * page geometry, merging, splitting, repair, and document serialization)
  * execute natively and produce valid, verified PDF outputs.
  */
+// Kept non-final for binary compatibility with the 1.3.3 public API; PMD's
+// private-constructor rule would otherwise require final.
+@SuppressWarnings("PMD.ClassWithOnlyPrivateConstructorsShouldBeFinal")
 public class GraalVmSmokeApp {
 
     private GraalVmSmokeApp() {}
@@ -133,12 +136,12 @@ public class GraalVmSmokeApp {
     }
 
     private static byte[] readResourceBytes(String resourcePath) throws Exception {
-        InputStream is = GraalVmSmokeApp.class.getClassLoader().getResourceAsStream(resourcePath);
-        if (is == null) {
-            return createSamplePdfBytes();
-        }
-        try (is) {
-            return is.readAllBytes();
+        try (InputStream in = GraalVmSmokeApp.class.getClassLoader()
+                .getResourceAsStream(resourcePath)) {
+            if (in == null) {
+                return createSamplePdfBytes();
+            }
+            return in.readAllBytes();
         }
     }
 

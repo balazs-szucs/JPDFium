@@ -2,6 +2,7 @@ import com.diffplug.gradle.spotless.SpotlessExtension
 import com.github.spotbugs.snom.Confidence
 import com.github.spotbugs.snom.Effort
 import com.github.spotbugs.snom.SpotBugsTask
+import org.gradle.api.tasks.bundling.Jar
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 
 plugins {
@@ -20,16 +21,23 @@ apply(plugin = "com.diffplug.spotless")
 // its own spotbugs core; keep it on a Java-25-capable version.
 spotbugs {
     toolVersion.set("4.9.8")
-    ignoreFailures.set(true)   // report now; tighten to fail-on-findings once the
-                               // baseline is cleaned up (see static-analysis.yml)
+    ignoreFailures.set(false)  // gate: the accepted-finding filter lives in config/spotbugs/excludes.xml
     effort.set(Effort.MAX)
     reportLevel.set(Confidence.MEDIUM)
+    excludeFilter.set(rootProject.file("config/spotbugs/excludes.xml"))
 }
 tasks.withType<SpotBugsTask>().configureEach {
     reports {
         create("xml") { required.set(true) }
         create("html") { required.set(true) }
     }
+}
+
+// Reproducible archives: identical inputs must produce byte-identical jars
+// regardless of build time or filesystem walk order.
+tasks.withType<Jar>().configureEach {
+    setPreserveFileTimestamps(false)
+    setReproducibleFileOrder(true)
 }
 
 java {
@@ -43,17 +51,19 @@ java {
     withSourcesJar()
 }
 
+// Checkstyle is a gate: the tree has no warnings, so any new one fails `check`.
 checkstyle {
     toolVersion = "13.10.0"
     configFile = rootProject.file("config/checkstyle/checkstyle.xml")
-    isIgnoreFailures = true
-    maxWarnings = Int.MAX_VALUE
+    isIgnoreFailures = false
+    maxErrors = 0
+    maxWarnings = 0
 }
 
 tasks.withType<Checkstyle>().configureEach {
-    isIgnoreFailures = true
-    maxErrors = Int.MAX_VALUE
-    maxWarnings = Int.MAX_VALUE
+    isIgnoreFailures = false
+    maxErrors = 0
+    maxWarnings = 0
     exclude("**/stirling/software/jpdfium/panama/**")
     exclude("**/module-info.java")
 }
@@ -61,7 +71,8 @@ tasks.withType<Checkstyle>().configureEach {
 pmd {
     toolVersion = "7.26.0"
     isConsoleOutput = true
-    isIgnoreFailures = true
+    isIgnoreFailures = false
+    maxFailures = 0
     ruleSets = emptyList()
     ruleSetFiles = files(rootProject.file("config/pmd/ruleset.xml"))
 }
@@ -128,6 +139,8 @@ tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     jvmArgs("--enable-native-access=ALL-UNNAMED", "-XX:+UnlockExperimentalVMOptions", "-XX:-UseJVMCICompiler", "-Xmx2g")
     maxHeapSize = "2g"
+    // Test-only image fixtures must not initialise AppKit on macOS runners.
+    systemProperty("java.awt.headless", "true")
     systemProperties(System.getProperties().mapKeys { it.key.toString() }.filterKeys {
         it.startsWith("jpdfium.") || it.startsWith("vipsffm.")
     })
@@ -157,10 +170,15 @@ publishing {
                 description.set("PDF rendering, editing, and redaction for Java, powered by PDFium")
                 url.set("https://github.com/Stirling-Tools/JPDFium")
 
-                licenses {
-                    license {
-                        name.set("MIT License")
-                        url.set("https://opensource.org/licenses/MIT")
+                // The resource-only font pack is distributed under the font
+                // licenses, not the library's MIT license. Its module build
+                // declares those licenses itself.
+                if (project.name != "jpdfium-fonts") {
+                    licenses {
+                        license {
+                            name.set("MIT License")
+                            url.set("https://opensource.org/licenses/MIT")
+                        }
                     }
                 }
 

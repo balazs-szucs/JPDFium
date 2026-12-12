@@ -1,0 +1,54 @@
+PROBE pdf=/Users/brios/IdeaProjects/wt-jp20-links/jpdfium/../subagents/jp20-links/repros/links-matrix.pdf exists=true
+PROBE EPDFAnnot_GetActionModel handle=MethodHandle(MemorySegment,int)MemorySegment
+PROBE handles type=MethodHandle(MemorySegment,int)int name=MethodHandle(MemorySegment,int,MemorySegment,long)long sub=MethodHandle(MemorySegment,int,MemorySegment,long)long js=MethodHandle(MemorySegment,int,MemorySegment,long)long file=MethodHandle(MemorySegment,int,MemorySegment,long)long dest=MethodHandle(MemorySegment,MemorySegment,int)MemorySegment uri=MethodHandle(MemorySegment,MemorySegment,int,MemorySegment,long)long root=MethodHandle(MemorySegment)int count=MethodHandle(MemorySegment)long close=MethodHandle(MemorySegment)void linkGetAnnot=MethodHandle(MemorySegment)MemorySegment
+PROBE standard links=16
+PROBE STD [0] PdfLink[rect=Rect[x=100.0, y=712.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional[https://example.com/uri?x=1&y=2], actionType=URI]
+PROBE STD [1] PdfLink[rect=Rect[x=100.0, y=680.0, width=240.0, height=18.0], pageIndex=2, uri=Optional.empty, actionType=GOTO]
+PROBE STD [2] PdfLink[rect=Rect[x=100.0, y=648.0, width=240.0, height=18.0], pageIndex=1, uri=Optional.empty, actionType=GOTO]
+PROBE STD [3] PdfLink[rect=Rect[x=100.0, y=616.0, width=240.0, height=18.0], pageIndex=1, uri=Optional.empty, actionType=GOTO]
+PROBE STD [4] PdfLink[rect=Rect[x=100.0, y=584.0, width=240.0, height=18.0], pageIndex=1, uri=Optional[https://example.com/both], actionType=URI]
+PROBE STD [5] PdfLink[rect=Rect[x=100.0, y=552.0, width=240.0, height=18.0], pageIndex=0, uri=Optional.empty, actionType=REMOTE_GOTO]
+PROBE STD [6] PdfLink[rect=Rect[x=100.0, y=520.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional.empty, actionType=LAUNCH]
+PROBE STD [7] PdfLink[rect=Rect[x=100.0, y=488.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional.empty, actionType=UNSUPPORTED]
+PROBE STD [8] PdfLink[rect=Rect[x=100.0, y=456.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional.empty, actionType=UNSUPPORTED]
+PROBE STD [9] PdfLink[rect=Rect[x=100.0, y=424.0, width=240.0, height=18.0], pageIndex=0, uri=Optional.empty, actionType=EMBEDDED_GOTO]
+PROBE STD [10] PdfLink[rect=Rect[x=100.0, y=392.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional.empty, actionType=UNSUPPORTED]
+PROBE STD [11] PdfLink[rect=Rect[x=100.0, y=360.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional.empty, actionType=UNSUPPORTED]
+PROBE STD [12] PdfLink[rect=Rect[x=100.0, y=328.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional.empty, actionType=UNSUPPORTED]
+PROBE STD [13] PdfLink[rect=Rect[x=100.0, y=296.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional[https://example.com/chain], actionType=URI]
+PROBE STD [14] PdfLink[rect=Rect[x=100.0, y=264.0, width=240.0, height=18.0], pageIndex=1, uri=Optional.empty, actionType=GOTO]
+PROBE STD [15] PdfLink[rect=Rect[x=100.0, y=232.0, width=240.0, height=18.0], pageIndex=-1, uri=Optional[https://example.com/two-quads], actionType=URI]
+PROBE annots=16
+PROBE ANNOT Annotation[index=0, type=LINK, rect=Rect[x=100.0, y=712.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=1, type=LINK, rect=Rect[x=100.0, y=680.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=2, type=LINK, rect=Rect[x=100.0, y=648.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=3, type=LINK, rect=Rect[x=100.0, y=616.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=4, type=LINK, rect=Rect[x=100.0, y=584.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=5, type=LINK, rect=Rect[x=100.0, y=552.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=6, type=LINK, rect=Rect[x=100.0, y=520.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=7, type=LINK, rect=Rect[x=100.0, y=488.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=8, type=LINK, rect=Rect[x=100.0, y=456.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=9, type=LINK, rect=Rect[x=100.0, y=424.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=10, type=LINK, rect=Rect[x=100.0, y=392.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=11, type=LINK, rect=Rect[x=100.0, y=360.0, width=240.0, height=18.0], flags=2, contents=Optional.empty]
+PROBE ANNOT Annotation[index=12, type=LINK, rect=Rect[x=100.0, y=328.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=13, type=LINK, rect=Rect[x=100.0, y=296.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=14, type=LINK, rect=Rect[x=100.0, y=264.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE ANNOT Annotation[index=15, type=LINK, rect=Rect[x=100.0, y=232.0, width=240.0, height=18.0], flags=4, contents=Optional.empty]
+PROBE EPDF annotIdx=0 subtype=2
+PROBE EPDF annotIdx=1 subtype=2
+PROBE EPDF annotIdx=2 subtype=2
+PROBE EPDF annotIdx=3 subtype=2
+PROBE EPDF annotIdx=4 subtype=2
+PROBE EPDF annotIdx=5 subtype=2
+PROBE EPDF annotIdx=6 subtype=2
+PROBE EPDF annotIdx=7 subtype=2
+PROBE EPDF annotIdx=8 subtype=2
+PROBE EPDF annotIdx=9 subtype=2
+PROBE EPDF annotIdx=10 subtype=2
+PROBE EPDF annotIdx=11 subtype=2
+PROBE EPDF annotIdx=12 subtype=2
+PROBE EPDF annotIdx=13 subtype=2
+PROBE EPDF annotIdx=14 subtype=2
+PROBE EPDF annotIdx=15 subtype=2
+PROBE JS doc=[JsAction[name=, script=, location=DOCUMENT, pageIndex=-1, annotIndex=-1, trigger=document-level]] annot=[]

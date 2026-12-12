@@ -348,4 +348,37 @@ public final class EmbedPdfAnnotationBindings {
     /** Get page object number from destination handle. */
     public static final MethodHandle EPDFDest_GetPageObjectNumber = downcallOptional("EPDFDest_GetPageObjectNumber",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+
+    /** Load the action model for an annotation */
+    public static final MethodHandle EPDFAnnot_GetActionModel = downcallOptional(
+            "EPDFAnnot_GetActionModel", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+
+    public static final MethodHandle EPDFAction_CloseModel = downcallOptional(
+            "EPDFAction_CloseModel", FunctionDescriptor.ofVoid(ADDRESS));
+
+    /** Number of nodes in an action model (root plus any /Next chain) */
+    public static final MethodHandle EPDFAction_GetNodeCount = downcallOptional(
+            "EPDFAction_GetNodeCount", FunctionDescriptor.of(JAVA_LONG, ADDRESS));
+
+    /** EmbedPDF node-type code of a model node */
+    public static final MethodHandle EPDFAction_GetNodeType = downcallOptional(
+            "EPDFAction_GetNodeType", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+    public static final MethodHandle EPDFAction_GetNodeSubtype = downcallOptional(
+            "EPDFAction_GetNodeSubtype",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
+
+    public static final MethodHandle EPDFAction_GetNodeName = downcallOptional(
+            "EPDFAction_GetNodeName",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
+
+    /** File path of a model node (byte string) */
+    public static final MethodHandle EPDFAction_GetNodeFilePath = downcallOptional(
+            "EPDFAction_GetNodeFilePath",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
+
+    public static final MethodHandle EPDFAction_GetNodeJavaScript = downcallOptional(
+            "EPDFAction_GetNodeJavaScript",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
 }

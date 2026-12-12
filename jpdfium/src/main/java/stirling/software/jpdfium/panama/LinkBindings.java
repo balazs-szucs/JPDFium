@@ -39,4 +39,11 @@ public final class LinkBindings {
 
     public static final MethodHandle FPDFLink_GetAnnotRect = downcall("FPDFLink_GetAnnotRect",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+
+    public static final MethodHandle FPDFLink_CountQuadPoints = Symbols.downcallOptional(
+            "FPDFLink_CountQuadPoints", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    public static final MethodHandle FPDFLink_GetQuadPoints = Symbols.downcallOptional(
+            "FPDFLink_GetQuadPoints", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
+
 }

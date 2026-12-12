@@ -17,15 +17,17 @@ import java.util.List;
 /**
  * Inspect JavaScript actions in a PDF document.
  *
- * <p>Finds document-level JavaScript (open actions) and annotation-level scripts
- * (form field actions like keystroke, format, validate, calculate).
+ * <p>Finds document-level JavaScript (named document scripts), form-field
+ * additional-action scripts (keystroke, format, validate, calculate), and
+ * link-annotation {@code /A} JavaScript actions. Scripts are returned as inert
+ * text for reporting only; this inspector never executes them.
  */
 public final class PdfJavaScriptInspector {
 
     private PdfJavaScriptInspector() {}
 
     /**
-     * Generate a comprehensive JavaScript report for the document.
+     * Generate a JavaScript report for the document.
      *
      * @param rawDoc raw FPDF_DOCUMENT
      * @param pages  list of raw FPDF_PAGE segments (one per page)
@@ -46,14 +48,20 @@ public final class PdfJavaScriptInspector {
         int count;
         try {
             count = (int) JavaScriptBindings.FPDFDoc_GetJavaScriptActionCount.invokeExact(rawDoc);
-        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return Collections.emptyList(); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return Collections.emptyList();
+        }
 
         List<JsAction> scripts = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             MemorySegment jsAction;
             try {
                 jsAction = (MemorySegment) JavaScriptBindings.FPDFDoc_GetJavaScriptAction.invokeExact(rawDoc, i);
-            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (jsAction.equals(MemorySegment.NULL)) continue;
 
             try {
@@ -73,7 +81,7 @@ public final class PdfJavaScriptInspector {
      */
     public static List<JsAction> annotationScripts(MemorySegment rawDoc, List<MemorySegment> pages) {
         // Form fill environment is needed for annotation JS
-        Arena arena = Arena.ofConfined();
+        Arena arena = Arena.ofConfined();  // NOPMD - closed in the finally block
         MemorySegment formHandle;
         try {
             MemorySegment formInfo = arena.allocate(168);
@@ -89,7 +97,7 @@ public final class PdfJavaScriptInspector {
             return Collections.emptyList();
         }
 
-        try {
+        try {  // NOPMD - form environment needs ordered native teardown
             List<JsAction> scripts = new ArrayList<>();
             // Action event types: 0=KeyStroke, 1=Format, 2=Validate, 3=Calculate
             String[] triggers = {"KeyStroke", "Format", "Validate", "Calculate"};
@@ -98,13 +106,19 @@ public final class PdfJavaScriptInspector {
                 int annotCount;
                 try {
                     annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(pages.get(p));
-                } catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 for (int ai = 0; ai < annotCount; ai++) {
                     MemorySegment annot;
                     try {
                         annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(pages.get(p), ai);
-                    } catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        continue;
+                    }
                     if (annot.equals(MemorySegment.NULL)) continue;
 
                     try {
@@ -115,6 +129,16 @@ public final class PdfJavaScriptInspector {
                                         JsAction.JsLocation.ANNOTATION, p, ai, triggers[event]));
                             }
                         }
+                        int subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
+                        if (subtype == AnnotationType.LINK.code()) {
+                            PdfLinks.EpdfAction epdf = PdfLinks.readEpdfAction(annot);
+                            if (epdf != null && !epdf.javaScript().isEmpty()) {
+                                scripts.add(new JsAction("annot-" + p + "-" + ai, epdf.javaScript(),
+                                        JsAction.JsLocation.ANNOTATION, p, ai, "LinkAction"));
+                            }
+                        }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
                     } finally {
                         try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
                         catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
@@ -131,23 +155,29 @@ public final class PdfJavaScriptInspector {
 
     private static String getJsString(MethodHandle mh, MemorySegment jsAction) {
         try (Arena arena = Arena.ofConfined()) {
-            long needed = (long) mh.invokeExact(jsAction, MemorySegment.NULL, 0L);
-            if (needed <= 2) return "";
-            MemorySegment buf = arena.allocate(needed);
-            mh.invokeExact(jsAction, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
-        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
+            long neededBytes = (long) mh.invokeExact(jsAction, MemorySegment.NULL, 0L);
+            if (neededBytes <= 2) return "";
+            MemorySegment buf = arena.allocate(neededBytes);
+            long writtenBytes = (long) mh.invokeExact(jsAction, buf, neededBytes);
+            return FfmHelper.fromWideString(buf, writtenBytes);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "";
+        }
     }
 
     private static String getAnnotActionJs(MemorySegment formHandle, MemorySegment annot, int event) {
         try (Arena arena = Arena.ofConfined()) {
-            long needed = (long) AnnotationBindings.FPDFAnnot_GetFormAdditionalActionJavaScript.invokeExact(
+            long neededBytes = (long) AnnotationBindings.FPDFAnnot_GetFormAdditionalActionJavaScript.invokeExact(
                     formHandle, annot, event, MemorySegment.NULL, 0L);
-            if (needed <= 2) return "";
-            MemorySegment buf = arena.allocate(needed);
-            long written = (long) AnnotationBindings.FPDFAnnot_GetFormAdditionalActionJavaScript.invokeExact(
-                    formHandle, annot, event, buf, needed);
-            return FfmHelper.fromWideString(buf, written);
-        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
+            if (neededBytes <= 2) return "";
+            MemorySegment buf = arena.allocate(neededBytes);
+            long writtenBytes = (long) AnnotationBindings.FPDFAnnot_GetFormAdditionalActionJavaScript.invokeExact(
+                    formHandle, annot, event, buf, neededBytes);
+            return FfmHelper.fromWideString(buf, writtenBytes);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "";
+        }
     }
 }
