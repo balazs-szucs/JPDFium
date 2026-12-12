@@ -117,6 +117,52 @@ class PdfFontInventoryTest {
     }
 
     @Test
+    void inventoryOfPathOpenedDocumentMatchesBytesOpenedDocument() throws Exception {
+        assumeTrue(PdfFontAuditor.inventoryAvailable(), "font inventory not in this native build");
+        Path fixture = FIXTURES.resolve("inline-font-resources.pdf");
+        try (PdfDocument doc = PdfDocument.open(fixture)) {
+            assertEquals(inventory("inline-font-resources.pdf"), PdfFontAuditor.inventory(doc));
+        }
+    }
+
+    @Test
+    void inventoryOfEditedPathOpenedDocumentUsesCurrentState() throws Exception {
+        assumeTrue(PdfFontAuditor.inventoryAvailable(), "font inventory not in this native build");
+        byte[] emptyDocBytes;
+        try (PdfDocument empty = PdfDocument.createEmpty()) {
+            emptyDocBytes = empty.saveBytes();
+        }
+        Path temp = Files.createTempFile("jrel09-empty", ".pdf");
+        try {
+            Files.write(temp, emptyDocBytes);
+            try (PdfDocument doc = PdfDocument.open(temp)) {
+                assertEquals(0, PdfFontAuditor.inventory(doc).size(), "initial document has no fonts");
+                MemorySegment rawPage = PdfPageEditor.newPage(doc.rawHandle(), 0, 612, 792);
+                try {
+                    MemorySegment text = PdfPageEditor.createTextObject(doc.rawHandle(), "Helvetica", 12);
+                    assertTrue(PdfPageEditor.setText(text, "inventory current state"));
+                    PdfPageEditor.insertObject(rawPage, text);
+                    assertTrue(PdfPageEditor.generateContent(rawPage));
+                } finally {
+                    try {
+                        PageEditBindings.FPDF_ClosePage.invokeExact(rawPage);
+                    } catch (Throwable t) {
+                        throw new AssertionError("FPDF_ClosePage failed", t);
+                    }
+                }
+
+                Map<String, PdfFontAuditor.FontResource> fonts =
+                        byName(PdfFontAuditor.inventory(doc));
+                assertTrue(
+                        fonts.containsKey("Helvetica"),
+                        "path inventory still reads the open-time file: " + fonts.keySet());
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    @Test
     void inventoryUsesCurrentDocumentAfterInMemoryEdit() throws Exception {
         assumeTrue(PdfFontAuditor.inventoryAvailable(), "font inventory not in this native build");
         byte[] emptyDocBytes;
