@@ -344,6 +344,26 @@ public final class ImageCodecs {
                 // through to ImageIO.
             }
         }
+        writeTiffSequence(images.iterator(), output, quality);
+    }
+
+     /**
+      * Streaming variant: frames are written as the iterator produces them.
+      * The vips codec SPI is list-based, so this path uses ImageIO.
+      */
+    public static void writeMultiPageTiffStreaming(Iterator<BufferedImage> images, OutputStream output,
+                                                   float quality) throws IOException {
+        if (images == null) {
+            throw new IllegalArgumentException("At least one image is required for multi-page TIFF");
+        }
+        writeTiffSequence(images, output, quality);
+    }
+
+    private static void writeTiffSequence(Iterator<BufferedImage> images, OutputStream output,
+                                          float quality) throws IOException {
+        if (!images.hasNext()) {
+            throw new IllegalArgumentException("At least one image is required for multi-page TIFF");
+        }
         Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("tiff");
         if (!writers.hasNext()) {
             writers = ImageIO.getImageWritersByFormatName("TIFF");
@@ -380,8 +400,8 @@ public final class ImageCodecs {
                 }
             }
             writer.prepareWriteSequence(null);
-            for (BufferedImage image : images) {
-                writer.writeToSequence(new IIOImage(image, null, null), param);
+            while (images.hasNext()) {
+                writer.writeToSequence(new IIOImage(images.next(), null, null), param);
             }
             writer.endWriteSequence();
         } finally {
