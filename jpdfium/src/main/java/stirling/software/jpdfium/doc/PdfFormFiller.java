@@ -6,6 +6,7 @@ import stirling.software.jpdfium.exception.FormFillException;
 import stirling.software.jpdfium.model.BooleanString;
 import stirling.software.jpdfium.panama.AnnotationBindings;
 import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.EmbedPdfAnnotationBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.FormFillBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
@@ -75,6 +76,9 @@ public final class PdfFormFiller {
     private final Map<String, String> mapValues = new LinkedHashMap<>();
 
     private boolean flattenAfterFill;
+
+    /** Form-model fallback for button fields; loaded per {@link #apply()}, may be null. */
+    private ButtonModel buttonModel;
 
     private PdfFormFiller(PdfDocument document) {
         this.document = document;
@@ -219,6 +223,10 @@ public final class PdfFormFiller {
         List<String> skippedList = new ArrayList<>();
         Set<Integer> pagesToFlatten = new LinkedHashSet<>();
 
+        // The form model writes button values with the right PDF types (names for
+        // checkbox/radio, on the field dictionary); it is only a fallback for when
+        // simulated clicks do not take effect, so a load failure keeps the old paths.
+        buttonModel = ButtonModel.load(rawDoc);
         FormEnv formEnv = initFormEnvironment(rawDoc);
         try {  // NOPMD - form environment needs ordered native teardown
             Map<String, List<RadioMember>> radioGroupMembers = new LinkedHashMap<>();
@@ -230,6 +238,10 @@ public final class PdfFormFiller {
         } finally {
             safeSilent0(DocBindings.FPDFDOC_ExitFormFillEnvironment, formEnv.formHandle);
             formEnv.arena().close();
+            if (buttonModel != null) {
+                buttonModel.close();
+                buttonModel = null;
+            }
         }
 
         int flattenedPages = flattenTouchedPages(pagesToFlatten);
@@ -341,8 +353,10 @@ public final class PdfFormFiller {
             case RADIO -> {
                 if (hasRadioOp(fieldName)) {
                     String exportVal = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
+                    int objNum = EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber == null ? 0
+                            : safeInt0(EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber, annot);
                     radioGroupMembers.computeIfAbsent(fieldName, k -> new ArrayList<>())
-                            .add(new RadioMember(pageIdx, annotIdx, exportVal));
+                            .add(new RadioMember(pageIdx, annotIdx, exportVal, objNum));
                 }
                 yield false; // handled in phase 2
             }
@@ -360,25 +374,54 @@ public final class PdfFormFiller {
     // Field handlers
 
     /**
-     * Fill a text field using the focus -> select-all -> replace approach.
-     * This updates both /V and the appearance stream.
+     * Fill a text field. The form model writes first: the widget-editing path keeps an
+     * edit buffer whose selection replacement is unreliable (new text is inserted
+     * without deleting the old on some widgets), and the buffer is committed over any
+     * later direct write when the page closes. The model write overwrites /V and
+     * redraws the appearance with no buffer involved. Widget editing remains the
+     * fallback for fields the model cannot address (direct objects).
      */
     private boolean handleTextField(MemorySegment formHandle, MemorySegment rawPage,
                                      MemorySegment annot, String fieldName) {
         String value = resolveTextValue(fieldName);
         if (value == null) return false;
+        Integer modelFieldObj = fieldObjFor(annot);
+        if (modelFieldObj != null && buttonModel != null && modelSetText(modelFieldObj, value)) {
+            return true;
+        }
         try (Arena arena = Arena.ofConfined()) {
             // Focus the annotation
             int focused = safeInt0b(FormFillBindings.FORM_SetFocusedAnnot, formHandle, annot);
             if (focused == 0) {
+                // Direct /V writes draw nothing: without regenerating the appearance the
+                // widget keeps showing its old (or no) text, and a later flatten bakes
+                // that stale picture instead of the new value.
                 setAnnotString(arena, annot, AnnotationKeys.V, value);
+                regenerateAppearance(annot);
                 return true;
+            }
+            // Click-focus the widget so it has a text object to select in (focusing via
+            // SetFocusedAnnot alone leaves SelectAllText with nothing selected on some
+            // widgets, and the replacement text is then inserted before the old text).
+            double[] centre = getAnnotCentre(annot);
+            if (centre != null) {
+                FormFillBindings.FORM_OnLButtonDown.invokeExact(formHandle, rawPage, 0, centre[0], centre[1]);
+                FormFillBindings.FORM_OnLButtonUp.invokeExact(formHandle, rawPage, 0, centre[0], centre[1]);
             }
             // Select all existing text
             safeSilent0b(FormFillBindings.FORM_SelectAllText, formHandle, rawPage);
-            // Replace with new text (updates /V + appearance stream)
+            // Replace with new text (updates /V + appearance stream on commit)
             MemorySegment wideText = FfmHelper.toWideString(arena, value);
             FormFillBindings.FORM_ReplaceSelection.invokeExact(formHandle, rawPage, wideText);
+            // Commit now so the /V readback tells the truth (the edit buffer is only
+            // written to the dictionary on focus loss, and a later page-end commit
+            // would overwrite any direct repair made here).
+            safeSilent0(FormFillBindings.FORM_ForceToKillFocus, formHandle);
+            String now = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
+            if (!value.equals(now)) {
+                setAnnotString(arena, annot, AnnotationKeys.V, value);
+                regenerateAppearance(annot);
+            }
             return true;
         } catch (Throwable t) {
             return false;
@@ -418,9 +461,17 @@ public final class PdfFormFiller {
                 if (nowChecked == wantChecked) return true;
             }
 
-            // Attempt 2: fallback - directly set /V and /AS string values
+            // Attempt 2: fallback via the form model, which writes /V as a name on the
+            // field dictionary and /AS per widget (the string fallback below writes PDF
+            // strings, which viewers read as a different, unchecked value).
+            String targetValue = wantChecked ? exportValue : "Off";
+            Integer fieldObj = fieldObjFor(annot);
+            if (fieldObj != null && buttonModel != null) {
+                boolean[] all = new boolean[buttonModel.widgetsOf(fieldObj).size()];
+                java.util.Arrays.fill(all, wantChecked);
+                if (modelSetButton(fieldObj, targetValue, all)) return true;
+            }
             try (Arena arena = Arena.ofConfined()) {
-                String targetValue = wantChecked ? exportValue : "Off";
                 setAnnotString(arena, annot, AnnotationKeys.V, targetValue);
                 setAnnotString(arena, annot, AnnotationKeys.AS, targetValue);
                 return true;
@@ -470,10 +521,15 @@ public final class PdfFormFiller {
                 }
             }
         }
-        // Fallback: explicitly set /V for the first selected label so value readback works
+        // Fallback: explicitly set /V for the first selected label so value readback works.
+        // A multi-select field's /V is an array maintained by FORM_SetIndexSelected;
+        // overwriting it with one label would drop the other selections.
         if (any && !selectedLabels.isEmpty()) {
             try (Arena arena = Arena.ofConfined()) {
-                setAnnotString(arena, annot, AnnotationKeys.V, selectedLabels.getFirst());
+                if (selectedLabels.size() == 1) {
+                    setAnnotString(arena, annot, AnnotationKeys.V, selectedLabels.getFirst());
+                }
+                regenerateAppearance(annot);
             }
         }
         return any;
@@ -487,6 +543,7 @@ public final class PdfFormFiller {
         }
 
         boolean anyFilled = false;
+        boolean clickOk = false;
         for (Map.Entry<Integer, List<RadioMember>> entry : byPage.entrySet()) {
             int pageIdx = entry.getKey();
             PdfPage pdfPage = document.page(pageIdx);
@@ -512,19 +569,28 @@ public final class PdfFormFiller {
                             String afterValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
                             if (selectedExportValue.equals(afterValue)) {
                                 anyFilled = true;
+                                clickOk = true;
                                 pageModified = true;
                                 continue;
                             }
 
-                            // Attempt 2: fallback - set /V and /AS directly
+                            // Attempt 2: with a form model, the whole group is set after
+                            // the page loop (group /V is a name on the parent dictionary,
+                            // per-kid /AS names via the model); the string fallback here
+                            // would write kid-local strings viewers do not read as state.
+                            if (buttonModel != null) {
+                                continue;
+                            }
                             try (Arena arena = Arena.ofConfined()) {
                                 setAnnotString(arena, annot, AnnotationKeys.V, selectedExportValue);
                                 setAnnotString(arena, annot, AnnotationKeys.AS, selectedExportValue);
                             }
                             anyFilled = true;
                             pageModified = true;
-                        } else {
-                            // Deselect non-target radio buttons via /AS = Off
+                        } else if (buttonModel == null) {
+                            // Deselect non-target radio buttons via /AS = Off. With a
+                            // model, the group call below (or the successful click)
+                            // owns every kid's state, so leave /AS untouched here.
                             try (Arena arena = Arena.ofConfined()) {
                                 setAnnotString(arena, annot, AnnotationKeys.AS, "Off");
                             }
@@ -540,7 +606,147 @@ public final class PdfFormFiller {
                 safeVoid(FormFillBindings.FORM_OnBeforeClosePage, rawPage, formHandle);
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
+        if (!clickOk && buttonModel != null && modelSetRadioGroup(members, selectedExportValue)) {
+            anyFilled = true;
+            if (flattenAfterFill) {
+                for (RadioMember m : members) {
+                    pagesToFlatten.add(m.pageIdx());
+                }
+            }
+        }
         return anyFilled;
+    }
+
+    /** Set a radio group through the form model: name /V plus per-widget /AS states. */
+    private boolean modelSetRadioGroup(List<RadioMember> members, String selectedExportValue) {
+        Integer fieldObj = null;
+        for (RadioMember m : members) {
+            if (m.annotObjNum() > 0 && buttonModel.fieldObjOfWidget(m.annotObjNum()) != null) {
+                fieldObj = buttonModel.fieldObjOfWidget(m.annotObjNum());
+                break;
+            }
+        }
+        if (fieldObj == null) return false;
+        List<Integer> order = buttonModel.widgetsOf(fieldObj);
+        boolean[] checked = new boolean[order.size()];
+        for (int i = 0; i < order.size(); i++) {
+            int widgetObj = order.get(i);
+            for (RadioMember m : members) {
+                if (m.annotObjNum() == widgetObj) {
+                    checked[i] = selectedExportValue.equals(m.exportValue());
+                    break;
+                }
+            }
+        }
+        return modelSetButton(fieldObj, selectedExportValue, checked);
+    }
+
+    /** Write a text field's /V through the form model and redraw its widget appearances. */
+    private boolean modelSetText(int fieldObj, String value) {
+        MemorySegment rawDoc = document.rawHandle();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment wide = FfmHelper.toWideString(arena, value);
+            MemorySegment values = arena.allocate(ValueLayout.ADDRESS.byteSize());
+            values.set(ValueLayout.ADDRESS, 0, wide);
+            if (FormFillBindings.setFieldValueScalar(rawDoc, fieldObj, values) == 0) return false;
+            if (FormFillBindings.EPDFForm_RedrawFieldWidgets == null) return true;
+            return FormFillBindings.redrawFieldWidgets(rawDoc, fieldObj) != 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
+    }
+
+    private Integer fieldObjFor(MemorySegment annot) {
+        if (buttonModel == null || EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber == null) {
+            return null;
+        }
+        int objNum = safeInt0(EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber, annot);
+        return objNum > 0 ? buttonModel.fieldObjOfWidget(objNum) : null;
+    }
+
+    /** Write a button field's /V (as a name) and its widgets' /AS states via the model. */
+    private boolean modelSetButton(int fieldObj, String value, boolean[] checked) {
+        MemorySegment rawDoc = document.rawHandle();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment wide = FfmHelper.toWideString(arena, value);
+            MemorySegment values = arena.allocate(ValueLayout.ADDRESS.byteSize());
+            values.set(ValueLayout.ADDRESS, 0, wide);
+            if (FormFillBindings.setFieldValueScalar(rawDoc, fieldObj, values) == 0) return false;
+            MemorySegment checkedSeg = arena.allocate((long) checked.length * Integer.BYTES);
+            for (int i = 0; i < checked.length; i++) {
+                checkedSeg.set(ValueLayout.JAVA_INT, (long) i * Integer.BYTES, checked[i] ? 1 : 0);
+            }
+            return FormFillBindings.setFieldWidgetsChecked(rawDoc, fieldObj, checkedSeg, checked.length) != 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
+    }
+
+    /** Widget-object to field-object map from the EPDF form model, for button fallbacks. */
+    private static final class ButtonModel implements AutoCloseable {
+        private final MemorySegment model;
+        private final Map<Integer, Integer> widgetToField = new java.util.HashMap<>();
+        private final Map<Integer, List<Integer>> fieldWidgets = new java.util.HashMap<>();
+
+        private ButtonModel(MemorySegment model) {
+            this.model = model;
+        }
+
+        static ButtonModel load(MemorySegment rawDoc) {
+            try {
+                if (FormFillBindings.EPDFForm_LoadModel == null
+                        || FormFillBindings.EPDFForm_CloseModel == null
+                        || FormFillBindings.EPDFForm_CountFields == null
+                        || FormFillBindings.EPDFForm_CountFieldWidgets == null
+                        || FormFillBindings.EPDFForm_GetFieldWidgetObjNum == null
+                        || FormFillBindings.EPDFForm_GetFieldObjNum == null
+                        || FormFillBindings.EPDFForm_SetFieldValue == null
+                        || FormFillBindings.EPDFForm_SetFieldWidgetsChecked == null
+                        || rawDoc == null || MemorySegment.NULL.equals(rawDoc)) {
+                    return null;
+                }
+                MemorySegment model = (MemorySegment) FormFillBindings.EPDFForm_LoadModel.invokeExact(rawDoc);
+                if (model == null || MemorySegment.NULL.equals(model)) return null;
+                ButtonModel bm = new ButtonModel(model);
+                int fields = (int) FormFillBindings.EPDFForm_CountFields.invokeExact(model);
+                for (int i = 0; i < fields; i++) {
+                    int fieldObj = (int) FormFillBindings.EPDFForm_GetFieldObjNum.invokeExact(model, i);
+                    int widgets = (int) FormFillBindings.EPDFForm_CountFieldWidgets.invokeExact(model, i);
+                    if (fieldObj <= 0 || widgets <= 0) continue;
+                    List<Integer> order = new ArrayList<>();
+                    for (int w = 0; w < widgets; w++) {
+                        int widgetObj = (int) FormFillBindings.EPDFForm_GetFieldWidgetObjNum
+                                .invokeExact(model, i, w);
+                        if (widgetObj > 0) {
+                            order.add(widgetObj);
+                            bm.widgetToField.put(widgetObj, fieldObj);
+                        }
+                    }
+                    if (!order.isEmpty()) {
+                        bm.fieldWidgets.put(fieldObj, order);
+                    }
+                }
+                return bm;
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return null;
+            }
+        }
+
+        Integer fieldObjOfWidget(int widgetObj) {
+            return widgetToField.get(widgetObj);
+        }
+
+        List<Integer> widgetsOf(int fieldObj) {
+            return fieldWidgets.getOrDefault(fieldObj, List.of());
+        }
+
+        @Override
+        public void close() {
+            safeSilent0(FormFillBindings.EPDFForm_CloseModel, model);
+        }
     }
 
     // Value resolution
@@ -661,6 +867,22 @@ public final class PdfFormFiller {
     private static void consume(int value) {
         if (value == Integer.MIN_VALUE) {
             throw new IllegalStateException("unexpected native return value");
+        }
+    }
+
+    /**
+     * Regenerate a widget's appearance stream from its stored value. Direct {@code /V}
+     * writes draw nothing, so every fallback write that bypasses PDFium's own widget
+     * editing must redraw, or the saved file shows the previous value (and flattening
+     * bakes it). No-op when the loaded native has no form-appearance generator.
+     */
+    private static void regenerateAppearance(MemorySegment annot) {
+        MethodHandle gen = EmbedPdfAnnotationBindings.EPDFAnnot_GenerateFormFieldAP;
+        if (gen == null) return;
+        try {
+            consume((int) gen.invokeExact(annot));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
         }
     }
 
@@ -813,5 +1035,5 @@ public final class PdfFormFiller {
     // Internal records
 
     /** Identifies a radio button annotation by page + annotation index + export value. */
-    private record RadioMember(int pageIdx, int annotIdx, String exportValue) {}
+    private record RadioMember(int pageIdx, int annotIdx, String exportValue, int annotObjNum) {}
 }

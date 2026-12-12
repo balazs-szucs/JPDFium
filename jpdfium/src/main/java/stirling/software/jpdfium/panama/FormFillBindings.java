@@ -67,6 +67,18 @@ public final class FormFillBindings {
     /** {@code EPDF_FORM_VALUE_NONE}: remove the field's /V (or write an empty value). */
     public static final int EPDF_FORM_VALUE_NONE = 0;
 
+    /** {@code EPDF_FORM_VALUE_SCALAR}: one value (a name for checkbox/radio fields). */
+    public static final int EPDF_FORM_VALUE_SCALAR = 1;
+
+    /**
+     * Turn a checkbox's or radio group's widgets on or off ({@code /AS} per widget).
+     * The field's {@code /V} is {@code EPDFForm_SetFieldValue}'s to write.
+     */
+    public static final MethodHandle EPDFForm_SetFieldWidgetsChecked = downcallOptional(
+            "EPDFForm_SetFieldWidgetsChecked",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS,
+                    NativeLayouts.C_ULONG, ADDRESS, NativeLayouts.C_ULONG, ADDRESS));
+
     /** Field families returned by {@code EPDFForm_GetFieldFamily}. */
     public static final int EPDF_FORMFIELD_FAMILY_UNKNOWN = 0;
     public static final int EPDF_FORMFIELD_FAMILY_PUSHBUTTON = 1;
@@ -120,6 +132,26 @@ public final class FormFillBindings {
                         document, fieldObjNum, buffer, (long) bufferSize, outCount)
                 : (int) EPDFForm_DeleteField.invokeExact(
                         document, fieldObjNum, buffer, bufferSize, outCount);
+    }
+
+    /** Write a button field's scalar value (a name for checkbox/radio fields). */
+    public static int setFieldValueScalar(MemorySegment document, int fieldObjNum, MemorySegment values)
+            throws Throwable {
+        return NativeLayouts.C_ULONG_IS_64_BIT
+                ? (int) EPDFForm_SetFieldValue.invokeExact(
+                        document, fieldObjNum, EPDF_FORM_VALUE_SCALAR, values, 1L)
+                : (int) EPDFForm_SetFieldValue.invokeExact(
+                        document, fieldObjNum, EPDF_FORM_VALUE_SCALAR, values, 1);
+    }
+
+    /** Set a checkbox/radio group's widgets checked ({@code /AS}) through the form model. */
+    public static int setFieldWidgetsChecked(MemorySegment document, int fieldObjNum,
+                                             MemorySegment checked, int count) throws Throwable {
+        return NativeLayouts.C_ULONG_IS_64_BIT
+                ? (int) EPDFForm_SetFieldWidgetsChecked.invokeExact(
+                        document, fieldObjNum, checked, (long) count, MemorySegment.NULL, 0L, MemorySegment.NULL)
+                : (int) EPDFForm_SetFieldWidgetsChecked.invokeExact(
+                        document, fieldObjNum, checked, count, MemorySegment.NULL, 0, MemorySegment.NULL);
     }
 
     /** Regenerate a text/choice field's widget appearances. */

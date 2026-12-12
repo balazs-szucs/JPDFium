@@ -102,6 +102,13 @@ public final class EmbedPdfAnnotationBindings {
     public static final MethodHandle EPDFAnnot_GenerateAppearanceWithBlend = downcall("EPDFAnnot_GenerateAppearanceWithBlend",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
 
+    /**
+     * Generate a widget's form-field appearance from its stored value ({@code EPDFAnnot_GenerateAppearance}
+     * does not handle Widget subtypes). Optional: older natives may not export it.
+     */
+    public static final MethodHandle EPDFAnnot_GenerateFormFieldAP = downcallOptional("EPDFAnnot_GenerateFormFieldAP",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
     /** Get effective blend mode of annotation's appearance stream. */
     public static final MethodHandle EPDFAnnot_GetBlendMode = downcallCritical("EPDFAnnot_GetBlendMode",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
