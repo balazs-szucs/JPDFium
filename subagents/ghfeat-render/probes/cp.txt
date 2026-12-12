@@ -1,0 +1,1 @@
+jpdfium/build/classes/java/main:jpdfium/build/resources/main:jpdfium-natives/jpdfium-natives-darwin-arm64/build/libs/jpdfium-natives-darwin-arm64-1.3.4-SNAPSHOT.jar:jpdfium-fonts/build/libs/jpdfium-fonts-1.3.4-SNAPSHOT.jar:/Users/brios/.gradle/caches/modules-2/files-2.1/org.tukaani/xz/1.12/bb9703ba3753ab8665f65e6a25b3ddc7b09b1caf/xz-1.12.jar

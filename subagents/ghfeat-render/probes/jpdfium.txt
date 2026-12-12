@@ -1,0 +1,65 @@
+FILE annot_square size=200x200
+default A=#FF0000 B=#FFFFFF C=#FFFFFF D=#FFFFFF 
+print/annot A=#FF0000 B=#FFFFFF C=#FFFFFF D=#FFFFFF 
+transparent A=#FF0000 B=#000000 C=#000000 D=#000000 
+text=[TextChar[index=0, unicode=97, x=20.432, y=179.832, width=5.9280014, height=6.623993, fontName=Helvetica, fontSize=12.0], TextChar[index=1, unicode=110, x=27.452, y=180.0, width=5.1119995, height=6.4559937, fontName=Helvetica, fontSize=12.0], TextChar[index=2, unicode=110, x=34.124, y=180.0, width=5.1119995, height=6.4559937, fontName=Helvetica, fontSize=12.0], TextChar[index=3, unicode=111, x=40.435997, y=179.844, width=5.8320007, height=6.6119995, fontName=Helvetica, fontSize=12.0], TextChar[index=4, unicode=116, x=46.856, y=179.928, width=2.9160004, height=8.100006, fontName=Helvetica, fontSize=12.0], TextChar[index=5, unicode=45, x=50.552002, y=182.784, width=2.9399986, height=1.0800018, fontName=Helvetica, fontSize=12.0], TextChar[index=6, unicode=98, x=54.716, y=179.832, width=5.5079994, height=8.783997, fontName=Helvetica, fontSize=12.0], TextChar[index=7, unicode=97, x=61.124, y=179.832, width=5.9280014, height=6.623993, fontName=Helvetica, fontSize=12.0], TextChar[index=8, unicode=115, x=67.748, y=179.832, width=5.1840057, height=6.623993, fontName=Helvetica, fontSize=12.0], TextChar[index=9, unicode=101, x=73.844, y=179.832, width=5.711998, height=6.623993, fontName=Helvetica, fontSize=12.0]]
+FILE blend_empty size=200x200
+default A=#FFFFFF B=#FFFFFF C=#FF00FF D=#FFFFFF 
+print/annot A=#FFFFFF B=#FFFFFF C=#FF00FF D=#FFFFFF 
+transparent A=#00FF00 B=#FFFF00 C=#00FF00 D=#0000FF 
+text=[]
+FILE clip_eo size=200x200
+default A=#0000FF B=#00FF00 C=#FF0000 D=#FF0000 
+print/annot A=#0000FF B=#00FF00 C=#FF0000 D=#FF0000 
+transparent A=#0000FF B=#00FF00 C=#FF0000 D=#FF0000 
+text=[]
+FILE cmyk_group_diff size=200x200
+default A=#CA1D6C B=#ED028C C=#FFFFFF D=#FFFFFF 
+print/annot A=#CA1D6C B=#ED028C C=#FFFFFF D=#FFFFFF 
+transparent A=#CA1D6C B=#ED028C C=#FFFFFF D=#FFFFFF 
+text=[]
+FILE colour size=200x200
+default A=#EE1D23 B=#00A54F C=#524A47 D=#524A47 
+print/annot A=#EE1D23 B=#00A54F C=#524A47 D=#524A47 
+transparent A=#EE1D23 B=#00A54F C=#524A47 D=#524A47 
+text=[]
+FILE groups_iso_ko size=200x200
+default A=#00FF00 B=#FFFF00 C=#FFFFFF D=#FF0000 
+print/annot A=#00FF00 B=#FFFF00 C=#FFFFFF D=#FF0000 
+transparent A=#00FF00 B=#FFFF00 C=#FFFFFF D=#FF0000 
+text=[]
+FILE img_decode_inv size=200x200
+default A=#000000 B=#000000 C=#FFFFFF D=#FFFFFF 
+print/annot A=#000000 B=#000000 C=#FFFFFF D=#FFFFFF 
+transparent A=#000000 B=#000000 C=#000000 D=#000000 
+text=[]
+FILE overprint size=200x200
+default A=#ED028C B=#ED028C C=#ED028C D=#EE1D23 
+print/annot A=#ED028C B=#ED028C C=#ED028C D=#EE1D23 
+transparent A=#ED028C B=#ED028C C=#ED028C D=#EE1D23 
+text=[]
+FILE shading size=200x200
+default A=#7D0082 B=#0000FF C=#7D0082 D=#0000FF 
+print/annot A=#7D0082 B=#0000FF C=#7D0082 D=#0000FF 
+transparent A=#7D0082 B=#0000FF C=#7D0082 D=#0000FF 
+text=[]
+FILE smask size=200x200
+default A=#7F8000 B=#FEFEFF C=#FFFFFF D=#FFFFFF 
+print/annot A=#7F8000 B=#FEFEFF C=#FFFFFF D=#FFFFFF 
+transparent A=#7F8000 B=#0000FF C=#000000 D=#000000 
+text=[]
+FILE tiling_beyond_step size=200x200
+default A=#FF0000 B=#0000FF C=#FFFFFF D=#FF0000 
+print/annot A=#FF0000 B=#0000FF C=#FFFFFF D=#FF0000 
+transparent A=#FF0000 B=#0000FF C=#000000 D=#FF0000 
+text=[]
+FILE tr7clip size=200x200
+default A=#FF0000 B=#FFFFFF C=#FFFFFF D=#FFFFFF 
+print/annot A=#FF0000 B=#FFFFFF C=#FFFFFF D=#FFFFFF 
+transparent A=#FF0000 B=#000000 C=#000000 D=#000000 
+text=[TextChar[index=0, unicode=67, x=23.168, y=98.704, width=45.864, height=54.359993, fontName=Helvetica, fontSize=72.0], TextChar[index=1, unicode=76, x=77.456, y=100.0, width=33.191994, height=51.696, fontName=Helvetica, fontSize=72.0], TextChar[index=2, unicode=73, x=118.56801, y=100.0, width=6.9839935, height=51.696, fontName=Helvetica, fontSize=72.0], TextChar[index=3, unicode=80, x=138.224, y=100.0, width=38.59201, height=51.696, fontName=Helvetica, fontSize=72.0], TextChar[index=4, unicode=13, x=180.05602, y=100.0, width=0.0, height=0.0, fontName=, fontSize=1.0], TextChar[index=5, unicode=10, x=180.05602, y=100.0, width=0.0, height=0.0, fontName=, fontSize=1.0], TextChar[index=6, unicode=73, x=21.092, y=40.0, width=1.1640015, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=7, unicode=78, x=24.248001, y=40.0, width=6.8399982, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=8, unicode=86, x=32.239998, y=40.0, width=7.524002, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=9, unicode=73, x=41.096, y=40.0, width=1.1640015, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=10, unicode=83, x=43.928, y=39.784, width=6.8519974, height=9.060001, fontName=Helvetica, fontSize=12.0], TextChar[index=11, unicode=73, x=52.436, y=40.0, width=1.1639977, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=12, unicode=66, x=55.568, y=40.0, width=6.6360016, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=13, unicode=76, x=63.595997, y=40.0, width=5.5320015, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=14, unicode=69, x=70.388, y=40.0, width=5.963997, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=15, unicode=51, x=77.768005, y=39.784, width=5.855995, height=8.652, fontName=Helvetica, fontSize=12.0], TextChar[index=16, unicode=13, x=84.032, y=40.0, width=0.0, height=0.0, fontName=, fontSize=1.0], TextChar[index=17, unicode=10, x=84.032, y=40.0, width=0.0, height=0.0, fontName=, fontSize=1.0], TextChar[index=18, unicode=86, x=20.24, y=20.0, width=7.524, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=19, unicode=73, x=29.096, y=20.0, width=1.1639996, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=20, unicode=83, x=31.928001, y=19.784, width=6.8519974, height=9.059999, fontName=Helvetica, fontSize=12.0], TextChar[index=21, unicode=73, x=40.436, y=20.0, width=1.1639977, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=22, unicode=66, x=43.568, y=20.0, width=6.6360016, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=23, unicode=76, x=51.596, y=20.0, width=5.5319977, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=24, unicode=69, x=58.388, y=20.0, width=5.963997, height=8.616001, fontName=Helvetica, fontSize=12.0], TextChar[index=25, unicode=48, x=65.816, y=19.784, width=5.760002, height=8.652, fontName=Helvetica, fontSize=12.0]]
+FILE type3 size=200x200
+default A=#0000FF B=#FFFFFF C=#FFFFFF D=#FFFFFF 
+print/annot A=#0000FF B=#FFFFFF C=#FFFFFF D=#FFFFFF 
+transparent A=#0000FF B=#000000 C=#000000 D=#000000 
+text=[TextChar[index=0, unicode=65, x=20.0, y=120.0, width=60.0, height=42.0, fontName=, fontSize=60.0], TextChar[index=1, unicode=66, x=80.0, y=120.0, width=60.0, height=42.0, fontName=, fontSize=60.0], TextChar[index=2, unicode=13, x=140.0, y=120.0, width=0.0, height=0.0, fontName=, fontSize=1.0], TextChar[index=3, unicode=10, x=140.0, y=120.0, width=0.0, height=0.0, fontName=, fontSize=1.0], TextChar[index=4, unicode=110, x=20.78, y=40.0, width=5.1119995, height=6.4560013, fontName=Helvetica, fontSize=12.0], TextChar[index=5, unicode=111, x=27.092, y=39.844, width=5.8320007, height=6.6119995, fontName=Helvetica, fontSize=12.0], TextChar[index=6, unicode=114, x=34.267998, y=40.0, width=3.0600014, height=6.4560013, fontName=Helvetica, fontSize=12.0], TextChar[index=7, unicode=109, x=38.120003, y=40.0, width=8.447998, height=6.4560013, fontName=Helvetica, fontSize=12.0], TextChar[index=8, unicode=97, x=47.767998, y=39.832, width=5.9280014, height=6.6240005, fontName=Helvetica, fontSize=12.0], TextChar[index=9, unicode=108, x=54.812, y=40.0, width=1.0559998, height=8.616001, fontName=Helvetica, fontSize=12.0]]
