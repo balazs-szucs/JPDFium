@@ -52,7 +52,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install build deps (Linux)
         if: runner.os == 'Linux'
@@ -116,7 +116,7 @@ jobs:
         # Temurin 25 is a jmod-less runtime under JEP 493. ProGuard still needs
         # Java library class files, so use GraalVM's full JDK for this
         # measurement only; the production build stays on Temurin.
-        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
         with:
           java-version: '25'
           distribution: 'graalvm'
@@ -207,7 +207,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -239,7 +239,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install system libvips and codec dependencies
         run: |
@@ -285,7 +285,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -339,7 +339,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -386,7 +386,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -463,7 +463,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -495,7 +495,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -556,14 +556,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
         with:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: 'true'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -595,7 +595,7 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Run the README example against the published artifacts
         run: ./gradlew -p examples/render-first-page run --args="sample.pdf page-1.png" --no-daemon
@@ -604,3 +604,128 @@ jobs:
         run: |
           test -s examples/render-first-page/page-1.png
           test "$(file --brief --mime-type examples/render-first-page/page-1.png)" = "image/png"
+
+  # -------------------------------------------------------------------------
+  # Job 10: Real-native integration (Linux x64)
+  # -------------------------------------------------------------------------
+  # The jobs above run against the stub bridge, which cannot catch native
+  # crashes, ABI drift, or real PDFium behaviour changes. This job mirrors
+  # the release.yml linux-x64 leg (apt deps -> prebuilt PDFium -> qpdf/harfbuzz
+  # -> build-real -> trimmed ICU -> stage -> bundle) and then runs the
+  # concurrency/determinism/robustness/leak suites against the REAL native.
+  # NOTE: steps are copied from the release leg at audit-fix time; keep them
+  # in sync when the release leg changes. CI-only: not verifiable offline.
+  real-native-linux:
+    name: Real Native Integration (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@1cff18a4cfab5cd8d4c49a8ccf11c1ad18bb30b9 # v6.3.0
+
+      - name: Install build deps (Linux)
+        run: |
+          sudo sed -i \
+            -e 's|http://ports\.ubuntu\.com|http://azure.ports.ubuntu.com|g' \
+            -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
+            -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y \
+              build-essential cmake ninja-build pkg-config meson \
+              libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev icu-devtools \
+              libqpdf-dev libpugixml-dev libunibreak-dev \
+              lld zstd patchelf && exit 0
+            echo "apt install attempt $attempt failed; retrying in 30s..." >&2
+            sleep 30
+          done
+          echo "apt install failed after 3 attempts" >&2
+          exit 1
+
+      - name: Fetch prebuilt PDFium (pinned)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_PLATFORM: linux-x64
+        run: bash native/fetch-prebuilt-pdfium.sh linux-x64
+
+      - name: Install jextract
+        run: |
+          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
+          mkdir -p "$HOME/jextract-install"
+          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
+          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
+          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
+
+      - name: Build qpdf with native crypto (Linux)
+        run: bash native/build-qpdf-native-crypto.sh
+
+      - name: Build harfbuzz without GLib (Linux)
+        run: bash native/build-harfbuzz-no-glib.sh
+
+      - name: Build native bridge (real PDFium)
+        env:
+          TARGET_PLATFORM: linux-x64
+        run: bash native/build-real.sh
+
+      - name: Build minimal ICU data (Linux)
+        env:
+          JPDFIUM_TARGET_PLATFORM: linux-x64
+        run: bash native/build-minimal-icu.sh
+
+      - name: Stage binaries
+        run: |
+          mkdir -p native/dist/linux-x64
+          find native/build-real -maxdepth 3 -type f \( \
+                -name 'libjpdfium.*' -o -name 'jpdfium.dll' \
+             \) -exec cp -v {} native/dist/linux-x64/ \;
+          if [ -d native/pdfium/lib ]; then
+            find native/pdfium/lib -maxdepth 1 -type f \( \
+                  -name '*.dll' -o -name 'lib*.so' -o -name 'lib*.so.*' -o -name 'lib*.dylib' \
+               \) \
+               ! -name 'dbghelp.dll' ! -name 'dbgcore.dll' \
+               ! -name 'msdia*.dll'   ! -name 'symsrv.dll' \
+               ! -name 'vccorlib*.dll' \
+               -exec cp -v {} native/dist/linux-x64/ \;
+          fi
+
+      - name: Bundle runtime deps + strip
+        run: |
+          SIZE_GATE_STRICT=1 bash native/bundle-runtime-deps.sh linux-x64
+          ls -la native/dist/linux-x64/
+
+      - name: Native smoke (INIT + open a PDF, real native)
+        run: ./gradlew :jpdfium:nativeSmokeTest -Pjpdfium.testNatives=linux-x64 --no-daemon --stacktrace
+        timeout-minutes: 60
+
+      - name: Real-native concurrency / determinism / robustness / leak suites
+        run: |
+          ./gradlew :jpdfium:test -Pjpdfium.testNatives=linux-x64 \
+            --tests "stirling.software.jpdfium.ConcurrencyTest" \
+            --tests "stirling.software.jpdfium.DeterminismTest" \
+            --tests "stirling.software.jpdfium.RobustnessTest" \
+            --tests "stirling.software.jpdfium.NativeMemoryLeakTest" \
+            --no-daemon --stacktrace
+
+      - name: Verify suites actually executed
+        run: |
+          check_executed() {
+            f="$1"
+            [ -f "$f" ] || { echo "ERROR: missing test result $f (suite did not run?)"; exit 1; }
+            # Executed = tests - skipped: a fully gate-disabled suite still
+            # reports tests=N with skipped=N, which must not pass.
+            n=$(grep -o 'tests="[0-9]*"' "$f" | head -1 | grep -o '[0-9]*')
+            s=$(grep -o 'skipped="[0-9]*"' "$f" | head -1 | grep -o '[0-9]*')
+            ran=$(( ${n:-0} - ${s:-0} ))
+            echo "$f: tests=$n skipped=$s executed=$ran"
+            [ "$ran" -gt 0 ] || { echo "ERROR: zero tests executed in $f"; exit 1; }
+          }
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.ConcurrencyTest.xml
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.DeterminismTest.xml
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.RobustnessTest.xml
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.NativeMemoryLeakTest.xml
