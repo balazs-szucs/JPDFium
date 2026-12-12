@@ -1,36 +1,48 @@
-// jpdfium_qpdf.cpp - In-process qpdf structural optimization (FFM, no CLI).
+// jpdfium_qpdf.cpp - In-process qpdf structural optimization and shared QPDF/output helpers (FFM, no CLI).
 //
-// jpdfium_qpdf_optimize drives the bundled qpdf library entirely in memory via
-// its QPDF/QPDFWriter C++ API.
+// Font embedding/subsetting, CMap/CID scanning, resource deduplication, and page/document helpers live in dedicated translation units (jpdfium_qpdf_*.cpp).
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <limits>
 #include <memory>
+#include <set>
 #include <span>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "jpdfium_font_internal.h"
+#include "jpdfium_qpdf_internal.h"
+#include "jpdfium_qpdf_writer_lock.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
 #endif
 
-#include "jpdfium.h"
-
 #ifdef JPDFIUM_HAS_QPDF
 
 #include <qpdf/Constants.h>
 
 #include <qpdf/Buffer.hh>
+#include <qpdf/Pl_Count.hh>
+#include <qpdf/Pl_DCT.hh>
+#include <qpdf/Pl_Discard.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFExc.hh>
+#include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
-#include <qpdf/QUtil.hh>
 
-namespace {
+namespace jpdfium::qpdf_detail {
 
 // Create the output with owner-only permissions on POSIX (CodeQL
 // cpp/world-writable-file-creation); Windows has no mode argument here.
@@ -38,9 +50,11 @@ namespace {
 // Callers pass Java-created staging files, so O_TRUNC (overwrite) is correct
 // - but O_NOFOLLOW still refuses a symlink swapped in for the staging file
 // after Java created it.
-static FILE* createOutputFile(const char* path) {
+FILE* createOutputFile(const char* path) {
 #ifdef _WIN32
-    return std::fopen(path, "wb");
+    const auto* utf8 = reinterpret_cast<const char8_t*>(path);
+    std::filesystem::path p{std::u8string(utf8)};
+    return ::_wfopen(p.c_str(), L"wb");
 #else
     int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) return nullptr;
@@ -50,213 +64,371 @@ static FILE* createOutputFile(const char* path) {
 #endif
 }
 
-struct QpdfResult {
-    std::shared_ptr<Buffer> buffer;
-    std::string error;
-    bool ok() const {
-        return buffer != nullptr;
-    }
-};
-
-// compressionLevel is intentionally ignored. The only qpdf knob for the zlib
-// level, Pl_Flate::setCompressionLevel, mutates process-global state shared by
-// every Pl_Flate instance in deflate mode -- not a per-QPDFWriter setting.
-// Wiring it here would let concurrent requests with different levels silently
-// clobber one another. The parameter is retained purely for ABI stability;
-// revisit only if a per-instance alternative appears in qpdf.
-// Apply the writer configuration. Shared by the memory and file paths so the
-// two cannot drift apart in which flags they honour.
-void configureWriter(QPDFWriter& w, int32_t flags, int32_t objectStreamMode, int32_t streamDataMode,
-                     int32_t decodeLevel) {
-    if (flags & JPDFIUM_QPDF_LINEARIZE) w.setLinearization(true);
-    if (flags & JPDFIUM_QPDF_RECOMPRESS_FLATE) w.setRecompressFlate(true);
-    if (flags & JPDFIUM_QPDF_COMPRESS_STREAMS) w.setCompressStreams(true);
-    if (flags & JPDFIUM_QPDF_PRESERVE_UNREFERENCED) w.setPreserveUnreferencedObjects(true);
-    if (flags & JPDFIUM_QPDF_NORMALIZE_CONTENT) w.setContentNormalization(true);
-    if (objectStreamMode >= 0)
-        w.setObjectStreamMode(static_cast<qpdf_object_stream_e>(objectStreamMode));
-    if (streamDataMode >= 0) w.setStreamDataMode(static_cast<qpdf_stream_data_e>(streamDataMode));
-    if (decodeLevel >= 0) w.setDecodeLevel(static_cast<qpdf_stream_decode_level_e>(decodeLevel));
+const char* boolJson(bool value) {
+    return value ? "true" : "false";
 }
 
-// Write an already-parsed document straight to a file. QPDFWriter takes
-// ownership of the FILE* once setOutputFile returns, so an exception before
-// that point closes it here rather than leaking the descriptor.
-int writeToFile(const std::shared_ptr<QPDF>& qpdf, const char* out_path, int32_t flags,
-                int32_t objectStreamMode, int32_t streamDataMode, int32_t decodeLevel) {
-    FILE* out = createOutputFile(out_path);
+std::string warningsJson(std::vector<QPDFExc> const& warnings) {
+    std::ostringstream os;
+    os << "[";
+    bool first = true;
+    for (auto const& warning : warnings) {
+        if (!first) os << ",";
+        first = false;
+        os << "{\"message\":\"" << jpdfium::font::jsonEscape(warning.what()) << "\"}";
+    }
+    os << "]";
+    return os.str();
+}
+
+int32_t writeBufferToC(std::shared_ptr<Buffer> const& buf, uint8_t** output, int64_t* outputLen) {
+    if (!buf || buf->getSize() == 0 || !output || !outputLen) return -1;
+    *outputLen = static_cast<int64_t>(buf->getSize());
+    *output = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(*outputLen)));
+    if (!*output) {
+        *outputLen = 0;
+        return -1;
+    }
+    std::memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
+    return 0;
+}
+
+bool pdfHasDigitalSignature(QPDF& pdf) {
+    auto hasSignatureValue = [](QPDFObjectHandle const& field) {
+        if (!field.isDictionary()) return false;
+        auto value = field.getKey("/V");
+        return field.hasKey("/ByteRange") || (value.isDictionary() && value.hasKey("/ByteRange"));
+    };
+    for (auto& object : pdf.getAllObjects()) {
+        auto dict = object.isStream() ? object.getDict() : object;
+        if (hasSignatureValue(dict)) return true;
+    }
+    auto acroForm = pdf.getRoot().getKey("/AcroForm");
+    std::vector<QPDFObjectHandle> pendingFields{acroForm};
+    std::set<QPDFObjGen> visitedFields;
+    while (!pendingFields.empty()) {
+        QPDFObjectHandle field = pendingFields.back();
+        pendingFields.pop_back();
+        if (!field.isDictionary()) continue;
+        if (field.isIndirect() && !visitedFields.insert(field.getObjGen()).second) continue;
+        if (hasSignatureValue(field)) return true;
+        for (char const* key : {"/Fields", "/Kids"}) {
+            QPDFObjectHandle children = field.getKey(key);
+            if (!children.isArray()) continue;
+            for (auto& child : children.getArrayAsVector()) pendingFields.push_back(child);
+        }
+    }
+    return false;
+}
+
+namespace {
+
+// qpdf's --optimize-images pipeline: converts 8-bit RGB/Gray/CMYK images to DCT and recompresses existing DCT data when a quality is supplied.
+class ImageOptimizer final : public QPDFObjectHandle::StreamDataProvider {
+   public:
+    ImageOptimizer(QPDFObjectHandle image, int32_t jpegQuality)
+        : image_(std::move(image)),
+          decodeLevel_(jpegQuality >= 0 ? qpdf_dl_all : qpdf_dl_specialized) {
+        if (jpegQuality >= 0) {
+            config_ = Pl_DCT::make_compress_config([jpegQuality](jpeg_compress_struct* cinfo) {
+                jpeg_set_quality(cinfo, jpegQuality, FALSE);
+            });
+        }
+    }
+
+    bool evaluate() {
+        ImageInfo info;
+        if (!getImageInfo(info)) return false;
+        if (!image_.pipeStreamData(nullptr, 0, decodeLevel_, true)) return false;
+        Pl_Discard discard;
+        Pl_Count counter("image-count", &discard);
+        auto pipeline = makePipeline(&counter);
+        if (!pipeline) return false;
+        if (!image_.pipeStreamData(pipeline.get(), 0, decodeLevel_)) return false;
+        QPDFObjectHandle lenObj = image_.getDict().getKey("/Length");
+        if (!lenObj.isInteger()) return false;
+        long long original = lenObj.getIntValue();
+        return counter.getCount() < original;
+    }
+
+    void provideStreamData(QPDFObjGen const&, Pipeline* pipeline) override {
+        auto p = makePipeline(pipeline);
+        if (!p) {
+            pipeline->finish();
+            return;
+        }
+        image_.pipeStreamData(p.get(), 0, decodeLevel_, false, false);
+    }
+
+   private:
+    struct ImageInfo {
+        JDIMENSION width = 0;
+        JDIMENSION height = 0;
+        int components = 0;
+        J_COLOR_SPACE colorSpace = JCS_UNKNOWN;
+    };
+
+    bool getImageInfo(ImageInfo& info) const {
+        QPDFObjectHandle dict = image_.getDict();
+        QPDFObjectHandle widthObj = dict.getKey("/Width");
+        QPDFObjectHandle heightObj = dict.getKey("/Height");
+        if (!(widthObj.isNumber() && heightObj.isNumber())) return false;
+
+        QPDFObjectHandle bits = dict.getKey("/BitsPerComponent");
+        if (!(bits.isInteger() && bits.getIntValue() == 8)) return false;
+
+        const double wd = widthObj.getNumericValue();
+        const double hd = heightObj.getNumericValue();
+        if (!std::isfinite(wd) || !std::isfinite(hd) || wd < 1.0 || hd < 1.0 || wd > 65535.0 ||
+            hd > 65535.0) {
+            return false;
+        }
+        info.width = static_cast<JDIMENSION>(std::llround(wd));
+        info.height = static_cast<JDIMENSION>(std::llround(hd));
+
+        QPDFObjectHandle colorspaceObj = dict.getKey("/ColorSpace");
+        std::string colorspace = colorspaceObj.isName() ? colorspaceObj.getName() : std::string();
+        if (colorspace == "/DeviceRGB") {
+            info.components = 3;
+            info.colorSpace = JCS_RGB;
+        } else if (colorspace == "/DeviceGray") {
+            info.components = 1;
+            info.colorSpace = JCS_GRAYSCALE;
+        } else if (colorspace == "/DeviceCMYK") {
+            info.components = 4;
+            info.colorSpace = JCS_CMYK;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    std::unique_ptr<Pipeline> makePipeline(Pipeline* next) {
+        ImageInfo info;
+        if (!getImageInfo(info)) return {};
+        return std::make_unique<Pl_DCT>("jpg", next, info.width, info.height, info.components,
+                                        info.colorSpace, config_.get());
+    }
+
+    QPDFObjectHandle image_;
+    qpdf_stream_decode_level_e decodeLevel_;
+    std::unique_ptr<Pl_DCT::CompressConfig> config_;
+};
+
+// Chromium 445740322: a non-finite or unbounded tiling-pattern step overflows the renderer's tile raster dimensions. Clamp to the positive range that PDF rasterisers accept.
+void clampTilingPatternStep(QPDFObjectHandle const& pattern) {
+    if (!pattern.isDictionary() && !pattern.isStream()) return;
+    QPDFObjectHandle dict = pattern.isStream() ? pattern.getDict() : pattern;
+    QPDFObjectHandle type = dict.getKey("/PatternType");
+    if (!type.isInteger() || type.getIntValueAsInt() != 1) return;
+    for (char const* key : {"/XStep", "/YStep"}) {
+        QPDFObjectHandle value = dict.getKey(key);
+        bool replace = !value.isNumber();
+        double step = value.isNumber() ? value.getNumericValue() : 1.0;
+        if (!std::isfinite(step) || std::fabs(step) < std::numeric_limits<double>::min()) {
+            step = 1.0;
+            replace = true;
+        } else if (std::fabs(step) < 1.0) {
+            step = std::copysign(1.0, step);
+            replace = true;
+        } else if (std::fabs(step) > 32767.0) {
+            step = std::copysign(32767.0, step);
+            replace = true;
+        }
+        if (replace) dict.replaceKey(key, QPDFObjectHandle::newReal(step, 4));
+    }
+}
+
+void clampPatternsInResources(QPDFObjectHandle const& resources, std::set<QPDFObjGen>& seen,
+                              int depth) {
+    if (!resources.isDictionary() || depth > 32) return;
+    if (resources.isIndirect() && !seen.insert(resources.getObjGen()).second) return;
+    try {
+        QPDFObjectHandle patterns = resources.getKey("/Pattern");
+        if (patterns.isDictionary()) {
+            for (auto const& entry : patterns.getDictAsMap()) {
+                QPDFObjectHandle pattern = entry.second;
+                clampTilingPatternStep(pattern);
+                if (pattern.isStream())
+                    clampPatternsInResources(pattern.getDict().getKey("/Resources"), seen,
+                                             depth + 1);
+            }
+        }
+        QPDFObjectHandle xobjects = resources.getKey("/XObject");
+        if (xobjects.isDictionary()) {
+            for (auto const& entry : xobjects.getDictAsMap()) {
+                QPDFObjectHandle xobject = entry.second;
+                if (!xobject.isStream()) continue;
+                if (xobject.isIndirect() && !seen.insert(xobject.getObjGen()).second) continue;
+                clampPatternsInResources(xobject.getDict().getKey("/Resources"), seen, depth + 1);
+            }
+        }
+        QPDFObjectHandle fonts = resources.getKey("/Font");
+        if (fonts.isDictionary()) {
+            for (auto const& entry : fonts.getDictAsMap()) {
+                QPDFObjectHandle font = entry.second;
+                if (!font.isDictionary() || !font.getKey("/Subtype").isNameAndEquals("/Type3"))
+                    continue;
+                clampPatternsInResources(font.getKey("/Resources"), seen, depth + 1);
+            }
+        }
+    } catch (...) {
+        // A malformed resource tree must not abort optimization.
+        return;
+    }
+}
+
+}  // namespace
+
+void optimizeImages(QPDF& pdf, int32_t jpegQuality) {
+    QPDFPageDocumentHelper helper{pdf};
+    for (auto& page : helper.getAllPages()) {
+        page.externalizeInlineImages(0);
+        page.forEachImage(
+            true, [&pdf, jpegQuality](QPDFObjectHandle& image, QPDFObjectHandle& resources,
+                                      std::string const& key) {
+                auto optimizer = std::make_shared<ImageOptimizer>(image, jpegQuality);
+                if (!optimizer->evaluate()) return;
+                QPDFObjectHandle replacement = pdf.newStream();
+                replacement.replaceDict(image.getDict().shallowCopy());
+                replacement.replaceStreamData(optimizer, QPDFObjectHandle::newName("/DCTDecode"),
+                                              QPDFObjectHandle::newNull());
+                resources.replaceKey(key, replacement);
+            });
+    }
+}
+
+void clampPatternSteps(QPDF& pdf) {
+    std::set<QPDFObjGen> seen;
+    try {
+        QPDFPageDocumentHelper helper{pdf};
+        for (auto& page : helper.getAllPages()) {
+            clampPatternsInResources(page.getAttribute("/Resources", false), seen, 0);
+            QPDFObjectHandle annots = page.getObjectHandle().getKey("/Annots");
+            if (!annots.isArray()) continue;
+            for (auto& annot : annots.getArrayAsVector()) {
+                if (!annot.isDictionary()) continue;
+                QPDFObjectHandle ap = annot.getKey("/AP");
+                if (!ap.isDictionary()) continue;
+                for (char const* key : {"/N", "/R", "/D"}) {
+                    QPDFObjectHandle appearance = ap.getKey(key);
+                    if (appearance.isStream()) {
+                        clampPatternsInResources(appearance.getDict().getKey("/Resources"), seen,
+                                                 0);
+                    } else if (appearance.isDictionary()) {
+                        for (auto const& state : appearance.getDictAsMap()) {
+                            QPDFObjectHandle sub = state.second;
+                            if (sub.isStream())
+                                clampPatternsInResources(sub.getDict().getKey("/Resources"), seen,
+                                                         0);
+                        }
+                    }
+                }
+            }
+        }
+    } catch (...) {
+        // Pattern repair is best-effort; the writer still emits the document.
+        return;
+    }
+}
+
+void applyDocumentOptions(QPDF& pdf, OptimizeOptions const& options) {
+    clampPatternSteps(pdf);
+    if (options.flags & JPDFIUM_QPDF_QDF) {
+        if (options.flags & JPDFIUM_QPDF_LINEARIZE) {
+            throw std::runtime_error("QDF mode cannot be combined with linearization");
+        }
+    }
+    if (options.flags & JPDFIUM_QPDF_OPTIMIZE_IMAGES) {
+        optimizeImages(pdf, options.jpegQuality);
+    }
+    if (options.flags & JPDFIUM_QPDF_SUBSET_FONTS) {
+        subsetEmbeddedFonts(pdf);
+    }
+    if ((options.flags & JPDFIUM_QPDF_REMOVE_UNREFERENCED_RESOURCES) &&
+        !(options.flags & JPDFIUM_QPDF_PRESERVE_UNREFERENCED)) {
+        dedupeResources(pdf);
+    }
+    if (options.flags & JPDFIUM_QPDF_REMOVE_UNREFERENCED_RESOURCES) {
+        QPDFPageDocumentHelper{pdf}.removeUnreferencedResources();
+    }
+}
+
+}  // namespace jpdfium::qpdf_detail
+
+namespace {
+
+using jpdfium::qpdf_detail::applyDocumentOptions;
+using jpdfium::qpdf_detail::createOutputFile;
+using jpdfium::qpdf_detail::OptimizeOptions;
+using jpdfium::qpdf_detail::QpdfResult;
+using jpdfium::qpdf_detail::writeBufferToC;
+using jpdfium_qpdf_internal::WriterLock;
+
+// Shared writer setup; QDF defaults are applied before explicit flags.
+void configureWriter(QPDFWriter& w, OptimizeOptions const& options) {
+    if (options.flags & JPDFIUM_QPDF_QDF) {
+        w.setQDFMode(true);
+        w.setPreserveEncryption(false);
+    }
+    if (options.flags & JPDFIUM_QPDF_LINEARIZE) w.setLinearization(true);
+    if (options.flags & JPDFIUM_QPDF_RECOMPRESS_FLATE) w.setRecompressFlate(true);
+    if (options.flags & JPDFIUM_QPDF_COMPRESS_STREAMS) w.setCompressStreams(true);
+    if (options.flags & JPDFIUM_QPDF_PRESERVE_UNREFERENCED) w.setPreserveUnreferencedObjects(true);
+    if (options.flags & JPDFIUM_QPDF_NORMALIZE_CONTENT) w.setContentNormalization(true);
+    if (options.objectStreamMode >= 0)
+        w.setObjectStreamMode(static_cast<qpdf_object_stream_e>(options.objectStreamMode));
+    if (options.streamDataMode >= 0)
+        w.setStreamDataMode(static_cast<qpdf_stream_data_e>(options.streamDataMode));
+    if (options.decodeLevel >= 0)
+        w.setDecodeLevel(static_cast<qpdf_stream_decode_level_e>(options.decodeLevel));
+}
+
+bool validCompressionLevel(int32_t level) {
+    // -1 is qpdf's default. 0 is accepted for compatibility with callers that passed it while the parameter was ignored.
+    return level == -1 || level == 0 || (level >= 1 && level <= 9);
+}
+
+int writeToFile(std::shared_ptr<QPDF> const& qpdf, const char* out_path,
+                OptimizeOptions const& options) {
+    if (!validCompressionLevel(options.compressionLevel)) {
+        std::fprintf(stderr, "jpdfium qpdf file: invalid compression level %d\n",
+                     options.compressionLevel);
+        return -1;
+    }
+    applyDocumentOptions(*qpdf, options);
+    std::unique_ptr<FILE, int (*)(FILE*)> out(createOutputFile(out_path), &std::fclose);
     if (!out) return -1;
-    bool writerOwnsFile = false;
     try {
         QPDFWriter w{*qpdf};
-        // Encryption is deliberately preserved here: optimize, merge, and
-        // extract are round-trip operations, and silently dropping the
-        // source encryption would change the document's protection.
-        w.setOutputFile("jpdfium-out", out, true);
-        writerOwnsFile = true;
-        configureWriter(w, flags, objectStreamMode, streamDataMode, decodeLevel);
+        w.setOutputFile("jpdfium-out", out.get(), false);
+        configureWriter(w, options);
+        WriterLock lock{options.compressionLevel};
         w.write();
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf file: %s\n", e.what());
-        if (!writerOwnsFile) std::fclose(out);
         return -1;
     } catch (...) {
-        // Non-std throws (e.g. QPDF internal) must still close the descriptor
-        // and never cross the C ABI (which would terminate the JVM).
         std::fprintf(stderr, "jpdfium qpdf file: unknown error\n");
-        if (!writerOwnsFile) std::fclose(out);
         return -1;
     }
 }
 
-QpdfResult optimize(std::span<const uint8_t> input, int32_t flags, int32_t objectStreamMode,
-                    int32_t streamDataMode, int32_t decodeLevel) {
+QpdfResult optimize(std::span<const uint8_t> input, OptimizeOptions const& options) {
+    if (!validCompressionLevel(options.compressionLevel)) {
+        return {nullptr, "invalid compression level"};
+    }
     try {
         auto qpdf = QPDF::create();
         qpdf->processMemoryFile("jpdfium-input", reinterpret_cast<const char*>(input.data()),
                                 input.size());
+        applyDocumentOptions(*qpdf, options);
 
         QPDFWriter w{*qpdf};
         w.setOutputMemory();
-        configureWriter(w, flags, objectStreamMode, streamDataMode, decodeLevel);
-        w.write();
-        return {w.getBufferSharedPointer(), ""};
-    } catch (const std::exception& e) {
-        return {nullptr, e.what()};
-    }
-}
-
-QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int32_t count) {
-    try {
-        if (!inputs || !inputLens || count <= 0) {
-            return {nullptr, "invalid merge inputs"};
-        }
-        auto dest = QPDF::create();
-        dest->emptyPDF();
-        QPDFPageDocumentHelper dest_pdh{*dest};
-
-        std::vector<std::shared_ptr<QPDF>> sources;
-        sources.reserve(static_cast<size_t>(count));
-
-        for (int32_t i = 0; i < count; ++i) {
-            const uint8_t* in = inputs[i];
-            int64_t len = inputLens[i];
-            if (!in || len <= 0) continue;
-
-            auto src = QPDF::create();
-            src->processMemoryFile("merge-src", reinterpret_cast<const char*>(in),
-                                   static_cast<size_t>(len));
-            sources.push_back(src);
-            QPDFPageDocumentHelper src_pdh{*src};
-            for (auto& page : src_pdh.getAllPages()) {
-                dest_pdh.addPage(page, false);
-            }
-        }
-
-        QPDFWriter w{*dest};
-        w.setOutputMemory();
-        w.setObjectStreamMode(qpdf_o_generate);
-        w.setCompressStreams(true);
-        w.write();
-        return {w.getBufferSharedPointer(), ""};
-    } catch (const std::exception& e) {
-        return {nullptr, e.what()};
-    }
-}
-
-QpdfResult extractPages(std::span<const uint8_t> input, const int32_t* pageIndices,
-                        int32_t pageCount) {
-    try {
-        if (!pageIndices || pageCount <= 0) {
-            return {nullptr, "invalid page indices"};
-        }
-        auto src = QPDF::create();
-        src->processMemoryFile("extract-src", reinterpret_cast<const char*>(input.data()),
-                               input.size());
-        QPDFPageDocumentHelper src_pdh{*src};
-        auto allPages = src_pdh.getAllPages();
-        int32_t totalPages = static_cast<int32_t>(allPages.size());
-
-        auto dest = QPDF::create();
-        dest->emptyPDF();
-        QPDFPageDocumentHelper dest_pdh{*dest};
-
-        for (int32_t i = 0; i < pageCount; ++i) {
-            int32_t idx = pageIndices[i];
-            if (idx >= 0 && idx < totalPages) {
-                dest_pdh.addPage(allPages[idx], false);
-            }
-        }
-
-        QPDFWriter w{*dest};
-        w.setOutputMemory();
-        w.setObjectStreamMode(qpdf_o_generate);
-        w.setCompressStreams(true);
-        w.write();
-        return {w.getBufferSharedPointer(), ""};
-    } catch (const std::exception& e) {
-        return {nullptr, e.what()};
-    }
-}
-
-QpdfResult encryptPdf(std::span<const uint8_t> input, const char* userPassword,
-                      const char* ownerPassword, int32_t permissions, int32_t keyLength) {
-    try {
-        auto qpdf = QPDF::create();
-        qpdf->processMemoryFile("encrypt-in", reinterpret_cast<const char*>(input.data()),
-                                input.size());
-
-        QPDFWriter w{*qpdf};
-        w.setOutputMemory();
-
-        std::string userPass = userPassword ? userPassword : "";
-        std::string ownerPass = ownerPassword ? ownerPassword : userPass;
-
-        bool allowPrint =
-            (permissions & JPDFIUM_PERM_PRINT_HIGH) || (permissions & JPDFIUM_PERM_PRINT_LOW);
-        bool allowExtract = (permissions & JPDFIUM_PERM_EXTRACT) != 0;
-        bool allowModify = (permissions & JPDFIUM_PERM_MODIFY) != 0;
-        bool allowAccessibility = (permissions & JPDFIUM_PERM_ACCESSIBILITY) != 0;
-        bool allowAssemble = (permissions & JPDFIUM_PERM_ASSEMBLE) != 0;
-        bool allowAnnotate = (permissions & JPDFIUM_PERM_ANNOTATE) != 0;
-        bool allowFillForms = (permissions & JPDFIUM_PERM_FILL_FORMS) != 0;
-        qpdf_r3_print_e printMode = allowPrint ? qpdf_r3p_full : qpdf_r3p_none;
-
-        if (keyLength == 256) {
-            w.setR6EncryptionParameters(userPass.c_str(), ownerPass.c_str(), allowAccessibility,
-                                        allowExtract, allowAssemble, allowAnnotate, allowFillForms,
-                                        allowModify, printMode, true);
-        } else {
-            w.setR5EncryptionParameters(userPass.c_str(), ownerPass.c_str(), allowAccessibility,
-                                        allowExtract, allowAssemble, allowAnnotate, allowFillForms,
-                                        allowModify, printMode, true);
-        }
-
-        w.write();
-        return {w.getBufferSharedPointer(), ""};
-    } catch (const std::exception& e) {
-        return {nullptr, e.what()};
-    }
-}
-
-QpdfResult decryptPdf(std::span<const uint8_t> input, const char* password) {
-    try {
-        auto qpdf = QPDF::create();
-        if (password && *password) {
-            qpdf->processMemoryFile("decrypt-in", reinterpret_cast<const char*>(input.data()),
-                                    input.size(), password);
-        } else {
-            qpdf->processMemoryFile("decrypt-in", reinterpret_cast<const char*>(input.data()),
-                                    input.size());
-        }
-
-        QPDFWriter w{*qpdf};
-        // QPDFWriter preserves the source document's encryption by default, so
-        // without this the output would still carry /Encrypt and the caller
-        // would be told the decryption succeeded.
-        w.setPreserveEncryption(false);
-        w.setOutputMemory();
+        configureWriter(w, options);
+        WriterLock lock{options.compressionLevel};
         w.write();
         return {w.getBufferSharedPointer(), ""};
     } catch (const std::exception& e) {
@@ -268,77 +440,61 @@ QpdfResult decryptPdf(std::span<const uint8_t> input, const char* password) {
 
 extern "C" {
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize(const uint8_t* input, int64_t inputLen,
-                                             uint8_t** output, int64_t* outputLen, int32_t flags,
-                                             int32_t /*compressionLevel*/, int32_t objectStreamMode,
-                                             int32_t streamDataMode, int32_t decodeLevel) {
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex(const uint8_t* input, int64_t inputLen,
+                                                uint8_t** output, int64_t* outputLen, int32_t flags,
+                                                int32_t compressionLevel, int32_t objectStreamMode,
+                                                int32_t streamDataMode, int32_t decodeLevel,
+                                                int32_t jpegQuality) {
     try {
         if (!input || inputLen <= 0 || !output || !outputLen) return -1;
         *output = nullptr;
         *outputLen = 0;
 
-        auto result = optimize({input, static_cast<size_t>(inputLen)}, flags, objectStreamMode,
-                               streamDataMode, decodeLevel);
+        OptimizeOptions options;
+        options.flags = flags;
+        options.compressionLevel = compressionLevel;
+        options.objectStreamMode = objectStreamMode;
+        options.streamDataMode = streamDataMode;
+        options.decodeLevel = decodeLevel;
+        options.jpegQuality = jpegQuality;
+
+        auto result = optimize({input, static_cast<size_t>(inputLen)}, options);
         if (!result.ok()) {
             std::fprintf(stderr, "jpdfium qpdf optimize: %s\n", result.error.c_str());
             return -1;
         }
-
-        auto& buf = result.buffer;
-        *outputLen = static_cast<int64_t>(buf->getSize());
-        *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
-        if (!*output) {
-            *outputLen = 0;
-            return -1;
-        }
-        std::memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
-        return 0;
-
+        return writeBufferToC(result.buffer, output, outputLen);
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge(const uint8_t* const* inputs, const int64_t* inputLens,
-                                          int32_t count, uint8_t** output, int64_t* outputLen) {
-    try {
-        if (!inputs || !inputLens || count <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
-
-        auto result = mergePdfs(inputs, inputLens, count);
-        if (!result.ok()) {
-            std::fprintf(stderr, "jpdfium qpdf merge: %s\n", result.error.c_str());
-            return -1;
-        }
-
-        auto& buf = result.buffer;
-        *outputLen = static_cast<int64_t>(buf->getSize());
-        *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
-        if (!*output) {
-            *outputLen = 0;
-            return -1;
-        }
-        std::memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
-        return 0;
-
-    } catch (...) {
-        return JPDFIUM_ERR_NATIVE;
-    }
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize(const uint8_t* input, int64_t inputLen,
+                                             uint8_t** output, int64_t* outputLen, int32_t flags,
+                                             int32_t compressionLevel, int32_t objectStreamMode,
+                                             int32_t streamDataMode, int32_t decodeLevel) {
+    return jpdfium_qpdf_optimize_ex(input, inputLen, output, outputLen, flags, compressionLevel,
+                                    objectStreamMode, streamDataMode, decodeLevel, -1);
 }
 
-// File-backed optimize: parses from disk and writes straight to disk. No
-// document-sized buffer exists on either side, so peak Java heap is
-// independent of document size - the byte[] variant necessarily holds both the
-// input and the output simultaneously.
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_file(const char* in_path, const char* out_path,
-                                                  int32_t flags, int32_t objectStreamMode,
-                                                  int32_t streamDataMode, int32_t decodeLevel) {
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex_file(const char* in_path, const char* out_path,
+                                                     int32_t flags, int32_t compressionLevel,
+                                                     int32_t objectStreamMode,
+                                                     int32_t streamDataMode, int32_t decodeLevel,
+                                                     int32_t jpegQuality) {
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
     try {
+        OptimizeOptions options;
+        options.flags = flags;
+        options.compressionLevel = compressionLevel;
+        options.objectStreamMode = objectStreamMode;
+        options.streamDataMode = streamDataMode;
+        options.decodeLevel = decodeLevel;
+        options.jpegQuality = jpegQuality;
+
         auto qpdf = QPDF::create();
         qpdf->processFile(in_path);
-        return writeToFile(qpdf, out_path, flags, objectStreamMode, streamDataMode, decodeLevel);
+        return writeToFile(qpdf, out_path, options);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "jpdfium qpdf optimize file: %s\n", e.what());
         return -1;
@@ -348,386 +504,11 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_file(const char* in_path, const cha
     }
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_t count,
-                                                const char* out_path) {
-    if (!paths || count <= 0 || !out_path) return -1;
-    try {
-        auto dest = QPDF::create();
-        dest->emptyPDF();
-        QPDFPageDocumentHelper dest_pdh{*dest};
-
-        std::vector<std::shared_ptr<QPDF>> sources;
-        sources.reserve(static_cast<size_t>(count));
-
-        for (int32_t i = 0; i < count; ++i) {
-            const char* path = paths[i];
-            if (!path || !*path) continue;
-
-            auto src = QPDF::create();
-            src->processFile(path);
-            sources.push_back(src);
-            QPDFPageDocumentHelper src_pdh{*src};
-            for (auto& page : src_pdh.getAllPages()) {
-                dest_pdh.addPage(page, false);
-            }
-        }
-
-        FILE* out = createOutputFile(out_path);
-        if (!out) {
-            std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
-            return -1;
-        }
-        // QPDFWriter assumes ownership of the FILE* only once setOutputFile
-        // returns; if the constructor or setOutputFile throws first, close it
-        // here so a failed write does not leak the descriptor.
-        bool writerOwnsFile = false;
-        try {
-            QPDFWriter w{*dest};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
-            // Deliberate fast-structural setting (not an optimization pass):
-            // merged output always generates object streams + compresses
-            // streams. Use optimize_file for size/recompress tuning, sanitize
-            // for scrubbing, and recovery flows for repair, each operation is
-            // configured for its actual purpose.
-            w.setObjectStreamMode(qpdf_o_generate);
-            w.setCompressStreams(true);
-            w.write();
-            return 0;
-        } catch (...) {
-            if (!writerOwnsFile) std::fclose(out);
-            throw;
-        }
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "jpdfium qpdf merge files: %s\n", e.what());
-        return -1;
-    } catch (...) {
-        // Never let a non-std exception escape an extern "C" boundary.
-        std::fprintf(stderr, "jpdfium qpdf merge files: unknown error\n");
-        return -1;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
-                                                       const int32_t* pageIndices,
-                                                       int32_t pageCount, const char* out_path) {
-    if (!in_path || !pageIndices || pageCount <= 0 || !out_path) return -1;
-    try {
-        auto src = QPDF::create();
-        src->processFile(in_path);
-        QPDFPageDocumentHelper src_pdh{*src};
-        auto allPages = src_pdh.getAllPages();
-        int32_t totalPages = static_cast<int32_t>(allPages.size());
-
-        auto dest = QPDF::create();
-        dest->emptyPDF();
-        QPDFPageDocumentHelper dest_pdh{*dest};
-
-        for (int32_t i = 0; i < pageCount; ++i) {
-            int32_t idx = pageIndices[i];
-            if (idx >= 0 && idx < totalPages) {
-                dest_pdh.addPage(allPages[idx], false);
-            }
-        }
-
-        FILE* out = createOutputFile(out_path);
-        if (!out) {
-            std::fprintf(stderr, "jpdfium qpdf file: cannot open output %s\n", out_path);
-            return -1;
-        }
-        // QPDFWriter assumes ownership of the FILE* only once setOutputFile
-        // returns; if the constructor or setOutputFile throws first, close it
-        // here so a failed write does not leak the descriptor.
-        bool writerOwnsFile = false;
-        try {
-            QPDFWriter w{*dest};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
-            w.setObjectStreamMode(qpdf_o_generate);
-            w.setCompressStreams(true);
-            w.write();
-            return 0;
-        } catch (...) {
-            if (!writerOwnsFile) std::fclose(out);
-            throw;
-        }
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "jpdfium qpdf extract file: %s\n", e.what());
-        return -1;
-    } catch (...) {
-        // Never let a non-std exception escape an extern "C" boundary.
-        std::fprintf(stderr, "jpdfium qpdf extract file: unknown error\n");
-        return -1;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages(const uint8_t* input, int64_t inputLen,
-                                                  const int32_t* pageIndices, int32_t pageCount,
-                                                  uint8_t** output, int64_t* outputLen) {
-    try {
-        if (!input || inputLen <= 0 || !pageIndices || pageCount <= 0 || !output || !outputLen)
-            return -1;
-        *output = nullptr;
-        *outputLen = 0;
-
-        auto result = extractPages({input, static_cast<size_t>(inputLen)}, pageIndices, pageCount);
-        if (!result.ok()) {
-            std::fprintf(stderr, "jpdfium qpdf extract: %s\n", result.error.c_str());
-            return -1;
-        }
-
-        auto& buf = result.buffer;
-        *outputLen = static_cast<int64_t>(buf->getSize());
-        *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
-        if (!*output) {
-            *outputLen = 0;
-            return -1;
-        }
-        std::memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
-        return 0;
-
-    } catch (...) {
-        return JPDFIUM_ERR_NATIVE;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt(const uint8_t* input, int64_t inputLen,
-                                            const char* userPassword, const char* ownerPassword,
-                                            int32_t permissions, int32_t keyLength,
-                                            uint8_t** output, int64_t* outputLen) {
-    try {
-        if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
-
-        auto result = encryptPdf({input, static_cast<size_t>(inputLen)}, userPassword,
-                                 ownerPassword, permissions, keyLength);
-        if (!result.ok()) {
-            std::fprintf(stderr, "jpdfium qpdf encrypt: %s\n", result.error.c_str());
-            return -1;
-        }
-
-        auto& buf = result.buffer;
-        *outputLen = static_cast<int64_t>(buf->getSize());
-        *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
-        if (!*output) {
-            *outputLen = 0;
-            return -1;
-        }
-        std::memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
-        return 0;
-
-    } catch (...) {
-        return JPDFIUM_ERR_NATIVE;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt(const uint8_t* input, int64_t inputLen,
-                                            const char* password, uint8_t** output,
-                                            int64_t* outputLen) {
-    try {
-        if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
-
-        auto result = decryptPdf({input, static_cast<size_t>(inputLen)}, password);
-        if (!result.ok()) {
-            std::fprintf(stderr, "jpdfium qpdf decrypt: %s\n", result.error.c_str());
-            return -1;
-        }
-
-        auto& buf = result.buffer;
-        *outputLen = static_cast<int64_t>(buf->getSize());
-        *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
-        if (!*output) {
-            *outputLen = 0;
-            return -1;
-        }
-        std::memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
-        return 0;
-
-    } catch (...) {
-        return JPDFIUM_ERR_NATIVE;
-    }
-}
-
-static void applyEncryption(QPDFWriter& w, const char* userPassword, const char* ownerPassword,
-                            int32_t permissions, int32_t keyLength) {
-    std::string userPass = userPassword ? userPassword : "";
-    std::string ownerPass = ownerPassword ? ownerPassword : userPass;
-    bool allowPrint =
-        (permissions & JPDFIUM_PERM_PRINT_HIGH) || (permissions & JPDFIUM_PERM_PRINT_LOW);
-    bool allowExtract = (permissions & JPDFIUM_PERM_EXTRACT) != 0;
-    bool allowModify = (permissions & JPDFIUM_PERM_MODIFY) != 0;
-    bool allowAccessibility = (permissions & JPDFIUM_PERM_ACCESSIBILITY) != 0;
-    bool allowAssemble = (permissions & JPDFIUM_PERM_ASSEMBLE) != 0;
-    bool allowAnnotate = (permissions & JPDFIUM_PERM_ANNOTATE) != 0;
-    bool allowFillForms = (permissions & JPDFIUM_PERM_FILL_FORMS) != 0;
-    qpdf_r3_print_e printMode = allowPrint ? qpdf_r3p_full : qpdf_r3p_none;
-    if (keyLength == 256) {
-        w.setR6EncryptionParameters(userPass.c_str(), ownerPass.c_str(), allowAccessibility,
-                                    allowExtract, allowAssemble, allowAnnotate, allowFillForms,
-                                    allowModify, printMode, true);
-    } else {
-        w.setR5EncryptionParameters(userPass.c_str(), ownerPass.c_str(), allowAccessibility,
-                                    allowExtract, allowAssemble, allowAnnotate, allowFillForms,
-                                    allowModify, printMode, true);
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt_file(const char* in_path, const char* out_path,
-                                                 const char* userPassword,
-                                                 const char* ownerPassword, int32_t permissions,
-                                                 int32_t keyLength) {
-    if (!in_path || !*in_path || !out_path || !*out_path) return -1;
-    try {
-        auto qpdf = QPDF::create();
-        qpdf->processFile(in_path);
-        FILE* out = createOutputFile(out_path);
-        if (!out) return -1;
-        bool writerOwnsFile = false;
-        try {
-            QPDFWriter w{*qpdf};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
-            applyEncryption(w, userPassword, ownerPassword, permissions, keyLength);
-            w.write();
-            return 0;
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "jpdfium qpdf encrypt file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
-            return -1;
-        } catch (...) {
-            std::fprintf(stderr, "jpdfium qpdf encrypt file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
-            return -1;
-        }
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "jpdfium qpdf encrypt file: %s\n", e.what());
-        return -1;
-    } catch (...) {
-        std::fprintf(stderr, "jpdfium qpdf encrypt file: unknown error\n");
-        return -1;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt_file(const char* in_path, const char* out_path,
-                                                 const char* password) {
-    if (!in_path || !*in_path || !out_path || !*out_path) return -1;
-    try {
-        auto qpdf = QPDF::create();
-        if (password && *password) {
-            qpdf->processFile(in_path, password);
-        } else {
-            qpdf->processFile(in_path);
-        }
-        FILE* out = createOutputFile(out_path);
-        if (!out) return -1;
-        bool writerOwnsFile = false;
-        try {
-            QPDFWriter w{*qpdf};
-            // See decryptPdf: QPDFWriter preserves the source encryption unless
-            // it is told not to, so without this the output would still carry
-            // /Encrypt and the caller would be told the decryption succeeded.
-            w.setPreserveEncryption(false);
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
-            w.write();
-            return 0;
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "jpdfium qpdf decrypt file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
-            return -1;
-        } catch (...) {
-            std::fprintf(stderr, "jpdfium qpdf decrypt file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
-            return -1;
-        }
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "jpdfium qpdf decrypt file: %s\n", e.what());
-        return -1;
-    } catch (...) {
-        std::fprintf(stderr, "jpdfium qpdf decrypt file: unknown error\n");
-        return -1;
-    }
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, const char* out_path,
-                                                         const char* source_path,
-                                                         const char* password) {
-    if (!in_path || !*in_path || !out_path || !*out_path || !source_path || !*source_path ||
-        !password) {
-        return -1;
-    }
-    try {
-        // Open the encrypted source with whichever password the caller knows.
-        // The source document is only read for its encryption dictionary, so it
-        // never has to be written back out.
-        //
-        // Pre-256-bit encryption imposes single-byte PDFDocEncoding passwords
-        // while our caller hands us UTF-8, and QPDF::processFile performs no
-        // conversion, so walk the same alternative encodings that QPDFJob tries
-        // for the command line. Without this an AES-128 source protected with a
-        // password that needs a second encoding would refuse a password that
-        // the equivalent qpdf command line accepts.
-        std::vector<std::string> candidates = QUtil::possible_repaired_encodings(password);
-        if (candidates.size() > 1) {
-            // Report the supplied password's own failure if every form fails.
-            candidates.push_back(password);
-        }
-        std::shared_ptr<QPDF> source;
-        for (auto iter = candidates.begin(); iter != candidates.end(); ++iter) {
-            auto attempt = QPDF::create();
-            try {
-                attempt->processFile(source_path, iter->c_str());
-                source = std::move(attempt);
-                break;
-            } catch (const QPDFExc&) {
-                if (iter + 1 == candidates.end()) throw;
-            }
-        }
-        // A plaintext source carries no protection to copy. Refusing here keeps
-        // a caller from publishing an unprotected file and believing it is
-        // protected.
-        if (!source->isEncrypted()) return -1;
-
-        auto dest = QPDF::create();
-        dest->processFile(in_path);
-        // The working input must already be unencrypted: copying protection onto
-        // an encrypted input would silently replace its existing protection.
-        if (dest->isEncrypted()) return -1;
-
-        FILE* out = createOutputFile(out_path);
-        if (!out) return -1;
-        bool writerOwnsFile = false;
-        try {
-            QPDFWriter w{*dest};
-            w.setOutputFile("jpdfium-out", out, true);
-            writerOwnsFile = true;
-            // Verbatim copy of the source's O/U keys, permissions and revision:
-            // the second password is retained without ever being known here, and
-            // no fresh key is generated (callers wanting a new key use
-            // jpdfium_qpdf_encrypt_file instead).
-            w.copyEncryptionParameters(*source);
-            w.write();
-            return 0;
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "jpdfium qpdf copy encryption file: %s\n", e.what());
-            if (!writerOwnsFile) std::fclose(out);
-            return -1;
-        } catch (...) {
-            std::fprintf(stderr, "jpdfium qpdf copy encryption file: unknown error\n");
-            if (!writerOwnsFile) std::fclose(out);
-            return -1;
-        }
-    } catch (const std::exception& e) {
-        // Wrong password, unreadable source or a malformed input all land here.
-        std::fprintf(stderr, "jpdfium qpdf copy encryption file: %s\n", e.what());
-        return -1;
-    } catch (...) {
-        std::fprintf(stderr, "jpdfium qpdf copy encryption file: unknown error\n");
-        return -1;
-    }
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_file(const char* in_path, const char* out_path,
+                                                  int32_t flags, int32_t objectStreamMode,
+                                                  int32_t streamDataMode, int32_t decodeLevel) {
+    return jpdfium_qpdf_optimize_ex_file(in_path, out_path, flags, -1, objectStreamMode,
+                                         streamDataMode, decodeLevel, -1);
 }
 
 }  // extern "C"
@@ -737,9 +518,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
 // Stub when qpdf is not linked: pass the bytes through unchanged or return error.
 extern "C" {
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize(const uint8_t* input, int64_t inputLen,
-                                             uint8_t** output, int64_t* outputLen, int32_t, int32_t,
-                                             int32_t, int32_t, int32_t) {
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex(const uint8_t* input, int64_t inputLen,
+                                                uint8_t** output, int64_t* outputLen, int32_t,
+                                                int32_t, int32_t, int32_t, int32_t, int32_t) {
     if (!input || inputLen <= 0 || !output || !outputLen) return -1;
     *outputLen = inputLen;
     *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(inputLen)));
@@ -751,65 +532,24 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize(const uint8_t* input, int64_t input
     return 0;
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge(const uint8_t* const*, const int64_t*, int32_t,
-                                          uint8_t** output, int64_t* outputLen) {
-    if (output) *output = nullptr;
-    if (outputLen) *outputLen = 0;
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize(const uint8_t* input, int64_t inputLen,
+                                             uint8_t** output, int64_t* outputLen, int32_t flags,
+                                             int32_t compressionLevel, int32_t objectStreamMode,
+                                             int32_t streamDataMode, int32_t decodeLevel) {
+    return jpdfium_qpdf_optimize_ex(input, inputLen, output, outputLen, flags, compressionLevel,
+                                    objectStreamMode, streamDataMode, decodeLevel, -1);
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex_file(const char*, const char*, int32_t, int32_t,
+                                                     int32_t, int32_t, int32_t, int32_t) {
     return -1;
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages(const uint8_t*, int64_t, const int32_t*, int32_t,
-                                                  uint8_t** output, int64_t* outputLen) {
-    if (output) *output = nullptr;
-    if (outputLen) *outputLen = 0;
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const*, int32_t, const char*) {
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_file(const char*, const char*, int32_t, int32_t,
-                                                  int32_t, int32_t) {
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char*, const int32_t*, int32_t,
-                                                       const char*) {
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt(const uint8_t*, int64_t, const char*, const char*,
-                                            int32_t, int32_t, uint8_t** output,
-                                            int64_t* outputLen) {
-    if (output) *output = nullptr;
-    if (outputLen) *outputLen = 0;
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt(const uint8_t*, int64_t, const char*, uint8_t** output,
-                                            int64_t* outputLen) {
-    if (output) *output = nullptr;
-    if (outputLen) *outputLen = 0;
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_sanitize_file(const char*, const char*, int32_t) {
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt_file(const char*, const char*, const char*, const char*,
-                                                 int32_t, int32_t) {
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt_file(const char*, const char*, const char*) {
-    return -1;
-}
-
-JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char*, const char*, const char*,
-                                                         const char*) {
-    return -1;
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_file(const char* in_path, const char* out_path,
+                                                  int32_t flags, int32_t objectStreamMode,
+                                                  int32_t streamDataMode, int32_t decodeLevel) {
+    return jpdfium_qpdf_optimize_ex_file(in_path, out_path, flags, -1, objectStreamMode,
+                                         streamDataMode, decodeLevel, -1);
 }
 
 }  // extern "C"

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_font_encoding.h"
 
 namespace {
 
@@ -109,7 +110,7 @@ void runCropEngineChecks() {
         return;
     }
 
-    // Left-half hard crop: removes DROP_ME, fissions STRADDLING at x=306.
+    // Left-half hard crop: removes DROP_ME, preserves the straddling word at x=306 whole (crop no longer splits a word that touches the boundary).
     rc = jpdfium_crop_remove_content(cpage, 0.0f, 0.0f, 306.0f, 792.0f);
     CHECK(rc == JPDFIUM_OK, "crop left half");
 
@@ -146,6 +147,8 @@ bool isRealBridge() {
     // Stub returns JPDFIUM_ERR_NATIVE (-99) without touching out params.
     return rc != JPDFIUM_ERR_NATIVE;
 }
+
+void runColorChecks();
 
 void runPositivePath() {
     int32_t rc = JPDFIUM_OK;
@@ -185,6 +188,16 @@ void runPositivePath() {
           "crop negative height");
     CHECK(jpdfium_crop_remove_content(page, 0.0f, 0.0f, 10.0f, 10.0f) == JPDFIUM_OK,
           "crop valid rect");
+    CHECK(jpdfium_crop_remove_content_ex(page, 0.0f, 0.0f, 10.0f, 10.0f, 0.0f) == JPDFIUM_OK,
+          "crop AUTO margin");
+    CHECK(jpdfium_crop_remove_content_ex(page, 0.0f, 0.0f, 10.0f, 10.0f, 1.0f) == JPDFIUM_OK,
+          "crop 1pt margin");
+    CHECK(jpdfium_crop_remove_content_ex(page, 0.0f, 0.0f, 10.0f, 10.0f, -1.0f) ==
+              JPDFIUM_ERR_INVALID,
+          "crop negative margin");
+    CHECK(
+        jpdfium_crop_remove_content_ex(page, 0.0f, 0.0f, 10.0f, 10.0f, NAN) == JPDFIUM_ERR_INVALID,
+        "crop NaN margin");
     CHECK(
         jpdfium_redact_region(page, NAN, 0.0f, 10.0f, 10.0f, 0xFF000000, 1) == JPDFIUM_ERR_INVALID,
         "redact_region NaN x");
@@ -204,6 +217,38 @@ void runPositivePath() {
     jpdfium_doc_close(doc);
 
     runCropEngineChecks();
+    runColorChecks();
+}
+
+// DeviceCMYK pipeline: the capability probe must agree with the compiled-in backends; the stub reports none, so these checks are no-ops there.
+void runColorChecks() {
+    const uint32_t caps = jpdfium_color_capabilities();
+    std::printf("native_smoke: colour capabilities = 0x%02x\n", caps);
+
+    if ((caps & JPDFIUM_COLOR_CAP_CMYK_IMAGE) != 0u) {
+        CHECK(jpdfium_has_rust() == 1, "cmyk image capability requires rust");
+    }
+    if (jpdfium_has_rust() == 1) {
+        CHECK((caps & JPDFIUM_COLOR_CAP_CMYK_IMAGE) != 0u,
+              "rust build must report cmyk image capability");
+        // 2x2 RGB: red, green, blue, white.
+        const uint8_t rgb[12] = {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
+        uint8_t* jpeg = nullptr;
+        int64_t jpegLen = 0;
+        const int32_t rc = jpdfium_color_samples_to_cmyk_jpeg(
+            rgb, static_cast<int64_t>(sizeof(rgb)), 2, 2, 3, 90, 0, &jpeg, &jpegLen);
+        CHECK(rc == JPDFIUM_OK, "jpdfium_color_samples_to_cmyk_jpeg");
+        if (rc == JPDFIUM_OK && jpeg != nullptr && jpegLen > 4) {
+            CHECK(jpeg[0] == 0xFF && jpeg[1] == 0xD8, "cmyk jpeg SOI marker");
+            CHECK(jpeg[jpegLen - 2] == 0xFF && jpeg[jpegLen - 1] == 0xD9, "cmyk jpeg EOI marker");
+        }
+        jpdfium_free_buffer(jpeg);
+    }
+
+    // Output intents are injected with QPDF; the capability must track the ABI.
+    if (jpdfium_abi_query(JPDFIUM_ABI_QUERY_HAS_QPDF) == 1) {
+        CHECK((caps & JPDFIUM_COLOR_CAP_OUTPUT_INTENT) != 0u, "output intent capability");
+    }
 }
 
 void runBoundaryChecks() {
@@ -231,6 +276,223 @@ void runBoundaryChecks() {
     CHECK(jpdfium_doc_page_count(0, nullptr) != JPDFIUM_OK, "doc_page_count null args");
 }
 
+static void runFontEncodingChecks() {
+    using namespace jpdfium_font_encoding;
+    CHECK(std::strcmp(adobeGlyphNameForUnicode(0x41), "A") == 0, "AGL A");
+    CHECK(std::strcmp(adobeGlyphNameForUnicode(0x20AC), "Euro") == 0, "AGL Euro");
+    CHECK(adobeGlyphNameForUnicode(0) == nullptr, "AGL null");
+    CHECK(unicodeForGlyphName("A") == 0x41, "unicode A");
+    CHECK(unicodeForGlyphName("Euro") == 0x20AC, "unicode Euro");
+    CHECK(unicodeForGlyphName("nonexistent_glyph_xyz") == 0, "unicode unknown");
+    CHECK(unicodeForGlyphName("uFACE") == 0xFACE, "unicode uFACE");
+    CHECK(unicodeForGlyphName("uface") == 0, "unicode uface is a name, not a hex escape");
+    CHECK(unicodeForGlyphName("u00e9") == 0xE9, "unicode lowercase u00e9");
+    CHECK(unicodeForGlyphName("uABCD") == 0xABCD, "unicode uABCD");
+    CHECK(unicodeForGlyphName("uni0041") == 0x41, "unicode uni0041");
+
+    auto dalet = unicodeSequenceForGlyphName("dalethatafpatah");
+    CHECK(dalet.size() == 2 && dalet[0] == 0x5D3 && dalet[1] == 0x5B2,
+          "AGL dalethatafpatah sequence");
+    auto lamed = unicodeSequenceForGlyphName("lamedholamdagesh");
+    CHECK(lamed.size() == 3 && lamed[0] == 0x5DC && lamed[1] == 0x5B9 && lamed[2] == 0x5BC,
+          "AGL lamedholamdagesh sequence");
+    auto rehyeh = unicodeSequenceForGlyphName("rehyehaleflamarabic");
+    CHECK(rehyeh.size() == 4 && rehyeh[0] == 0x631 && rehyeh[1] == 0xFEF3 && rehyeh[2] == 0xFE8E &&
+              rehyeh[3] == 0x644,
+          "AGL rehyehaleflamarabic sequence");
+
+    // Targeted assertions for PDF-specific encoding exceptions: 1. StandardEncoding apostrophe (0x27) and grave (0x60) mappings
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0x27) == 0x2019, "Standard 0x27 quoteright");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0x60) == 0x2018, "Standard 0x60 quoteleft");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0x20) == 0x0020, "Standard 0x20 space");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0xA4) == 0x2044, "Standard 0xA4 fraction");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0xA8) == 0x00A4, "Standard 0xA8 currency");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0xAE) == 0xFB01, "Standard 0xAE fi ligature");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0xAF) == 0xFB02, "Standard 0xAF fl ligature");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0xD0) == 0x2014, "Standard 0xD0 emdash");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0x80) == kUnmapped, "Standard 0x80 unmapped");
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, 0xFF) == kUnmapped, "Standard 0xFF unmapped");
+
+    // 2. WinAnsi bullet substitutions (ISO 32000-1 Annex D.2 Notes 3-5)
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x7F) == 0x2022, "WinAnsi 0x7F bullet");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x80) == 0x20AC, "WinAnsi 0x80 Euro");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x81) == 0x2022, "WinAnsi 0x81 bullet");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x8D) == 0x2022, "WinAnsi 0x8D bullet");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x8F) == 0x2022, "WinAnsi 0x8F bullet");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x90) == 0x2022, "WinAnsi 0x90 bullet");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x95) == 0x2022, "WinAnsi 0x95 bullet");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x9D) == 0x2022, "WinAnsi 0x9D bullet");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0x99) == 0x2122, "WinAnsi 0x99 trademark");
+
+    // 3. WinAnsi space (0xA0) and hyphen (0xAD) aliases
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0xA0) == 0x0020, "WinAnsi 0xA0 space alias");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0xAD) == 0x002D, "WinAnsi 0xAD hyphen alias");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0xA1) == 0x00A1, "WinAnsi 0xA1 exclamdown");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 0xFF) == 0x00FF, "WinAnsi 0xFF ydieresis");
+
+    // 4. MacRoman currency (0xDB) vs Euro: must be currency U+00A4 per PDF Annex D.4
+    CHECK(baseEncodingUnicode(BaseEncoding::MacRoman, 0xDB) == 0x00A4,
+          "MacRoman 0xDB currency (not euro)");
+    CHECK(baseEncodingUnicode(BaseEncoding::MacRoman, 0xA4) == 0x00A7, "MacRoman 0xA4 section");
+    CHECK(baseEncodingUnicode(BaseEncoding::MacRoman, 0x80) == 0x00C4, "MacRoman 0x80 Adieresis");
+    CHECK(baseEncodingUnicode(BaseEncoding::MacRoman, 0xCA) == 0x0020, "MacRoman 0xCA space");
+
+    // 5. Exhaustive check of all 256 byte values for all three encodings:
+    for (int code = 0; code < 256; ++code) {
+        // Out-of-printable control codes (0x00..0x1F) must always be unmapped (0).
+        if (code < 0x20) {
+            CHECK(baseEncodingUnicode(BaseEncoding::Standard, code) == kUnmapped,
+                  "Standard control code");
+            CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, code) == kUnmapped,
+                  "WinAnsi control code");
+            CHECK(baseEncodingUnicode(BaseEncoding::MacRoman, code) == kUnmapped,
+                  "MacRoman control code");
+            continue;
+        }
+
+        // ASCII range 0x20..0x7E:
+        if (code < 0x7F) {
+            uint32_t win = baseEncodingUnicode(BaseEncoding::WinAnsi, code);
+            uint32_t mac = baseEncodingUnicode(BaseEncoding::MacRoman, code);
+            uint32_t std_val = baseEncodingUnicode(BaseEncoding::Standard, code);
+            CHECK(win == static_cast<uint32_t>(code), "WinAnsi ASCII identity");
+            CHECK(mac == static_cast<uint32_t>(code), "MacRoman ASCII identity");
+            if (code == 0x27) {
+                CHECK(std_val == 0x2019, "Standard 0x27");
+            } else if (code == 0x60) {
+                CHECK(std_val == 0x2018, "Standard 0x60");
+            } else {
+                CHECK(std_val == static_cast<uint32_t>(code), "Standard ASCII identity");
+            }
+            continue;
+        }
+
+        // DEL (0x7F):
+        if (code == 0x7F) {
+            CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, code) == 0x2022, "WinAnsi 0x7F");
+            CHECK(baseEncodingUnicode(BaseEncoding::Standard, code) == kUnmapped, "Standard 0x7F");
+            CHECK(baseEncodingUnicode(BaseEncoding::MacRoman, code) == kUnmapped, "MacRoman 0x7F");
+            continue;
+        }
+
+        // High bytes 0x80..0xFF:
+        uint32_t win = baseEncodingUnicode(BaseEncoding::WinAnsi, code);
+        uint32_t mac = baseEncodingUnicode(BaseEncoding::MacRoman, code);
+        uint32_t std_val = baseEncodingUnicode(BaseEncoding::Standard, code);
+
+        // WinAnsi high bytes:
+        if (code >= 0x80 && code <= 0x9F) {
+            CHECK(win == kWinAnsiHigh[code - 0x80], "WinAnsi high table match");
+            CHECK(std_val == kUnmapped, "Standard 0x80..0x9F must be unmapped");
+        } else if (code == 0xA0) {
+            CHECK(win == 0x0020, "WinAnsi 0xA0 space");
+        } else if (code == 0xAD) {
+            CHECK(win == 0x002D, "WinAnsi 0xAD hyphen");
+        } else {
+            CHECK(win == static_cast<uint32_t>(code), "WinAnsi 0xA1..0xFF identity");
+        }
+
+        // MacRoman high bytes:
+        CHECK(mac == kMacRomanHigh[code - 0x80], "MacRoman high table match");
+
+        // StandardEncoding high bytes:
+        if (code >= 0xA0) {
+            CHECK(std_val == kStandardHigh[code - 0xA0], "Standard high table match");
+        }
+    }
+
+    // Out-of-bounds guards:
+    CHECK(baseEncodingUnicode(BaseEncoding::Standard, -1) == kUnmapped, "negative code");
+    CHECK(baseEncodingUnicode(BaseEncoding::WinAnsi, 256) == kUnmapped, "code 256");
+    CHECK(baseEncodingUnicode(BaseEncoding::MacRoman, 1000) == kUnmapped, "code 1000");
+}
+
+void runRepairEdgeChecks() {
+    // 1. Broken /Pages tree (/Kids [] /Count 0) must be rebuilt from orphan /Page leaves.
+    {
+        std::string broken = "%PDF-1.4\n";
+        size_t o1 = broken.size();
+        broken += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+        size_t o2 = broken.size();
+        broken += "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 /MediaBox [0 0 200 200] >>\nendobj\n";
+        size_t o3 = broken.size();
+        broken += "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << >> >>\nendobj\n";
+        size_t o4 = broken.size();
+        broken += "4 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << >> >>\nendobj\n";
+        size_t xOff = broken.size();
+        char xb[320];
+        std::snprintf(xb, sizeof(xb),
+                      "xref\n0 5\n0000000000 65535 f \n%010zu 00000 n \n%010zu 00000 n \n"
+                      "%010zu 00000 n \n%010zu 00000 n \ntrailer\n<< /Root 1 0 R /Size 5 >>\n"
+                      "startxref\n%zu\n%%%%EOF\n",
+                      o1, o2, o3, o4, xOff);
+        broken += xb;
+
+        uint8_t* repaired = nullptr;
+        int64_t repairedLen = 0;
+        int32_t rc = jpdfium_repair_pdf(
+            reinterpret_cast<const uint8_t*>(broken.data()), static_cast<int64_t>(broken.size()),
+            &repaired, &repairedLen, JPDFIUM_REPAIR_NORMALIZE_XREF | JPDFIUM_REPAIR_FIX_STARTXREF);
+        CHECK(rc >= 0 && repaired != nullptr && repairedLen > 0,
+              "repair broken /Pages tree returns output");
+        if (repaired != nullptr && repairedLen > 0) {
+            int64_t doc = 0;
+            CHECK(jpdfium_doc_open_bytes(repaired, repairedLen, &doc) == JPDFIUM_OK,
+                  "repaired broken /Pages opens");
+            if (doc != 0) {
+                int32_t pages = 0;
+                CHECK(jpdfium_doc_page_count(doc, &pages) == JPDFIUM_OK && pages == 2,
+                      "repaired broken /Pages has 2 pages");
+                jpdfium_doc_close(doc);
+            }
+            jpdfium_free_buffer(repaired);
+        }
+    }
+
+    // 2. Truncated incremental update with >4 KiB tail and no trailing %%EOF must still recover.
+    {
+        std::string pdf;
+        pdf += "%PDF-1.4\n";
+        size_t off1 = pdf.size();
+        pdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+        size_t off2 = pdf.size();
+        pdf += "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+        size_t off3 = pdf.size();
+        pdf += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n";
+        size_t xrefOff = pdf.size();
+        char xrefBuf[256];
+        std::snprintf(xrefBuf, sizeof(xrefBuf),
+                      "xref\n0 4\n0000000000 65535 f \n%010zu 00000 n \n%010zu 00000 n \n"
+                      "%010zu 00000 n \ntrailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n%zu\n"
+                      "%%%%EOF\n",
+                      off1, off2, off3, xrefOff);
+        pdf += xrefBuf;
+        // Append > 4 KiB unclosed incremental object tail without endstream/endobj/%%EOF.
+        pdf += "\n4 0 obj\n<< /Length 5000 >>\nstream\n";
+        pdf.append(4800, 'A');
+
+        uint8_t* repaired = nullptr;
+        int64_t repairedLen = 0;
+        int32_t rc = jpdfium_repair_pdf(
+            reinterpret_cast<const uint8_t*>(pdf.data()), static_cast<int64_t>(pdf.size()),
+            &repaired, &repairedLen, JPDFIUM_REPAIR_NORMALIZE_XREF | JPDFIUM_REPAIR_FIX_STARTXREF);
+        CHECK(rc >= 0 && repaired != nullptr && repairedLen > 0,
+              "repair truncated >4KiB incremental update returns output");
+        if (repaired != nullptr && repairedLen > 0) {
+            int64_t doc = 0;
+            CHECK(jpdfium_doc_open_bytes(repaired, repairedLen, &doc) == JPDFIUM_OK,
+                  "repaired >4KiB truncated incremental update opens");
+            if (doc != 0) {
+                int32_t pages = 0;
+                CHECK(jpdfium_doc_page_count(doc, &pages) == JPDFIUM_OK && pages == 1,
+                      "repaired >4KiB truncated incremental update preserves page count");
+                jpdfium_doc_close(doc);
+            }
+            jpdfium_free_buffer(repaired);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -238,9 +500,12 @@ int main() {
     // call (the bridge relies on this from the JVM side too).
     CHECK(jpdfium_init() == JPDFIUM_OK, "jpdfium_init");
 
+    runFontEncodingChecks();
+
     if (isRealBridge()) {
         std::puts("native_smoke: real bridge detected, running boundary checks too");
         runBoundaryChecks();
+        runRepairEdgeChecks();
     } else {
         std::puts("native_smoke: stub bridge detected");
     }
