@@ -1,0 +1,1901 @@
+[
+ {
+  "case": "01_text_ap",
+  "before_fields": [
+   "tf1:/Tx:V=HELLOVAL1",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "HELLOVAL1"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "HELLOVAL1"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/01_text_ap.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "HELLOVAL1"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/01_text_ap.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0844,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/01_text_ap.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0844,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/01_text_ap.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "02_text_noap_needapp",
+  "before_fields": [
+   "tf2:/Tx:V=NOAPVALNeed",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "NOAPVALNeed"
+  ],
+  "docann": {
+   "pixdiff%": 0.0702,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/02_text_noap_needapp.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0702,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/02_text_noap_needapp.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.128,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/02_text_noap_needapp.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.128,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/02_text_noap_needapp.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "03_text_noap_plain",
+  "before_fields": [
+   "tf3:/Tx:V=NOAPVALPlain",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "NOAPVALPlain"
+  ],
+  "docann": {
+   "pixdiff%": 0.0668,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/03_text_noap_plain.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0668,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/03_text_noap_plain.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1246,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/03_text_noap_plain.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1246,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/03_text_noap_plain.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "04a_checkbox_on",
+  "before_fields": [
+   "cb:/Btn:V=/Yes",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "PAGETEXTANCHOR"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04a_checkbox_on.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04a_checkbox_on.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0806,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04a_checkbox_on.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0806,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04a_checkbox_on.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "04b_checkbox_off",
+  "before_fields": [
+   "cb:/Btn:V=/Off",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "PAGETEXTANCHOR"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04b_checkbox_off.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04b_checkbox_off.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0578,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04b_checkbox_off.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0578,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/04b_checkbox_off.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "05_radio_opt2",
+  "before_fields": [
+   "rg:/Btn:V=/Opt2",
+   "::V=-",
+   "::V=-",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget",
+   "/Widget",
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "PAGETEXTANCHOR"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/05_radio_opt2.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/05_radio_opt2.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0787,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/05_radio_opt2.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0787,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/05_radio_opt2.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "06_choice_combo",
+  "before_fields": [
+   "ch1:/Ch:V=CHOICE2VAL",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "CHOICE2VAL"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "CHOICE2VAL"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/06_choice_combo.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "CHOICE2VAL"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/06_choice_combo.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0925,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/06_choice_combo.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0925,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/06_choice_combo.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "07_inherited",
+  "before_fields": [
+   "parentfield:/Tx:V=INHERITVAL7",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "INHERITVAL7"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "INHERITVAL7"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/07_inherited.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "INHERITVAL7"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/07_inherited.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0962,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/07_inherited.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0962,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/07_inherited.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "08_rotated90",
+  "before_fields": [
+   "tfrot:/Tx:V=ROTVAL8",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "ROTVAL8"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "ROTVAL8"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/08_rotated90.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "ROTVAL8"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/08_rotated90.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0881,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/08_rotated90.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0881,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/08_rotated90.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "09_scaled_ap",
+  "before_fields": [
+   "tfscale:/Tx:V=SCALEDVAL9",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "SCALEDVAL9"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "SCALEDVAL9"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/09_scaled_ap.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "SCALEDVAL9"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/09_scaled_ap.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1424,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/09_scaled_ap.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1424,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/09_scaled_ap.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "10_sig_unsigned_plus_text",
+  "before_fields": [
+   "sig1:/Sig:V=-",
+   "::V=-",
+   "tf10:/Tx:V=TEXTWITHSIG10",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget",
+   "/Widget"
+  ],
+  "before_sigs": [
+   [
+    "sig1",
+    false,
+    "-"
+   ]
+  ],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "TEXTWITHSIG10",
+   "UNSIGNEDSIGVIS"
+  ],
+  "docann": {
+   "pixdiff%": 0.1498,
+   "note": "",
+   "recall": "2/2",
+   "hit": [
+    "TEXTWITHSIG10",
+    "UNSIGNEDSIGVIS"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/10_sig_unsigned_plus_text.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.1498,
+   "note": "",
+   "recall": "2/2",
+   "hit": [
+    "TEXTWITHSIG10",
+    "UNSIGNEDSIGVIS"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/10_sig_unsigned_plus_text.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.2526,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/10_sig_unsigned_plus_text.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.2526,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/10_sig_unsigned_plus_text.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "11_sig_signed_plus_text",
+  "before_fields": [
+   "sig2:/Sig:V=pikepdf.Dictionary(Type=\"/Sig\")({\n  \"/ByteRange\": [ 0, 100000, 100200, 5000 ],\n  \"/Contents\": \"\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\u00ab\",\n  \"/Filter\": \"/Adobe.PPKLS\",\n  \"/M\": \"D:20260101000000Z\",\n  \"/Name\": \"Tester\",\n  \"/Reason\": \"jp20 probe\",\n  \"/SubFilter\": \"/adbe.pkcs7.detached\",\n  \"/Type\": \"/Sig\"\n})",
+   "::V=-",
+   "tf11:/Tx:V=TEXTWITHSIG11",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget",
+   "/Widget"
+  ],
+  "before_sigs": [
+   [
+    "sig2",
+    true,
+    "pikepdf.Array([ 0, 100000, 100200, 5000 ])"
+   ]
+  ],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "TEXTWITHSIG11",
+   "SIGNEDSEAL11"
+  ],
+  "docann": {
+   "missing": true
+  },
+  "pageann": {
+   "missing": true
+  },
+  "docfull": {
+   "missing": true
+  },
+  "pagefull": {
+   "missing": true
+  }
+ },
+ {
+  "case": "12_freetext_plus_text",
+  "before_fields": [
+   "tf12:/Tx:V=TEXT12VAL",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/FreeText",
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "TEXT12VAL",
+   "FREETEXTVAL12"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "2/2",
+   "hit": [
+    "TEXT12VAL",
+    "FREETEXTVAL12"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/12_freetext_plus_text.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "2/2",
+   "hit": [
+    "TEXT12VAL",
+    "FREETEXTVAL12"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/12_freetext_plus_text.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1342,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/12_freetext_plus_text.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1342,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/12_freetext_plus_text.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "13_noview_widget_plus_visible",
+  "before_fields": [
+   "tfhidden:/Tx:V=NOVIEWVAL13",
+   "::V=-",
+   "tfvis13:/Tx:V=VISVAL13",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget",
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "VISVAL13"
+  ],
+  "docann": {
+   "pixdiff%": 0.0655,
+   "note": "",
+   "recall": "2/2",
+   "hit": [
+    "VISVAL13",
+    "NOVIEWVAL13"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/13_noview_widget_plus_visible.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0655,
+   "note": "",
+   "recall": "2/2",
+   "hit": [
+    "VISVAL13",
+    "NOVIEWVAL13"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/13_noview_widget_plus_visible.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0906,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/13_noview_widget_plus_visible.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1547,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/13_noview_widget_plus_visible.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "14_pushbutton",
+  "before_fields": [
+   "pb:/Btn:V=-",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "PUSHBUTTON14"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PUSHBUTTON14"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/14_pushbutton.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/1",
+   "hit": [
+    "PUSHBUTTON14"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/14_pushbutton.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1027,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/14_pushbutton.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1027,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/14_pushbutton.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "15_text_noap_fieldda_needapp",
+  "before_fields": [
+   "tfX:/Tx:V=FIELDDAVARIANT",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "FIELDDAVARIANT"
+  ],
+  "docann": {
+   "pixdiff%": 0.0817,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/15_text_noap_fieldda_needapp.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0817,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/15_text_noap_fieldda_needapp.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1395,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/15_text_noap_fieldda_needapp.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1395,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/15_text_noap_fieldda_needapp.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "16_text_noap_fieldda",
+  "before_fields": [
+   "tfX:/Tx:V=FIELDDAVARIANT",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "FIELDDAVARIANT"
+  ],
+  "docann": {
+   "pixdiff%": 0.0817,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/16_text_noap_fieldda.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0817,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/16_text_noap_fieldda.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1395,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/16_text_noap_fieldda.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1395,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/16_text_noap_fieldda.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "17_hidden_widget",
+  "before_fields": [
+   "tfX:/Tx:V=FIELDDAVARIANT",
+   "::V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [
+   "PAGETEXTANCHOR"
+  ],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/2",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/17_hidden_widget.docann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "1/2",
+   "hit": [
+    "PAGETEXTANCHOR"
+   ],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/17_hidden_widget.pageann.pdf",
+    "PDF Version: 1.3",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.0578,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/17_hidden_widget.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.0578,
+   "note": "",
+   "recall": "0/2",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/17_hidden_widget.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "all_form_fields",
+  "before_fields": [
+   "firstName:/Tx:V=",
+   "lastName:/Tx:V=",
+   "email:/Tx:V=",
+   "phone:/Tx:V=",
+   "address:/Tx:V=",
+   "agreeTerms:/Btn:V=/Off",
+   "newsletter:/Btn:V=/Off",
+   "preChecked:/Btn:V=/Yes",
+   "gender:/Btn:V=-",
+   ":/Btn:V=-",
+   ":/Btn:V=-",
+   ":/Btn:V=-",
+   "priority:/Btn:V=-",
+   ":/Btn:V=-",
+   ":/Btn:V=-",
+   ":/Btn:V=-",
+   "country:/Ch:V=USA",
+   "favoriteColor:/Ch:V=Red",
+   "hobbies:/Ch:V=Reading"
+  ],
+  "before_annots": [
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/all_form_fields.docann.pdf",
+    "PDF Version: 1.4",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/all_form_fields.pageann.pdf",
+    "PDF Version: 1.4",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 2.7913,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/all_form_fields.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 2.7913,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/all_form_fields.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "click_form",
+  "before_fields": [
+   "readOnlyCheckbox:/Btn:V=/Yes",
+   "checkbox:/Btn:V=/Off",
+   "readOnlyRadioButton:/Btn:V=/value3",
+   ":/Btn:V=-",
+   ":/Btn:V=-",
+   ":/Btn:V=-",
+   "radioButton:/Btn:V=/value3",
+   ":/Btn:V=-",
+   ":/Btn:V=-",
+   ":/Btn:V=-"
+  ],
+  "before_annots": [
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget",
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/click_form.docann.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/click_form.pageann.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 2.3104,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/click_form.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 2.3104,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/click_form.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "combobox_form",
+  "before_fields": [
+   "Combo_Editable:/Ch:V=-",
+   "Combo1:/Ch:V=Banana",
+   "Combo_ReadOnly:/Ch:V=-"
+  ],
+  "before_annots": [
+   "/Widget",
+   "/Widget",
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [],
+  "docann": {
+   "pixdiff%": 0.0925,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/combobox_form.docann.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0925,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/combobox_form.pageann.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1519,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/combobox_form.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1519,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/combobox_form.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ },
+ {
+  "case": "text_form",
+  "before_fields": [
+   "Text Box:/Tx:V=-"
+  ],
+  "before_annots": [
+   "/Widget"
+  ],
+  "before_sigs": [],
+  "qpdf_before": true,
+  "text_before_hit": [],
+  "docann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/text_form.docann.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pageann": {
+   "pixdiff%": 0.0,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/text_form.pageann.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "docfull": {
+   "pixdiff%": 0.1188,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/text_form.docfull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  },
+  "pagefull": {
+   "pixdiff%": 0.1188,
+   "note": "",
+   "recall": "0/1",
+   "hit": [],
+   "fields": [],
+   "annots": [],
+   "sigs": [],
+   "dangling": [],
+   "has_acroform": false,
+   "qpdf_ok": true,
+   "qpdf_warn": [
+    "checking /Users/brios/IdeaProjects/wt-jp20-flatten/subagents/jp20-flatten/out/text_form.pagefull.pdf",
+    "PDF Version: 1.7",
+    "File is not encrypted"
+   ]
+  }
+ }
+]
