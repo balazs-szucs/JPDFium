@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * High-level structured text extraction from PDF documents.
@@ -70,6 +72,41 @@ public final class PdfTextExtractor {
             results.add(extractPage(doc, i));
         }
         return results;
+    }
+
+    /**
+     * Extract structured text page by page, handing each page to
+     * {@code consumer} before the next page is extracted. Unlike
+     * {@link #extractAll(PdfDocument)} no page is retained once the consumer
+     * returns, so peak heap stays at one page's structured text regardless
+     * of document length. The consumer runs synchronously on the calling
+     * thread and must not retain the {@link PageText} if streaming memory
+     * behaviour is wanted.
+     *
+     * @param doc      open PDF document (not closed by this method)
+     * @param consumer receives each page in order
+     */
+    public static void forEachPage(PdfDocument doc, Consumer<? super PageText> consumer) {
+        Objects.requireNonNull(doc, "doc");
+        Objects.requireNonNull(consumer, "consumer");
+        for (int i = 0; i < doc.pageCount(); i++) {
+            consumer.accept(extractPage(doc, i));
+        }
+    }
+
+    /**
+     * Page-by-page variant of {@link #forEachPage(PdfDocument, Consumer)}
+     * that opens and closes the document itself.
+     *
+     * @param path     path to the PDF file
+     * @param consumer receives each page in order
+     */
+    public static void forEachPage(Path path, Consumer<? super PageText> consumer) {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(consumer, "consumer");
+        try (PdfDocument doc = PdfDocument.open(path)) {
+            forEachPage(doc, consumer);
+        }
     }
 
     /**

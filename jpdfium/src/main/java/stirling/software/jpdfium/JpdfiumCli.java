@@ -30,10 +30,10 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.Pcre2Lib;
 import stirling.software.jpdfium.panama.QpdfLib;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
-import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.transform.PdfPageGeometry;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -385,9 +385,13 @@ public final class JpdfiumCli {
         }
     }
 
+    private static Path tmpSibling(Path out) {
+        return out.resolveSibling(out.getFileName() + ".tmp");
+    }
+
     private static void writeBytesAtomically(byte[] data, Path out, Args a) throws Exception {
         rejectOverwriteUnlessForced(out, a);
-        Path tmp = out.resolveSibling(out.getFileName() + ".tmp");
+        Path tmp = tmpSibling(out);
         try {
             Files.write(tmp, data);
             moveSafely(tmp, out);
@@ -672,14 +676,27 @@ public final class JpdfiumCli {
         Path in = Path.of(a.positional(0));
         Path out = Path.of(a.positional(1));
         rejectSameFile(in, out);
-        StringBuilder sb = new StringBuilder();
-        try (PdfDocument doc = PdfDocument.open(in)) {
-            for (PageText page : PdfTextExtractor.extractAll(doc)) {
-                sb.append("----- Page ").append(page.pageIndex() + 1).append(" -----\n");
-                sb.append(page.plainText()).append('\n');
+        Path tmp = tmpSibling(out);
+        try {
+            try (PdfDocument doc = PdfDocument.open(in)) {
+                rejectOverwriteUnlessForced(out, a);
+                try (BufferedOutputStream os = new BufferedOutputStream(Files.newOutputStream(tmp))) {
+                    PdfTextExtractor.forEachPage(doc, page -> {
+                        try {
+                            os.write(("----- Page " + (page.pageIndex() + 1) + " -----\n")
+                                    .getBytes(StandardCharsets.UTF_8));
+                            os.write(page.plainText().getBytes(StandardCharsets.UTF_8));
+                            os.write('\n');
+                        } catch (IOException e) {
+                            throw new UncheckedIOException(e);
+                        }
+                    });
+                }
+                moveSafely(tmp, out);
             }
+        } finally {
+            Files.deleteIfExists(tmp);
         }
-        writeBytesAtomically(sb.toString().getBytes(StandardCharsets.UTF_8), out, a);
         if (!a.has("quiet")) {
             System.out.println("extracted text from " + in + " -> " + out);
         }
