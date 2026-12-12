@@ -1,0 +1,79 @@
+== synth/ua-checker-lite/input.pdf pages=1
+  Catalog /Lang = (absent)
+  /MarkInfo = {'/Marked': True}
+  /ViewerPreferences = None
+  /PageMode = None
+  Info /Title = pikepdf.String("UA Checker-Lite Fixture") /Lang(info n/a)
+  RoleMap = None
+  ParentTree /Nums = <pikepdf.Array([ 0, [ {
+  "/K": {
+    "/MCID": 0,
+    "/Pg": <Pdf.pages.from_objgen(6,0)>,
+    "/Type": "/MCR"
+  },
+  "/P": {
+    "/K": [ <.get_object(11,0)>, {
+      "/K": {
+        "/MCID": 1,
+        "/Pg": <.get_object(6,0)>,
+        "/Type": "/MCR"
+      },
+      "/P": <.get_object(7,0)>,
+      "/S": "/H3",
+      "/Type": "/StructElem"
+    }, {
+      "/K": {
+        "/MCID": 2,
+        "/Pg": <.get_object(6,0)>,
+        "/Type": "/MCR"
+      },
+      "/P": <.get_object(7,0)>,
+      "/S": "/P",
+      "/Type": "/StructElem"
+    }, {
+      "/K": {
+        "/MCID": 3,
+        "/Pg": <.get_obj
+  ParentTreeNextKey = 1
+  /StructTreeRoot S=- obj=(5, 0) 
+    /StructElem S=/Document obj=(7, 0) 
+      /StructElem S=/H1 obj=(11, 0) 
+        /MCR S=- obj=(0, 0) 
+      /StructElem S=/H3 obj=(12, 0) 
+        /MCR S=- obj=(0, 0) 
+      /StructElem S=/P obj=(13, 0) 
+        /MCR S=- obj=(0, 0) 
+      /StructElem S=/Figure obj=(14, 0) 
+        /MCR S=- obj=(0, 0) 
+      /StructElem S=/Table obj=(15, 0) 
+        /StructElem S=/TR obj=(19, 0) 
+          /StructElem S=/TD obj=(16, 0) 
+            /MCR S=- obj=(0, 0) 
+          /StructElem S=/TD obj=(17, 0) 
+            /MCR S=- obj=(0, 0) 
+  page1 /StructParents = 0
+  content marked-content ops: {'BDC': 6, 'BMC': 0, 'EMC': 6, 'MP': 0, 'DP': 0}
+    p1 pikepdf._core._ObjectList([pikepdf.Name("/H1"), pikepdf.Dictionary({
+  "/MCID": 0
+})]) BDC
+    p1 pikepdf._core._ObjectList([]) EMC
+    p1 pikepdf._core._ObjectList([pikepdf.Name("/H3"), pikepdf.Dictionary({
+  "/MCID": 1
+})]) BDC
+    p1 pikepdf._core._ObjectList([]) EMC
+    p1 pikepdf._core._ObjectList([pikepdf.Name("/P"), pikepdf.Dictionary({
+  "/MCID": 2
+})]) BDC
+    p1 pikepdf._core._ObjectList([]) EMC
+    p1 pikepdf._core._ObjectList([pikepdf.Name("/Figure"), pikepdf.Dictionary({
+  "/MCID": 3
+})]) BDC
+    p1 pikepdf._core._ObjectList([]) EMC
+    p1 pikepdf._core._ObjectList([pikepdf.Name("/TD"), pikepdf.Dictionary({
+  "/MCID": 4
+})]) BDC
+    p1 pikepdf._core._ObjectList([]) EMC
+    p1 pikepdf._core._ObjectList([pikepdf.Name("/TD"), pikepdf.Dictionary({
+  "/MCID": 5
+})]) BDC
+    p1 pikepdf._core._ObjectList([]) EMC
