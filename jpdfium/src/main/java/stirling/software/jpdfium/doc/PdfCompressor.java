@@ -314,22 +314,32 @@ public final class PdfCompressor {
             // a rejected pass can never leave the caller's live document holding
             // images the result reports as rolled back.
             byte[] preImage = baseBytes;
+            // A DPI/edge threshold alone must not degrade an image that is already below it: existing callers of a preset or of maxImageDpi(150) keep the downsampling-only behaviour. An explicit opt-in, or a quality-only request with no resize threshold at all, enables in-place re-encoding.
+            boolean allowQualityOnly = opts.reencodeWithoutResize()
+                    || (opts.maxImageDpi() <= 0 && opts.maxImageEdgePx() <= 0
+                            && opts.imageQuality() > 0);
             int n;
-            try (PdfDocument working = PdfDocument.open(preImage)) {
-                // A DPI/edge threshold alone must not degrade an image that is
-                // already below it: existing callers of a preset or of
-                // maxImageDpi(150) keep the downsampling-only behaviour. An
-                // explicit opt-in, or a quality-only request with no resize
-                // threshold at all, enables in-place re-encoding.
-                boolean allowQualityOnly = opts.reencodeWithoutResize()
-                        || (opts.maxImageDpi() <= 0 && opts.maxImageEdgePx() <= 0
-                                && opts.imageQuality() > 0);
-                n = PdfImageOptimizer.optimize(
-                        working, opts.maxImageDpi(), opts.imageQuality(),
-                        opts.maxImageEdgePx(), opts.convertPngToJpeg(),
-                        opts.jpegProgressive(), allowQualityOnly);
-                if (n > 0) {
-                    imagePostBytes = working.saveBytes();
+            try {
+                // An image XObject shared across pages is rewritten one placement per pass: after the first rewrite, later placements read back the mutated shared image, skip, yet still serialize the original stream, while the save materializes one resized copy per converted placement. Iterate (bounded by page count) until a pass rewrites nothing so every placement converts; the dedupe trial below then merges the identical copies.
+                n = 0;
+                byte[] curBytes = preImage;
+                int maxPasses = Math.max(1, expectedPages) + 1;
+                for (int pass = 0; pass < maxPasses; pass++) {
+                    int passRewritten;
+                    byte[] saved;
+                    try (PdfDocument working = PdfDocument.open(curBytes)) {
+                        passRewritten = PdfImageOptimizer.optimize(
+                                working, opts.maxImageDpi(), opts.imageQuality(),
+                                opts.maxImageEdgePx(), opts.convertPngToJpeg(),
+                                opts.jpegProgressive(), allowQualityOnly);
+                        saved = passRewritten > 0 ? working.saveBytes() : null;
+                    }
+                    if (passRewritten <= 0 || saved == null) {
+                        break;
+                    }
+                    n += passRewritten;
+                    curBytes = saved;
+                    imagePostBytes = saved;
                 }
             } catch (RuntimeException ex) {
                 imageRollbackBytes = preImage;
@@ -344,19 +354,38 @@ public final class PdfCompressor {
                                 ? ", max edge=" + opts.maxImageEdgePx() + "px" : "");
                 // Only keep rewritten images when they actually shrink the file;
                 // an inflated image pass is dropped so it cannot throw away the
-                // savings the structural passes earned.
-                if (imagePostBytes.length >= preImage.length) {
+                // savings the structural passes earned. Shared placements materialize as identical copies, so an inflated pass gets one dedupe trial before the size judgement (dedupe does not change pixels, and a still-inflated result is discarded).
+                byte[] effective = imagePostBytes;
+                if (effective.length >= preImage.length) {
+                    byte[] deduped = null;
+                    try {
+                        deduped = PdfOptimizer.optimize(effective,
+                                PdfOptimizer.RECOMPRESS_FLATE | PdfOptimizer.COMPRESS_STREAMS
+                                        | PdfOptimizer.DEDUPLICATE_IMAGES,
+                                9, PdfOptimizer.OBJECT_STREAMS_GENERATE,
+                                PdfOptimizer.STREAM_DATA_COMPRESS,
+                                PdfOptimizer.DECODE_LEVEL_GENERALIZED);
+                    } catch (RuntimeException ex) {
+                        deduped = null;
+                    }
+                    if (deduped != null && deduped.length < effective.length) {
+                        effective = deduped;
+                    }
+                }
+                if (effective.length >= preImage.length) {
                     imageRollbackBytes = preImage;
                     imagePostBytes = null;
                     warnings.add("image pass discarded: rewritten images were not smaller");
                 } else if (!verify) {
                     imagesOptimized = n;
+                    imagePostBytes = effective;
                     actions.add("Native: optimized %d image(s) (%s)"
                             .formatted(n, constraints));
                 } else {
                     double mad = maxPreviewMeanAbsDiff(preImage, imagePostBytes, expectedPages);
                     if (mad <= mode.maxMeanAbsDiff()) {
                         imagesOptimized = n;
+                        imagePostBytes = effective;
                         actions.add(("Native: optimized %d image(s) (%s, "
                                 + "verified mean-abs-diff=%.2f)").formatted(
                                         n, constraints, mad));
