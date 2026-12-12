@@ -114,6 +114,10 @@ Redact marks were created but not committed. Call `commitRedactions()` before sa
 
 `saveBytesIncremental()` was called after content redaction. Incremental saves append a revision and leave the original content recoverable, so they are refused. Use `save()` or `saveBytes()`, which write a full file.
 
+## `SignedSaveException`
+
+`saveBytesIncremental()` was called on a signed document that was modified after opening. The appended revision would change objects the signature covers, so viewers enforcing its certification or permissions would treat the signature as invalidated even though the signed bytes remain in the file. Re-sign with a signing tool after editing, or use `save()` or `saveBytes()` only if invalidating the signature is intended (a full rewrite changes the `/ByteRange` bytes themselves).
+
 ## Unexpected renderer output
 
 Check `-Djpdfium.renderer`. `auto` prefers Skia; `agg` produces slightly different antialiasing and font rasterization. The renderer is resolved once per JVM, so the property must be set before the first JPDFium call.
