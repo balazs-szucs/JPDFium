@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -15,9 +16,12 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.HashSet;
+import java.util.Set;
+import org.tukaani.xz.XZInputStream;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.zip.ZipFile;
 
@@ -29,9 +33,9 @@ import stirling.software.jpdfium.exception.NativeLoadException;
  * <p>Off by default. When {@code -Djpdfium.native.download=true} is set and
  * the classpath has no natives jar for the current platform, the matching
  * {@code com.stirling:jpdfium-natives-<platform>:<version>} jar is fetched
- * from Maven Central (or {@code -Djpdfium.native.repo=...}), cached under the
- * native cache root for offline reuse, and loaded through the same
- * checksum-verified extraction path as a bundled jar.
+ * from https://maven.stirlingpdf.com (or {@code -Djpdfium.native.repo=...}),
+ * cached under the native cache root for offline reuse, and loaded through
+ * the same checksum-verified extraction path as a bundled jar.
  *
  * <p>Trust model: TLS authenticates the repository (plain http is refused
  * except for loopback test servers), and every extracted file is still
@@ -48,7 +52,7 @@ final class NativeDownloader {
     static final String ENABLE_PROPERTY = "jpdfium.native.download";
     static final String VERSION_PROPERTY = "jpdfium.native.version";
     static final String REPO_PROPERTY = "jpdfium.native.repo";
-    static final String DEFAULT_REPO = "https://repo1.maven.org/maven2";
+    static final String DEFAULT_REPO = "https://maven.stirlingpdf.com";
     static final String GROUP_PATH = "com/stirling";
     static final String VERSION_RESOURCE = "jpdfium-version.properties";
 
@@ -149,7 +153,8 @@ final class NativeDownloader {
         // (owner-only permissions enforced below).
         if (cached != null) {
             try {
-                NativeCache.requirePrivateDirectory(cached.getParent());
+                NativeCache.requirePrivateDirectory(Objects.requireNonNull(
+                        cached.getParent(), "cached natives jar has no parent directory"));
             } catch (IOException e) {
                 throw new NativeLoadException(
                         "Cannot create a private natives download directory.", e);
@@ -222,7 +227,7 @@ final class NativeDownloader {
         String prefix = entryPrefix(platform);
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             if (zip.getEntry(prefix + "native-libs.txt") == null) return false;
-            var names = new ArrayList<String>();
+            Set<String> names = new HashSet<>();
             var entries = zip.entries();
             while (entries.hasMoreElements()) {
                 var entry = entries.nextElement();
@@ -234,7 +239,9 @@ final class NativeDownloader {
                     return false;
                 }
                 if (!shortName.equals("native-libs.txt") && !shortName.equals("native-libs.sha256")) {
-                    names.add(shortName);
+                    names.add(shortName.endsWith(".xz")
+                            ? shortName.substring(0, shortName.length() - 3)
+                            : shortName);
                 }
             }
             var shaEntry = zip.getEntry(prefix + "native-libs.sha256");
@@ -250,9 +257,15 @@ final class NativeDownloader {
                 String expected = hashes.get(shortName);
                 if (expected == null) return false;
                 var payload = zip.getEntry(prefix + shortName);
+                boolean packed = false;
+                if (payload == null) {
+                    payload = zip.getEntry(prefix + shortName + ".xz");
+                    packed = payload != null;
+                }
                 if (payload == null) return false;
                 sha.reset();
-                try (InputStream in = zip.getInputStream(payload)) {
+                try (InputStream raw = zip.getInputStream(payload);
+                        InputStream in = packed ? new XZInputStream(raw) : raw) {
                     int n;
                     while ((n = in.read(buf)) != -1) sha.update(buf, 0, n);
                 }
@@ -278,16 +291,18 @@ final class NativeDownloader {
         if (destination == null) {
             throw new NativeLoadException("No writable location for the natives download.");
         }
+        Path parent = Objects.requireNonNull(
+                destination.getParent(), "download destination has no parent directory");
         try {
             // The download holds native code, so tighten the directory before
             // anything is written into it and fail closed if that is impossible.
-            NativeCache.requirePrivateDirectory(destination.getParent());
+            NativeCache.requirePrivateDirectory(parent);
         } catch (IOException e) {
             throw new NativeLoadException("Cannot create a private natives download directory.", e);
         }
         Path staging = null;
         try {
-            staging = Files.createTempFile(destination.getParent(), ".download-", ".jar");
+            staging = Files.createTempFile(parent, ".download-", ".jar");
             // Never follow redirects: repoBase() already allows plain HTTP
             // for loopback test servers, and a redirect from there (or from a
             // compromised mirror) to non-loopback HTTP would deliver native
@@ -331,8 +346,16 @@ final class NativeDownloader {
             }
             try {
                 return Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE);
+            } catch (FileAlreadyExistsException e) {
+                // Lost a concurrent first-run race: the winner's jar is at the
+                // destination. Adopt it; the caller re-validates with isUsableJar.
+                return destination;
             } catch (AtomicMoveNotSupportedException e) {
-                return Files.move(staging, destination, StandardCopyOption.REPLACE_EXISTING);
+                try {
+                    return Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE);
+                } catch (FileAlreadyExistsException lost) {
+                    return destination;
+                }
             }
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();

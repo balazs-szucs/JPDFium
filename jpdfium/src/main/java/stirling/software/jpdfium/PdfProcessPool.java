@@ -379,10 +379,21 @@ public final class PdfProcessPool implements AutoCloseable {
 
         /** Reads one protocol line bounded by {@code timeoutMillis}; a failure marks it broken. */
         private String readLine(long timeoutMillis, String what) {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
             try {
-                String line = lines.poll(timeoutMillis, TimeUnit.MILLISECONDS);
-                if (line != null) {
-                    return line;
+                while (true) {
+                    long remainingMs =
+                            TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (remainingMs <= 0) {
+                        break;
+                    }
+                    String line = lines.poll(Math.min(remainingMs, 100), TimeUnit.MILLISECONDS);
+                    if (line != null) {
+                        return line;
+                    }
+                    if (streamEnded) {
+                        break;
+                    }
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -402,7 +413,7 @@ public final class PdfProcessPool implements AutoCloseable {
         }
 
         void destroyQuietly() {
-            try {
+            try {  // NOPMD - child process cleanup is not a closable resource
                 closeQuietly(toChild);
                 try {
                     process.destroy();
