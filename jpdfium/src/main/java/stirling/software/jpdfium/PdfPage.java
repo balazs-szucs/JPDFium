@@ -1131,28 +1131,41 @@ public final class PdfPage implements AutoCloseable {
      * List all annotations on this page.
      */
     public List<Annotation> annotations() {
-        return PdfAnnotations.list(rawHandleForRead());
+        // Held across the whole raw-segment sequence: these FPDF calls bypass
+        // the bridge handle registry, so a concurrent close() freeing the page
+        // between calls would hand PDFium a dangling pointer. close() takes
+        // the same monitor, so it either runs first (ensureOpen then throws)
+        // or waits for the listing to finish.
+        synchronized (this) {
+            return PdfAnnotations.list(rawHandleForRead());
+        }
     }
 
     /**
      * List all hyperlinks on this page.
      */
     public List<PdfLink> links() {
-        return PdfLinks.list(rawDocHandleForRead(), rawHandleForRead());
+        synchronized (this) {
+            return PdfLinks.list(rawDocHandleForRead(), rawHandleForRead());
+        }
     }
 
     /**
      * Get the structure tree (tagged structure) for this page.
      */
     public List<StructElement> structureTree() {
-        return PdfStructureTree.get(rawHandleForRead());
+        synchronized (this) {
+            return PdfStructureTree.get(rawHandleForRead());
+        }
     }
 
     /**
      * Get the decoded thumbnail image data for this page.
      */
     public Optional<byte[]> thumbnail() {
-        return PdfThumbnails.getDecoded(rawHandleForRead());
+        synchronized (this) {
+            return PdfThumbnails.getDecoded(rawHandleForRead());
+        }
     }
 
     /**
@@ -1165,7 +1178,9 @@ public final class PdfPage implements AutoCloseable {
      * @return the thumbnail image, or empty if the page has no embedded thumbnail
      */
     public Optional<BufferedImage> thumbnailImage() {
-        return PdfThumbnails.getAsImage(rawHandleForRead());
+        synchronized (this) {
+            return PdfThumbnails.getAsImage(rawHandleForRead());
+        }
     }
 
     /** Flatten all annotations (including applied redactions) into page content. */
