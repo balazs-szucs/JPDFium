@@ -1,5 +1,10 @@
 package stirling.software.jpdfium.crop;
 
+import org.apache.pdfbox.util.Matrix;
+import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget;
+import java.util.List;
+
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -13,6 +18,8 @@ import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationSquare;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationText;
 import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
+import org.apache.pdfbox.pdmodel.interactive.form.PDCheckBox;
+import org.apache.pdfbox.pdmodel.interactive.form.PDPushButton;
 import org.apache.pdfbox.pdmodel.interactive.form.PDSignatureField;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
@@ -67,6 +74,42 @@ public final class CropTestPdfGenerator {
                 placeWord(cs, "KEEP_D", 200, 600);
                 placeWord(cs, "DROP_C", 400, 600);
                 placeWord(cs, "DROP_D", 500, 600);
+            }
+            return save(doc);
+        }
+    }
+
+    /**
+     * Words at known distances from the right edge of a left-half crop (x=306):
+     * INSIDE@(100,700), NEAR@(310,700) and FAR@(330,600). AUTO removes NEAR
+     * and FAR; a 10pt margin keeps NEAR; a 40pt margin keeps FAR too.
+     */
+    public static byte[] boundaryWordColumnsPdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(LETTER);
+            doc.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 14);
+                placeWord(cs, "INSIDE", 100, 700);
+                placeWord(cs, "NEAR", 310, 700);
+                placeWord(cs, "FAR", 330, 600);
+            }
+            return save(doc);
+        }
+    }
+
+    /**
+     * Word "BOTTOM" with its baseline at y=100, so a crop whose bottom edge is
+     * y=105 cuts through the glyph boxes. The origin is outside the crop but
+     * the glyphs reach inside; the word must survive whole under AUTO.
+     */
+    public static byte[] bottomStraddlingWordPdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(LETTER);
+            doc.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 14);
+                placeWord(cs, "BOTTOM", 100, 100);
             }
             return save(doc);
         }
@@ -267,6 +310,90 @@ public final class CropTestPdfGenerator {
     }
 
     /**
+     * One page with a two-tone image drawn fully inside the left half and again
+     * straddling its edge. Both placements share the same bitmap, so erasing
+     * the outside pixels of one would damage the other.
+     */
+    public static byte[] sharedStraddlingImagePdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(LETTER);
+            doc.addPage(page);
+            PDImageXObject img = PDImageXObject.createFromByteArray(doc, twoTonePng(), "sharedEdge");
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.drawImage(img, 100, 100, 100, 100);  // fully inside the left half
+                cs.drawImage(img, 280, 400, 40, 100);   // straddles x=306
+            }
+            return save(doc);
+        }
+    }
+
+    /** One Form XObject, holding the two-tone image at (100,100)-(300,300), drawn on two pages. */
+    public static byte[] sharedFormAcrossPagesPdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDFormXObject form = new PDFormXObject(doc);
+            form.setBBox(new PDRectangle(0, 0, 612, 792));
+            form.setResources(new PDResources());
+            PDImageXObject img = PDImageXObject.createFromByteArray(doc, twoTonePng(), "inForm");
+            form.getResources().put(COSName.getPDFName("ImF"), img);
+            try (var os = form.getContentStream().createOutputStream()) {
+                os.write("q 200 0 0 200 100 100 cm /ImF Do Q".getBytes(StandardCharsets.US_ASCII));
+            }
+            for (int i = 0; i < 2; i++) {
+                PDPage page = new PDPage(LETTER);
+                doc.addPage(page);
+                page.setResources(new PDResources());
+                page.getResources().add(form, "Fm0");
+                try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                    cs.drawForm(form);
+                }
+            }
+            return save(doc);
+        }
+    }
+
+    /**
+     * A Form XObject with BBox (100,100)-(300,300) and no text: a grey fill, the
+     * two-tone image at (200,100)-(300,300), then a stroked frame, so the image is
+     * sandwiched between earlier and later form content.
+     */
+    public static byte[] sandwichedImageInTextlessFormPdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(LETTER);
+            doc.addPage(page);
+            PDFormXObject form = new PDFormXObject(doc);
+            form.setBBox(new PDRectangle(100, 100, 200, 200));
+            form.setResources(new PDResources());
+            PDImageXObject img = PDImageXObject.createFromByteArray(doc, twoTonePng(), "sandwiched");
+            form.getResources().put(COSName.getPDFName("ImF"), img);
+            try (var os = form.getContentStream().createOutputStream()) {
+                os.write(("0.8 g 100 100 200 200 re f q 100 0 0 200 200 100 cm /ImF Do Q "
+                        + "0 G 2 w 101 101 198 198 re S").getBytes(StandardCharsets.US_ASCII));
+            }
+            page.setResources(new PDResources());
+            page.getResources().add(form, "Fm0");
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.drawForm(form);
+            }
+            return save(doc);
+        }
+    }
+
+    /** One two-tone image XObject drawn at (100,100)-(300,300) on each of two pages. */
+    public static byte[] sharedImageAcrossPagesPdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDImageXObject img = PDImageXObject.createFromByteArray(doc, twoTonePng(), "shared");
+            for (int i = 0; i < 2; i++) {
+                PDPage page = new PDPage(LETTER);
+                doc.addPage(page);
+                try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                    cs.drawImage(img, 100, 100, 200, 200);
+                }
+            }
+            return save(doc);
+        }
+    }
+
+    /**
      * One page with a Form XObject (BBox = full page) whose only child is the
      * two-tone image at form-local (100,100)-(300,300).
      */
@@ -322,7 +449,7 @@ public final class CropTestPdfGenerator {
             PDImageXObject img = PDImageXObject.createFromByteArray(doc, twoTonePng(), "rot");
             try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
                 cs.saveGraphicsState();
-                cs.transform(new org.apache.pdfbox.util.Matrix(0, 200, -200, 0, 320, 100));
+                cs.transform(new Matrix(0, 200, -200, 0, 320, 100));
                 cs.drawImage(img, 0, 0, 1, 1);
                 cs.restoreGraphicsState();
             }
@@ -431,23 +558,23 @@ public final class CropTestPdfGenerator {
             acroForm.setDefaultAppearance("/Helv 12 Tf 0 g");
             doc.getDocumentCatalog().setAcroForm(acroForm);
 
-            org.apache.pdfbox.pdmodel.interactive.form.PDTextField field =
-                    new org.apache.pdfbox.pdmodel.interactive.form.PDTextField(acroForm);
+            PDTextField field =
+                    new PDTextField(acroForm);
             field.setPartialName("shared");
 
             // PDFBox 3 getWidgets() returns a detached list: register both
             // widgets through setWidgets so the field's /Kids holds them both.
-            var w0 = new org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget();
+            var w0 = new PDAnnotationWidget();
             w0.setRectangle(new PDRectangle(400, 600, 150, 20));
             w0.setPage(p0);
             p0.getAnnotations().add(w0);
 
-            var w1 = new org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget();
+            var w1 = new PDAnnotationWidget();
             w1.setRectangle(new PDRectangle(400, 600, 150, 20));
             w1.setPage(p1);
             p1.getAnnotations().add(w1);
 
-            field.setWidgets(java.util.List.of(w0, w1));
+            field.setWidgets(List.of(w0, w1));
             acroForm.getFields().add(field);
             field.setValue("SHARED_VALUE");
             return save(doc);
@@ -527,8 +654,12 @@ public final class CropTestPdfGenerator {
         }
     }
 
-    /** Form-nested text "SECRETKEEP" at (100,700), single text object. */
-    public static byte[] formNestedSingleWordPdf() throws IOException {
+    /**
+     * Form-nested text "SECRET KEEP" at (100,700), two words. A crop that starts
+     * between them must remove SECRET and keep KEEP; a single straddling word
+     * would be preserved whole under the word-level crop contract.
+     */
+    public static byte[] formNestedSplitWordPdf() throws IOException {
         try (PDDocument doc = new PDDocument()) {
             PDPage page = new PDPage(LETTER);
             doc.addPage(page);
@@ -538,7 +669,7 @@ public final class CropTestPdfGenerator {
             form.getResources().put(COSName.getPDFName("F1"),
                     new PDType1Font(Standard14Fonts.FontName.HELVETICA));
             try (var os = form.getContentStream().createOutputStream()) {
-                os.write("q BT /F1 14 Tf 100 700 Td (SECRETKEEP) Tj ET Q"
+                os.write("q BT /F1 14 Tf 100 700 Td (SECRET KEEP) Tj ET Q"
                         .getBytes(StandardCharsets.US_ASCII));
             }
             if (page.getResources() == null) page.setResources(new PDResources());
@@ -575,8 +706,9 @@ public final class CropTestPdfGenerator {
 
             if (page.getResources() == null) page.setResources(new PDResources());
             page.getResources().add(outer, "Fm0");
-            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {                cs.saveGraphicsState();
-                cs.transform(new org.apache.pdfbox.util.Matrix(1, 0, 0, 1, 50, 50));
+            try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
+                cs.saveGraphicsState();
+                cs.transform(new Matrix(1, 0, 0, 1, 50, 50));
                 cs.drawForm(outer);
                 cs.restoreGraphicsState();
             }
@@ -651,8 +783,8 @@ public final class CropTestPdfGenerator {
     private static void addTextField(PDDocument doc, PDPage page, PDAcroForm acroForm,
                                      String name, String value, float x, float y)
             throws IOException {
-        org.apache.pdfbox.pdmodel.interactive.form.PDTextField field =
-                new org.apache.pdfbox.pdmodel.interactive.form.PDTextField(acroForm);
+        PDTextField field =
+                new PDTextField(acroForm);
         field.setPartialName(name);
         var widget = field.getWidgets().get(0);
         widget.setRectangle(new PDRectangle(x, y, 150, 20));
@@ -661,6 +793,53 @@ public final class CropTestPdfGenerator {
         acroForm.getFields().add(field);
         // After the widget rectangle: setValue generates the visible appearance.
         field.setValue(value);
+    }
+
+    /** Checkbox field with a checked widget at (400,600,150,50). */
+    public static byte[] checkboxWidgetPdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(LETTER);
+            doc.addPage(page);
+            PDAcroForm acroForm = new PDAcroForm(doc);
+            PDResources formResources = new PDResources();
+            formResources.put(COSName.getPDFName("Helv"),
+                    new PDType1Font(Standard14Fonts.FontName.HELVETICA));
+            acroForm.setDefaultResources(formResources);
+            acroForm.setDefaultAppearance("/Helv 12 Tf 0 g");
+            doc.getDocumentCatalog().setAcroForm(acroForm);
+            PDCheckBox field = new PDCheckBox(acroForm);
+            field.setPartialName("Checkbox1");
+            var widget = field.getWidgets().get(0);
+            widget.setRectangle(new PDRectangle(400, 600, 150, 50));
+            widget.setPage(page);
+            page.getAnnotations().add(widget);
+            acroForm.getFields().add(field);
+            field.check();
+            return save(doc);
+        }
+    }
+
+    /** Push-button field with its widget at (400,600,150,50); buttons carry no value. */
+    public static byte[] pushButtonWidgetPdf() throws IOException {
+        try (PDDocument doc = new PDDocument()) {
+            PDPage page = new PDPage(LETTER);
+            doc.addPage(page);
+            PDAcroForm acroForm = new PDAcroForm(doc);
+            PDResources formResources = new PDResources();
+            formResources.put(COSName.getPDFName("Helv"),
+                    new PDType1Font(Standard14Fonts.FontName.HELVETICA));
+            acroForm.setDefaultResources(formResources);
+            acroForm.setDefaultAppearance("/Helv 12 Tf 0 g");
+            doc.getDocumentCatalog().setAcroForm(acroForm);
+            PDPushButton field = new PDPushButton(acroForm);
+            field.setPartialName("Button1");
+            var widget = field.getWidgets().get(0);
+            widget.setRectangle(new PDRectangle(400, 600, 150, 50));
+            widget.setPage(page);
+            page.getAnnotations().add(widget);
+            acroForm.getFields().add(field);
+            return save(doc);
+        }
     }
 
     /** Signature field with its widget at (400,600,150,50). */

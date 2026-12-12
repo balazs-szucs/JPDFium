@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 
 /**
@@ -26,7 +27,7 @@ import java.util.List;
  * <p>When the optional {@code jpdfium-vips} module is on the classpath, operations
  * use libvips for high-speed encode/decode and support extended modern formats
  * (HEIC, HEIF, AVIF, JXL, WebP, JPEG2000, TIFF, PNG, JPEG).
- * When {@code jpdfium-vips} is absent, it falls back seamlessly to standard {@link ImageIO}.
+ * When {@code jpdfium-vips} is absent, it falls back to standard {@link ImageIO}.
  *
  * <p><b>Usage Examples:</b></p>
  * <pre>{@code
@@ -280,6 +281,23 @@ public final class PdfImageIO {
      */
     public static void writeMultiPageTiff(List<BufferedImage> images, OutputStream output) throws IOException {
         writeMultiPageTiff(images, output, 1.0f);
+    }
+
+     /**
+      * Streaming variant of the list-based TIFF write: frames are pulled from
+      * the iterator and written one at a time, so rendering callers need not
+      * retain every page image. Does not close the stream.
+      */
+    public static void writeMultiPageTiffStreaming(Iterator<BufferedImage> images, OutputStream output)
+            throws IOException {
+        if (output == null) throw new IllegalArgumentException("output must not be null");
+        if (output instanceof BufferedOutputStream || output instanceof java.io.ByteArrayOutputStream) {
+            ImageCodecs.writeMultiPageTiffStreaming(images, output, 1.0f);
+        } else {
+            BufferedOutputStream bos = new BufferedOutputStream(output);
+            ImageCodecs.writeMultiPageTiffStreaming(images, bos, 1.0f);
+            bos.flush();
+        }
     }
 
     /**
