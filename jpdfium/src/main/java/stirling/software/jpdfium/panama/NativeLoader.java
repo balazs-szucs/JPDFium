@@ -3,10 +3,8 @@ package stirling.software.jpdfium.panama;
 import stirling.software.jpdfium.exception.NativeLoadException;
 import stirling.software.jpdfium.exception.NativeNotFoundException;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.net.MalformedURLException;
@@ -384,20 +382,24 @@ public final class NativeLoader {
         }
     }
 
+    /** Bound on a natives index or checksum manifest read from a jar: both list a handful of libraries. */
+    private static final int MAX_INDEX_BYTES = 1 << 20;
+
     private static List<String> readLibraryIndex(String resource, boolean requireSupplemental)
             throws IOException {
         List<String> result = new ArrayList<>();
+        byte[] bytes;
         try (InputStream is = openResource(resource, requireSupplemental)) {
             if (is == null) return result;
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    String trimmed = line.trim();
-                    if (!trimmed.isEmpty() && trimmed.charAt(0) != '#') {
-                        result.add(trimmed);
-                    }
-                }
+            bytes = is.readNBytes(MAX_INDEX_BYTES + 1);
+        }
+        if (bytes.length > MAX_INDEX_BYTES) {
+            throw new IOException("native library index is over " + (MAX_INDEX_BYTES >> 20) + " MB: " + resource);
+        }
+        for (String line : new String(bytes, StandardCharsets.UTF_8).split("\n")) {
+            String trimmed = line.trim();
+            if (!trimmed.isEmpty() && trimmed.charAt(0) != '#') {
+                result.add(trimmed);
             }
         }
         return result;
@@ -423,7 +425,12 @@ public final class NativeLoader {
             throws IOException {
         try (InputStream is = openResource(resource, requireSupplemental)) {
             if (is == null) return Map.of();  // older natives jars ship no checksums
-            String text = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            byte[] bytes = is.readNBytes(MAX_INDEX_BYTES + 1);
+            if (bytes.length > MAX_INDEX_BYTES) {
+                throw new IOException(
+                        "native checksum manifest is over " + (MAX_INDEX_BYTES >> 20) + " MB: " + resource);
+            }
+            String text = new String(bytes, StandardCharsets.UTF_8);
             Map<String, String> parsed = NativeCache.parseChecksums(text);
             if (parsed.isEmpty() && !text.isBlank()) {
                 throw new NativeLoadException("unreadable native checksum manifest");
