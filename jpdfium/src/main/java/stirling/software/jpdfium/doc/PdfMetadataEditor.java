@@ -12,7 +12,8 @@ import java.util.Map;
 /**
  * Rewrites the {@code /Info} dictionary through {@code QPDFWriter}. Values use
  * PDFDocEncoding when possible and UTF-16 otherwise; XMP metadata is untouched.
- * Existing digital signatures are not preserved.
+ * Signed documents are refused ({@link PdfSignatureGuard}): the rewrite would
+ * invalidate the signature's {@code /ByteRange} coverage.
  */
 public final class PdfMetadataEditor {
 
@@ -40,13 +41,23 @@ public final class PdfMetadataEditor {
         return QpdfLib.isSetDocInfoSupported();
     }
 
-    /** Update or remove {@code /Info} entries; a {@code null} value removes a key. */
+    /**
+     * Update or remove {@code /Info} entries; a {@code null} value removes a key.
+     *
+     * @throws JPDFiumException if the document carries a digital signature
+     */
     public static byte[] update(byte[] input, Map<String, String> fields) {
+        PdfSignatureGuard.requireUnsigned(input, "metadata update");
         return QpdfLib.setDocInfo(input, fields, null);
     }
 
-    /** Update or remove {@code /Info} entries in an encrypted document. */
+    /**
+     * Update or remove {@code /Info} entries in an encrypted document.
+     *
+     * @throws JPDFiumException if the document carries a digital signature
+     */
     public static byte[] update(byte[] input, Map<String, String> fields, String password) {
+        PdfSignatureGuard.requireUnsigned(input, "metadata update");
         return QpdfLib.setDocInfo(input, fields, password);
     }
 
@@ -56,9 +67,14 @@ public final class PdfMetadataEditor {
         update(input, output, fields, null);
     }
 
-    /** Update or remove {@code /Info} entries file-to-file with a password. */
+    /**
+     * Update or remove {@code /Info} entries file-to-file with a password.
+     *
+     * @throws JPDFiumException if the document carries a digital signature
+     */
     public static void update(Path input, Path output, Map<String, String> fields,
             String password) throws IOException {
+        PdfSignatureGuard.requireUnsigned(input, "metadata update");
         if (QpdfLib.isSetDocInfoFileSupported()) {
             if (!QpdfLib.setDocInfoToFile(input, output, fields, password)) {
                 throw new JPDFiumException("qpdf metadata update failed for " + input);
