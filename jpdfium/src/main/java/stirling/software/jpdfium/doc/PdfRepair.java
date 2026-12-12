@@ -47,10 +47,11 @@ import java.nio.file.Path;
  */
 public final class PdfRepair {
 
-    // Core repair flags - must match jpdfium.h
-    private static final int FLAG_FORCE_V14 = 0x0001;
-    private static final int FLAG_NORMALIZE_XREF = 0x0002;
-    private static final int FLAG_FIX_STARTXREF = 0x0004;
+    // Core repair flags - must match jpdfium.h (JPDFIUM_REPAIR_NORMALIZE_XREF 0x01,
+    // JPDFIUM_REPAIR_FIX_STARTXREF 0x02, JPDFIUM_REPAIR_FORCE_V14 0x04)
+    private static final int FLAG_NORMALIZE_XREF = 0x0001;
+    private static final int FLAG_FIX_STARTXREF = 0x0002;
+    private static final int FLAG_FORCE_V14 = 0x0004;
 
     private final byte[] inputBytes;
     private final int flags;
