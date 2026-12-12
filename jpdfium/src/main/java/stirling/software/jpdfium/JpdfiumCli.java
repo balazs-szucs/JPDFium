@@ -13,6 +13,7 @@ import stirling.software.jpdfium.doc.PdfCompressor.CompressResultWithBytes;
 import stirling.software.jpdfium.doc.PdfCompressor;
 import stirling.software.jpdfium.doc.PdfDeskew;
 import stirling.software.jpdfium.doc.PdfMerger;
+import stirling.software.jpdfium.doc.PdfSignatureGuard;
 import stirling.software.jpdfium.doc.PdfPageMirror;
 import stirling.software.jpdfium.doc.PdfPageReorder;
 import stirling.software.jpdfium.doc.PdfPageScaler.FitMode;
@@ -424,6 +425,7 @@ public final class JpdfiumCli {
     }
 
     private static int opRedactRegion(Args a) throws Exception {
+        PdfSignatureGuard.requireUnsigned(Path.of(a.positional(0)), "redaction");
         Rect rect = parseRect(a.require("rect"));
         int color = a.colorFlag("color", 0xFFFF0000);
         boolean remove = a.has("remove");
@@ -431,6 +433,7 @@ public final class JpdfiumCli {
     }
 
     private static int opRedactWords(Args a) throws Exception {
+        PdfSignatureGuard.requireUnsigned(Path.of(a.positional(0)), "redaction");
         String[] words = a.require("words").split(",");
         int color = a.colorFlag("color", 0xFFFF0000);
         float padding = a.floatFlag("padding", 2f);
@@ -440,6 +443,7 @@ public final class JpdfiumCli {
     }
 
     private static int opRedactPattern(Args a) throws Exception {
+        PdfSignatureGuard.requireUnsigned(Path.of(a.positional(0)), "redaction");
         String pattern = a.require("pattern");
         int color = a.colorFlag("color", 0xFFFF0000);
         boolean remove = a.has("remove");
@@ -459,12 +463,18 @@ public final class JpdfiumCli {
         CompressPreset preset = a.enumFlag("preset", CompressPreset.WEB, CompressPreset::valueOf);
         CompressOptions options = CompressOptions.builder().preset(preset).build();
         byte[] bytes;
+        CompressResultWithBytes result;
         try (PdfDocument doc = PdfDocument.open(in)) {
-            CompressResultWithBytes result = PdfCompressor.compress(doc, options);
+            result = PdfCompressor.compress(doc, options);
             bytes = result.bytes();
         }
         writeBytesAtomically(bytes, out, a);
         if (!a.has("quiet")) {
+            // Surface compressor gates (e.g. a signed document returned
+            // unchanged) instead of claiming a plain compression happened.
+            for (String warning : result.result().warnings()) {
+                System.err.println("warning: " + warning);
+            }
             System.out.println("compressed " + in + " -> " + out);
         }
         return 0;
@@ -614,6 +624,7 @@ public final class JpdfiumCli {
     }
 
     private static int opSanitize(Args a) throws Exception {
+        PdfSignatureGuard.requireUnsigned(Path.of(a.positional(0)), "sanitization");
         return transform(a, "sanitized", doc -> PdfSecurity.sanitize(doc));
     }
 
@@ -629,6 +640,11 @@ public final class JpdfiumCli {
         Path out = Path.of(a.positional(0));
         List<Path> inputs = a.positional().subList(1, a.positional().size()).stream().map(Path::of).toList();
         rejectOverwriteUnlessForced(out, a);
+        // Guard here as well as in PdfMerger: the PdfMerge fallback route
+        // below does not pass through PdfMerger.
+        for (Path input : inputs) {
+            PdfSignatureGuard.requireUnsigned(input, "merge");
+        }
         if (PdfMerger.isSupported()) {
             PdfMerger.merge(inputs, out);
         } else {

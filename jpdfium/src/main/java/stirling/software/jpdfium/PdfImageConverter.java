@@ -6,11 +6,12 @@ import stirling.software.jpdfium.model.ImageToPdfOptions;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.PdfToImageOptions;
 import stirling.software.jpdfium.model.Position;
-import stirling.software.jpdfium.model.RenderResult;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 
 import stirling.software.jpdfium.internal.ImageCodecs;
 
+import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -91,21 +92,87 @@ public final class PdfImageConverter {
         Set<Integer> pages = options.resolvedPages(totalPages);
 
         if (options.singleImage()) {
-            List<BufferedImage> rendered = new ArrayList<>();
-            for (int i : pages) {
-                BufferedImage img = renderPageToImage(doc, i, options.dpi(), options.transparent());
-                rendered.add(applyColorType(img, options.colorType()));
-            }
             if (options.format() == ImageFormat.TIFF) {
+                // Render one page, write it, release it. The vips multi-page TIFF codec
+                // takes a list, so streaming uses the ImageIO sequence writer.
+                List<Integer> ordered = new ArrayList<>(pages);
+                java.util.Iterator<BufferedImage> frames = new java.util.Iterator<>() {
+                    private int idx = 0;
+
+                    @Override
+                    public boolean hasNext() {
+                        return idx < ordered.size();
+                    }
+
+                    @Override
+                    public BufferedImage next() {
+                        BufferedImage img = renderPageToImage(
+                                doc, ordered.get(idx++), options.dpi(), options.transparent());
+                        return applyColorType(img, options.colorType());
+                    }
+                };
                 Path outputFile = outputDir.resolve("document.tiff");
-                PdfImageIO.writeMultiPageTiff(rendered, outputFile);
+                try (java.io.OutputStream os = new java.io.BufferedOutputStream(Files.newOutputStream(outputFile))) {
+                    PdfImageIO.writeMultiPageTiffStreaming(frames, os);
+                } catch (IOException | RuntimeException e) {
+                    // Streaming may have written a partial TIFF before failing;
+                    // never leave it masquerading as a complete output file.
+                    try {
+                        Files.deleteIfExists(outputFile);
+                    } catch (IOException cleanup) {
+                        e.addSuppressed(cleanup);
+                    }
+                    throw e;
+                }
                 outputFiles.add(outputFile);
-            } else {
-                BufferedImage combined = PdfImageIO.combineVertically(rendered, options.colorType(), options.transparent());
-                Path outputFile = outputDir.resolve("combined." + options.format().extension());
-                writeImage(combined, outputFile, options);
-                outputFiles.add(outputFile);
+                return outputFiles;
             }
+            // Presize from page geometry, then draw one page at a time instead of
+            // retaining every page image for combineVertically.
+            int maxW = 0;
+            long totalH = 0;
+            for (int i : pages) {
+                try (PdfPage page = doc.page(i)) {
+                    PageSize sz = page.size();
+                    int effDpi = effectiveDpi(sz, options.dpi());
+                    long wl = Math.max(1L, (long) Math.floor(sz.width() * (double) effDpi / 72.0));
+                    long hl = Math.max(1L, (long) Math.floor(sz.height() * (double) effDpi / 72.0));
+                    if (wl > Integer.MAX_VALUE || hl > Integer.MAX_VALUE) {
+                        throw new JPDFiumException("render too large: " + wl + "x" + hl);
+                    }
+                    maxW = Math.max(maxW, (int) wl);
+                    totalH += hl;
+                }
+            }
+            long maxPixels = JpdfiumLib.maxRenderPixels();
+            if (totalH > Integer.MAX_VALUE
+                    || (maxPixels > 0 && maxW > maxPixels / Math.max(1L, totalH))) {
+                throw new JPDFiumException("combined image too large: " + maxW + "x" + totalH);
+            }
+            int targetType = options.colorType() != null
+                    ? options.colorType().bufferedImageType()
+                    : (options.transparent() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+            BufferedImage combined = new BufferedImage(maxW, (int) totalH, targetType);
+            Graphics2D g = combined.createGraphics();
+            try {
+                if (!options.transparent() && targetType != BufferedImage.TYPE_INT_ARGB) {
+                    g.setColor(Color.WHITE);
+                    g.fillRect(0, 0, maxW, (int) totalH);
+                }
+                int currentY = 0;
+                for (int i : pages) {
+                    BufferedImage img = applyColorType(
+                            renderPageToImage(doc, i, options.dpi(), options.transparent()),
+                            options.colorType());
+                    g.drawImage(img, (maxW - img.getWidth()) / 2, currentY, null);
+                    currentY += img.getHeight();
+                }
+            } finally {
+                g.dispose();
+            }
+            Path outputFile = outputDir.resolve("combined." + options.format().extension());
+            writeImage(combined, outputFile, options);
+            outputFiles.add(outputFile);
             return outputFiles;
         }
 
@@ -171,8 +238,12 @@ public final class PdfImageConverter {
      * @return rendered image
      */
     public static BufferedImage pageToImage(PdfPage page, int dpi, boolean transparent) {
-        RenderResult result = page.renderAt(effectiveDpi(page.size(), dpi));
-        return result.toBufferedImage(transparent);
+        int effDpi = effectiveDpi(page.size(), dpi);
+        // The direct-raster path avoids an RGBA byte[] pack loop. transparent=true
+        // keeps the legacy white-background semantics via the renderAt path.
+        return transparent
+                ? page.renderAt(effDpi).toBufferedImage(true)
+                : page.renderImage(effDpi, false);
     }
 
     /**

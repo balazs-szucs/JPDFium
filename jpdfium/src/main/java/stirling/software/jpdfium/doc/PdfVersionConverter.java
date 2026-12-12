@@ -115,7 +115,15 @@ public final class PdfVersionConverter {
      * handled by the writer rather than a header-only edit.
      */
     public static boolean forceVersion(Path input, Path output, PdfVersion version) {
-        return version != null && QpdfLib.forceVersionToFile(input, output, version.toString());
+        if (version == null) {
+            return false;
+        }
+        try {
+            PdfSignatureGuard.requireUnsigned(input, "PDF version rewrite");
+        } catch (IOException e) {
+            throw new JPDFiumException("failed to inspect " + input + " before version rewrite", e);
+        }
+        return QpdfLib.forceVersionToFile(input, output, version.toString());
     }
 
     /**
@@ -123,6 +131,7 @@ public final class PdfVersionConverter {
      */
     public static byte[] forceVersion(byte[] input, PdfVersion version) {
         if (input == null || version == null) return null;
+        PdfSignatureGuard.requireUnsigned(input, "PDF version rewrite");
         if (!QpdfLib.isForceVersionSupported()) {
             throw new JPDFiumException("forceVersion requires native QPDF version rewrite support");
         }
