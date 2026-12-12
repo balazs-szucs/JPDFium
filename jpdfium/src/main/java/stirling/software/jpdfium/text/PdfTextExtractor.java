@@ -85,6 +85,49 @@ public final class PdfTextExtractor {
     }
 
     /**
+     * Extract structured text from all pages, best effort: a page that
+     * fails to open or extract (for example a non-dictionary object in
+     * the page tree, or a page-tree cycle entry that native page open
+     * rejects) yields an empty {@link PageText} for that index instead
+     * of aborting the whole document, and extraction continues with the
+     * next page. Page indices in the result therefore always align with
+     * {@link PdfDocument#pageCount()}.
+     *
+     * <p>Unlike {@link #extractAll(PdfDocument)} this never loses the
+     * readable pages of a partially corrupt document. Failure to open
+     * the document or to determine its page count still propagates.
+     *
+     * @param doc open PDF document
+     * @return list of page text results, one entry per page
+     */
+    public static List<PageText> extractAllBestEffort(PdfDocument doc) {
+        if (doc == null) throw new IllegalArgumentException("doc must not be null");
+        List<PageText> results = new ArrayList<>();
+        int count = doc.pageCount();
+        for (int i = 0; i < count; i++) {
+            try {
+                results.add(extractPage(doc, i));
+            } catch (RuntimeException _) {
+                results.add(new PageText(i, List.of(), List.of()));
+            }
+        }
+        return results;
+    }
+
+    /**
+     * Extract structured text from a file path, best effort (see
+     * {@link #extractAllBestEffort(PdfDocument)}).
+     *
+     * @param path path to the PDF file
+     * @return list of page text results, one entry per page
+     */
+    public static List<PageText> extractAllBestEffort(Path path) {
+        try (PdfDocument doc = PdfDocument.open(path)) {
+            return extractAllBestEffort(doc);
+        }
+    }
+
+    /**
      * Parses the compact JSON character array returned by the C bridge.
      * Format: [{"i":0,"u":65,"x":10.1,"y":20.2,"w":8.3,"h":12.4,"font":"Arial","size":12.0}, ...]
      *
