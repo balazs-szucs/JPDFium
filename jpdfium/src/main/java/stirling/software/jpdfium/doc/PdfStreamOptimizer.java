@@ -29,6 +29,7 @@ public final class PdfStreamOptimizer {
      */
     public static void optimize(Path input, Path output) {
         try {
+            PdfSignatureGuard.requireUnsigned(input, "stream optimization");
             if (QpdfLib.optimizeFile(input, output, 0, PdfOptimizer.OBJECT_STREAMS_GENERATE,
                     PdfOptimizer.DEFAULT, PdfOptimizer.DEFAULT)) {
                 return;
@@ -61,6 +62,7 @@ public final class PdfStreamOptimizer {
      */
     public static void compact(Path input, Path output) {
         try {
+            PdfSignatureGuard.requireUnsigned(input, "stream compaction");
             if (QpdfLib.optimizeFile(input, output, 0, PdfOptimizer.DEFAULT,
                     PdfOptimizer.DEFAULT, PdfOptimizer.DEFAULT)) {
                 return;
