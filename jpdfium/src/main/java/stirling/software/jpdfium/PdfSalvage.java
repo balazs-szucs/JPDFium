@@ -29,6 +29,13 @@ final class PdfSalvage {
     /** Salvage materialises the whole document on the heap; refuse absurd inputs. */
     static final long MAX_SALVAGE_BYTES = 256L << 20;
 
+    // The synthesised xref has one entry per object number up to the largest
+    // scanned number, so an unbounded header number in a corrupt file would
+    // turn the rebuild into a heap-sized loop. Object numbers and generations
+    // outside the PDF ranges cannot be referenced by the rebuilt xref anyway.
+    static final int MAX_OBJECT_NUMBER = 8_000_000;
+    static final int MAX_GENERATION = 65535;
+
     private static final Pattern OBJECT_HEADER = Pattern.compile("(\\d+) (\\d+) obj\\b");
     private static final Pattern CATALOG_TYPE = Pattern.compile("/Type\\s*/Catalog(?![A-Za-z])");
     private static final Pattern TRAILER_REF =
@@ -72,7 +79,7 @@ final class PdfSalvage {
             } catch (NumberFormatException ignored) {
                 continue;
             }
-            if (number <= 0) {
+            if (number <= 0 || number >= MAX_OBJECT_NUMBER || generation > MAX_GENERATION) {
                 continue;
             }
             int bodyStart = matcher.end();
@@ -184,8 +191,14 @@ final class PdfSalvage {
         String found = null;
         while (matcher.find()) {
             if (matcher.group(1).equals(name)) {
-                int number = Integer.parseInt(matcher.group(2));
-                int generation = Integer.parseInt(matcher.group(3));
+                int number;
+                int generation;
+                try {
+                    number = Integer.parseInt(matcher.group(2));
+                    generation = Integer.parseInt(matcher.group(3));
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
                 if (objects.containsKey(number)) {
                     found = " /" + name + " " + number + " " + generation + " R";
                 }

@@ -250,7 +250,14 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     private static PdfDocument trySalvage(byte[] data, String password, PdfCorruptException original) {
-        byte[] rebuilt = data == null ? null : PdfSalvage.rebuild(data);
+        byte[] rebuilt;
+        try {
+            rebuilt = data == null ? null : PdfSalvage.rebuild(data);
+        } catch (RuntimeException rebuildFailure) {
+            // The rebuild scan must never mask the original corrupt failure.
+            original.addSuppressed(rebuildFailure);
+            throw original;
+        }
         if (rebuilt == null) {
             throw original;
         }
@@ -292,7 +299,12 @@ public final class PdfDocument implements AutoCloseable {
         } catch (RuntimeException ignored) {
             return doc;
         }
-        byte[] rebuilt = data == null ? null : PdfSalvage.rebuild(data);
+        byte[] rebuilt;
+        try {
+            rebuilt = data == null ? null : PdfSalvage.rebuild(data);
+        } catch (RuntimeException ignored) {
+            return doc;
+        }
         if (rebuilt == null) {
             return doc;
         }
