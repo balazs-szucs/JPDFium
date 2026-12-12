@@ -47,11 +47,16 @@ class FontNormalizerTest {
 
     @Test
     void classifyEmptyFontDataRejects() {
-        // The real bridge must fail closed on empty font data: FreeType rejects
-        // it and classify surfaces that as PdfCorruptException. The stub
-        // returns a default, so the pin only runs against the real library.
-        assumeTrue(NativeRuntime.isFull(), "classify contract requires the real native library");
-        assertThrows(PdfCorruptException.class, () -> FontNormalizer.classify(EMPTY_BYTES));
+        assertThrows(IllegalArgumentException.class, () -> FontNormalizer.classify(EMPTY_BYTES));
+        assertThrows(IllegalArgumentException.class, () -> FontNormalizer.classify(null));
+    }
+
+    @Test
+    void subsetRejectsEmptyInputs() {
+        assertThrows(IllegalArgumentException.class, () -> FontNormalizer.subset(null, new int[] {'A'}, false));
+        assertThrows(IllegalArgumentException.class, () -> FontNormalizer.subset(EMPTY_BYTES, new int[] {'A'}, false));
+        assertThrows(IllegalArgumentException.class, () -> FontNormalizer.subset(new byte[] {1}, null, false));
+        assertThrows(IllegalArgumentException.class, () -> FontNormalizer.subset(new byte[] {1}, new int[0], false));
     }
 
     @Test

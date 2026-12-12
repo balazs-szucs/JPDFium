@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -32,5 +33,36 @@ class FontInfoTest {
         assertTrue(FontInfo.STANDARD_14.contains("Courier"));
         assertTrue(FontInfo.STANDARD_14.contains("Symbol"));
         assertTrue(FontInfo.STANDARD_14.contains("ZapfDingbats"));
+    }
+
+    @Test
+    void standard14RequiresExactNameAfterSubsetPrefix() {
+        assertTrue(new FontInfo("ABCDEF+Helvetica", "Type1", false).isStandard14());
+        assertTrue(new FontInfo("ABCDEF+Times-Roman", "Type1", false).isStandard14());
+        assertFalse(new FontInfo("HelveticaNeue-Bold", "TrueType", false).isStandard14());
+        assertFalse(new FontInfo("HelveticaNeue", "TrueType", false).isStandard14());
+        assertFalse(new FontInfo("MyHelvetica", "TrueType", false).isStandard14());
+        assertFalse(new FontInfo("Symbola", "Type1", false).isStandard14());
+        assertFalse(new FontInfo("ZapfDingbatsXYZ", "Type1", false).isStandard14());
+        assertFalse(new FontInfo("MyCourierNew", "Type1", false).isStandard14());
+        assertFalse(new FontInfo("CourierNew", "Type1", false).isStandard14());
+        assertFalse(new FontInfo("NotCourier-Bold", "Type1", false).isStandard14());
+        assertFalse(new FontInfo("Times", "Type1", false).isStandard14());
+        assertFalse(new FontInfo("TimesNewRoman", "TrueType", false).isStandard14());
+        assertFalse(new FontInfo(null, "Type1", false).isStandard14());
+    }
+
+    @Test
+    void fontNameFromNameRejectsUnknownInsteadOfSilentHelvetica() {
+        assertEquals("Helvetica", stirling.software.jpdfium.model.FontName.fromName("Helvetica").fontName());
+        assertEquals("Helvetica", stirling.software.jpdfium.model.FontName.fromName(" Helvetica ").fontName());
+        assertThrows(IllegalArgumentException.class,
+                () -> stirling.software.jpdfium.model.FontName.fromName("Arial"));
+        assertThrows(IllegalArgumentException.class,
+                () -> stirling.software.jpdfium.model.FontName.fromName("NoSuchFamilyXYZ"));
+        assertThrows(IllegalArgumentException.class,
+                () -> stirling.software.jpdfium.model.FontName.fromName("helvetica"));
+        assertThrows(IllegalArgumentException.class,
+                () -> stirling.software.jpdfium.model.FontName.fromName(null));
     }
 }

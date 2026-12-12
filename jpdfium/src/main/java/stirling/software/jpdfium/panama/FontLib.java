@@ -175,6 +175,7 @@ public final class FontLib {
     }
 
     public static byte[] getData(long page, int fontIndex) {
+        if (fontIndex < 0) throw new IllegalArgumentException("fontIndex must not be negative");
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
@@ -190,6 +191,7 @@ public final class FontLib {
     }
 
     public static String classify(byte[] fontData) {
+        if (fontData == null || fontData.length == 0) throw new IllegalArgumentException("fontData must not be empty");
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
@@ -260,6 +262,8 @@ public final class FontLib {
     }
 
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
+        if (fontData == null || fontData.length == 0) throw new IllegalArgumentException("fontData must not be empty");
+        if (codepoints == null || codepoints.length == 0) throw new IllegalArgumentException("codepoints must not be empty");
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
