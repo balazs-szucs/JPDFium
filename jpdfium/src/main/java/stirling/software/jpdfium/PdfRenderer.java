@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.function.BiConsumer;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 
 import java.util.List;
@@ -50,6 +52,12 @@ public final class PdfRenderer {
     private static final int DEFAULT_FILE_DPI = 150;
 
     private final PdfDocument document;
+
+    private static void requirePositiveFinite(float v, String name) {
+        if (!(v > 0) || Float.isNaN(v) || Float.isInfinite(v)) {
+            throw new IllegalArgumentException(name + " must be a positive finite value");
+        }
+    }
 
     /**
      * Constructs a new renderer for the given PDF document.
@@ -198,6 +206,52 @@ public final class PdfRenderer {
     }
 
     /**
+     * Renders every page in order at the specified DPI, handing each
+     * image to {@code action} as soon as it is rendered and then
+     * releasing it. Unlike {@link #renderImages(float, ColorType)},
+     * peak memory stays at one page image regardless of document
+     * length, so very long documents can be processed (counted,
+     * hashed, written) without retaining every page.
+     *
+     * @param dpi       render resolution
+     * @param colorType render color type
+     * @param action    receives each page index and its rendered image
+     */
+    public void forEachRenderedImage(float dpi, ColorType colorType,
+            BiConsumer<Integer, BufferedImage> action) {
+        int count = document.pageCount();
+        List<Integer> indices = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            indices.add(i);
+        }
+        forEachRenderedImage(indices, dpi, colorType, action);
+    }
+
+    /**
+     * Renders the specified pages in order at the specified DPI, handing
+     * each image to {@code action} as soon as it is rendered and then
+     * releasing it. Out-of-range indices are skipped, matching
+     * {@link #renderImages(Iterable, float, ColorType)}.
+     *
+     * @param pageIndices pages to render, in order
+     * @param dpi         render resolution
+     * @param colorType   render color type
+     * @param action      receives each page index and its rendered image
+     */
+    public void forEachRenderedImage(Iterable<Integer> pageIndices, float dpi, ColorType colorType,
+            BiConsumer<Integer, BufferedImage> action) {
+        requirePositiveFinite(dpi, "dpi");
+        if (pageIndices == null) throw new IllegalArgumentException("pageIndices must not be null");
+        if (action == null) throw new IllegalArgumentException("action must not be null");
+        int count = document.pageCount();
+        for (int idx : pageIndices) {
+            if (idx >= 0 && idx < count) {
+                action.accept(idx, renderImageWithDPI(idx, dpi, colorType));
+            }
+        }
+    }
+
+    /**
      * Combines all pages vertically into a single image, centered horizontally.
      * Matches Stirling-PDF's single-image behavior.
      *
@@ -280,8 +334,69 @@ public final class PdfRenderer {
      * @return combined stitched image
      */
     public BufferedImage renderCombinedImage(Iterable<Integer> pageIndices, float dpi, ColorType colorType) {
-        List<BufferedImage> pages = renderImages(pageIndices, dpi, colorType);
-        return PdfImageIO.combineVertically(pages, colorType, colorType == ColorType.ARGB);
+        if (pageIndices == null) throw new IllegalArgumentException("pageIndices must not be null");
+        int count = document.pageCount();
+        List<Integer> valid = new ArrayList<>();
+        for (int idx : pageIndices) {
+            if (idx >= 0 && idx < count) {
+                valid.add(idx);
+            }
+        }
+        if (valid.isEmpty()) {
+            throw new IllegalArgumentException("images must not be empty");
+        }
+        requirePositiveFinite(dpi, "dpi");
+        // Size the canvas from page sizes first (floor matches native
+        // truncation, as in renderCombinedImage(float, ColorType)), then
+        // render, draw and release one page at a time instead of
+        // retaining every rendered page before combining.
+        int maxW = 0;
+        long totalH = 0;
+        for (int idx : valid) {
+            try (PdfPage p = document.page(idx)) {
+                PageSize sz = p.size();
+                long wl = Math.max(1L, (long) Math.floor(sz.width() * (double) dpi / 72.0));
+                long hl = Math.max(1L, (long) Math.floor(sz.height() * (double) dpi / 72.0));
+                if (wl > Integer.MAX_VALUE || hl > Integer.MAX_VALUE) {
+                    throw new JPDFiumException("render too large: " + wl + "x" + hl);
+                }
+                maxW = Math.max(maxW, (int) wl);
+                totalH += hl;
+            }
+        }
+        long maxPixels = JpdfiumLib.maxRenderPixels();
+        long totalPixels = maxW * totalH;
+        if (maxPixels > 0 && totalPixels > maxPixels) {
+            throw new JPDFiumException(String.format(
+                    "refusing to stitch %dx%d pixels - exceeds jpdfium.maxRenderPixels=%d. "
+                            + "Reduce the DPI or raise -Djpdfium.maxRenderPixels (0 disables the bound)",
+                    maxW, totalH, maxPixels));
+        }
+        if (totalH > Integer.MAX_VALUE) {
+            throw new JPDFiumException(
+                    "stitched image height exceeds supported dimensions");
+        }
+        boolean transparent = (colorType == ColorType.ARGB);
+        int targetType = (colorType != null) ? colorType.bufferedImageType()
+                : (transparent ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+        BufferedImage combined = new BufferedImage(maxW, (int) totalH, targetType);
+        Graphics2D g = combined.createGraphics();
+        try {
+            if (!transparent && targetType != BufferedImage.TYPE_INT_ARGB) {
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, maxW, (int) totalH);
+            }
+            int currentY = 0;
+            for (int idx : valid) {
+                BufferedImage pageImg = renderImageWithDPI(idx, dpi, colorType);
+                int x = (maxW - pageImg.getWidth()) / 2;
+                g.drawImage(pageImg, x, currentY, null);
+                currentY += pageImg.getHeight();
+            }
+        } finally {
+            g.dispose();
+        }
+        return combined;
     }
 
     /**
@@ -359,8 +474,9 @@ public final class PdfRenderer {
      * @throws IOException if writing fails
      */
     public void renderToMultiPageTiff(Path outputPath, float dpi, ColorType colorType) throws IOException {
-        List<BufferedImage> images = renderImages(dpi, colorType);
-        PdfImageIO.writeMultiPageTiff(images, outputPath);
+        try (OutputStream os = new java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(outputPath))) {
+            renderToMultiPageTiff(os, dpi, colorType);
+        }
     }
 
     /**
@@ -384,8 +500,27 @@ public final class PdfRenderer {
      * @throws IOException if writing fails
      */
     public void renderToMultiPageTiff(OutputStream output, float dpi, ColorType colorType) throws IOException {
-        List<BufferedImage> images = renderImages(dpi, colorType);
-        PdfImageIO.writeMultiPageTiff(images, output);
+        // Stream frames one page at a time (same writer as
+        // renderToMultiPageTiffBytes) so peak memory does not grow
+        // with document length.
+        PdfImageIO.writeMultiPageTiffStreaming(renderedFrameIterator(dpi, colorType), output);
+    }
+
+    private Iterator<BufferedImage> renderedFrameIterator(float dpi, ColorType colorType) {
+        int count = document.pageCount();
+        return new Iterator<>() {
+            private int idx = 0;
+
+            @Override
+            public boolean hasNext() {
+                return idx < count;
+            }
+
+            @Override
+            public BufferedImage next() {
+                return renderImageWithDPI(idx++, dpi, colorType);
+            }
+        };
     }
 
     /**
@@ -409,8 +544,11 @@ public final class PdfRenderer {
      * @throws IOException if encoding fails
      */
     public byte[] renderToMultiPageTiffBytes(float dpi, ColorType colorType) throws IOException {
-        List<BufferedImage> images = renderImages(dpi, colorType);
-        return PdfImageIO.writeMultiPageTiffToBytes(images);
+        // The byte[] result must be fully materialized, but page images are
+        // rendered and released one at a time.
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        PdfImageIO.writeMultiPageTiffStreaming(renderedFrameIterator(dpi, colorType), baos);
+        return baos.toByteArray();
     }
 
     /**

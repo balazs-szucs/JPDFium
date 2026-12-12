@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 
 /**
@@ -291,6 +292,22 @@ public final class PdfImageIO {
         } else {
             BufferedOutputStream bos = new BufferedOutputStream(output);
             ImageCodecs.writeMultiPageTiff(images, bos, quality);
+            bos.flush();
+        }
+    }
+
+    /**
+     * Writes multiple images as consecutive frames of a multi-page TIFF to an OutputStream,
+     * streaming frames as the iterator produces them.
+     */
+    public static void writeMultiPageTiffStreaming(Iterator<BufferedImage> images, OutputStream output)
+            throws IOException {
+        if (output == null) throw new IllegalArgumentException("output must not be null");
+        if (output instanceof BufferedOutputStream || output instanceof ByteArrayOutputStream) {
+            ImageCodecs.writeMultiPageTiffStreaming(images, output, 1.0f);
+        } else {
+            BufferedOutputStream bos = new BufferedOutputStream(output);
+            ImageCodecs.writeMultiPageTiffStreaming(images, bos, 1.0f);
             bos.flush();
         }
     }
