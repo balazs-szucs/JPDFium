@@ -62,12 +62,14 @@ public final class PdfRepair {
 
     private final boolean validateIcc;
     private final boolean validateJpx;
+    private final boolean repairMissingDescendantFonts;
 
     private PdfRepair(byte[] inputBytes, int flags,
             boolean usePdfioFallback, boolean useLopdfFallback,
             boolean transcodeBrotli,
             boolean validateIcc, boolean validateJpx,
-            boolean writeDiagnostics, boolean sanitize) {
+            boolean writeDiagnostics, boolean sanitize,
+            boolean repairMissingDescendantFonts) {
         this.inputBytes = inputBytes;
         this.flags = flags;
         this.usePdfioFallback = usePdfioFallback;
@@ -77,6 +79,7 @@ public final class PdfRepair {
         this.validateJpx = validateJpx;
         this.writeDiagnostics = writeDiagnostics;
         this.sanitize = sanitize;
+        this.repairMissingDescendantFonts = repairMissingDescendantFonts;
     }
 
     public boolean validateIcc() { return validateIcc; }
@@ -155,6 +158,16 @@ public final class PdfRepair {
             }
         }
 
+        // Stand-in for deleted CIDFont descendants: without a descendant
+        // dictionary the Type0 font cannot load at all, so this runs before
+        // the core stage. No-op (byte-identical) when no descendant is missing.
+        if (repairMissingDescendantFonts) {
+            DescendantFontRepair.Outcome outcome = DescendantFontRepair.repair(current);
+            if (outcome.changed()) {
+                current = outcome.pdf();
+            }
+        }
+
         RepairResult coreResult = RepairLib.repair(current, flags);
 
         if (usePdfioFallback && !coreResult.isUsable()) {
@@ -209,6 +222,7 @@ public final class PdfRepair {
         private boolean doValidateJpx;
         private boolean doWriteDiagnostics = true;
         private boolean doSanitize;
+        private boolean doRepairMissingDescendantFonts;
 
         private Builder() {
         }
@@ -304,6 +318,23 @@ public final class PdfRepair {
             return this;
         }
 
+        /**
+         * Enable stand-in repair for Type0 fonts whose CIDFont descendant
+         * ({@code /DescendantFonts[0]}) is missing or invalid. A minimal
+         * CIDFontType2 descendant plus FontDescriptor is appended as an
+         * incremental update so the surviving {@code /ToUnicode} CMap can
+         * decode the text again; glyph shapes are not restored (no font
+         * program is embedded). No-op on files with intact descendants.
+         * Opt-in; not enabled by {@link #all()} because it changes the
+         * bytes handed to qpdf even on files qpdf would open unchanged.
+         *
+         * @param enable {@code true} to enable (default {@code false})
+         */
+        public Builder repairMissingDescendantFonts(boolean enable) {
+            this.doRepairMissingDescendantFonts = enable;
+            return this;
+        }
+
         /** Enable all core + Phase 2 repair strategies (including Rust lopdf + sanitize). */
         public Builder all() {
             this.doForceVersion14 = true;
@@ -338,7 +369,8 @@ public final class PdfRepair {
 
             return new PdfRepair(inputBytes, flags,
                     doUsePdfioFallback, doUseLopdfFallback, doTranscodeBrotli,
-                    doValidateIcc, doValidateJpx, doWriteDiagnostics, doSanitize);
+                    doValidateIcc, doValidateJpx, doWriteDiagnostics, doSanitize,
+                    doRepairMissingDescendantFonts);
         }
     }
 }
