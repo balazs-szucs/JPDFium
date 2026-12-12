@@ -125,6 +125,28 @@ class VipsDecoderTest {
     }
 
     @Test
+    void decodeMultiBandTiffKeepsFirstThreeBandsAsRgb() throws IOException {
+        assumeVips();
+        assumeTrue(VipsAvailability.isFormatDecodable(VipsFormat.TIFF), "tiffload unavailable");
+        byte[] tiff;
+        try (java.io.InputStream in = getClass().getResourceAsStream("/images/vips/multi6.tiff")) {
+            assertNotNull(in, "multi6.tiff fixture must be present");
+            tiff = in.readAllBytes();
+        }
+        byte[] rgba = VipsDecoder.decodeToRgba(tiff);
+        assertEquals(16, readLeInt32(rgba, 0));
+        assertEquals(8, readLeInt32(rgba, 4));
+        assertEquals(8 + 16 * 8 * 4L, rgba.length);
+        for (int p = 0; p < 16 * 8; p++) {
+            int off = 8 + p * 4;
+            assertEquals((18 * p) % 256, rgba[off] & 0xFF, "R of pixel " + p);
+            assertEquals((18 * p + 3) % 256, rgba[off + 1] & 0xFF, "G of pixel " + p);
+            assertEquals((18 * p + 6) % 256, rgba[off + 2] & 0xFF, "B of pixel " + p);
+            assertEquals(255, rgba[off + 3] & 0xFF, "A of pixel " + p);
+        }
+    }
+
+    @Test
     void bombProtectionRejectsHugeDimensions() {
         byte[] fakeBombHeader = new byte[8];
         writeLeInt32(fakeBombHeader, 0, 50_000);

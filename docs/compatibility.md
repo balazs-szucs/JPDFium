@@ -15,12 +15,30 @@ JPDFium is built and tested against Java 25. Earlier releases are not supported.
 
 | Platform | Architectures | Notes |
 |---|---|---|
-| Linux (glibc) | x64, arm64 | Tested on Ubuntu. |
+| Linux (glibc) | x64, arm64 | Targets Ubuntu 24.04's system libraries. |
 | Linux musl | x64, arm64 | For Alpine and similar. Requires the `linux-musl` artifacts, which are experimental. |
 | macOS | x64, arm64 | Tested on macOS 14 and macOS 15. |
 | Windows | x64, arm64 | Tested on Windows Server 2022 and Windows 11 arm64. |
 
 Graphics processing uses the CPU. There is no GPU rendering path.
+
+### Linux native build baseline
+
+The glibc native bundles target Ubuntu 24.04: glibc 2.39, GLIBCXX_3.4.33
+and CXXABI_1.3.15 or earlier. Ubuntu 22.04 is below this baseline. Other
+distributions need compatible glibc and C++ runtimes for their architecture.
+
+PDFium and vips prebuild producers pin the build environment to Ubuntu 24.04.
+Shared-library prebuilds and final bundles are checked before publication.
+Static archives are checked after linking the final bundle. Snapshot and
+release workflows run native loading, merge/extract preservation and vips codec tests
+against the staged artifacts in Ubuntu 24.04 and 26.04 containers on both
+Linux architectures.
+
+A newer CI host or application Docker image does not require a newer native
+build baseline. Keep the compatibility container or sysroot fixed when
+upgrading the host. Native libraries built against newer system libraries
+can fail to load on older runtimes, even when the Java code is unchanged.
 
 ## Redaction
 
@@ -63,7 +81,7 @@ Forms can be read, filled, and flattened. Form field creation is not exposed.
 
 ## Images
 
-Without `jpdfium-vips`, formats are whatever `javax.imageio` provides, which depends on your JDK and any ImageIO plugins on the classpath. A stock JDK 25 provides PNG, JPEG, and BMP.
+Without `jpdfium-vips`, formats are whatever `javax.imageio` provides. A stock JDK handles baseline TIFF, including multi-page output; add a TIFF ImageIO plugin for BigTIFF/CMYK variants. Other formats depend on your JDK and any ImageIO plugins on the classpath. A stock JDK 25 provides PNG, JPEG, BMP, and baseline TIFF.
 
 With `jpdfium-vips`, the libvips codec reads and writes WebP, HEIC, AVIF, JXL, and JPEG 2000 in addition to PNG, JPEG, and TIFF. Reading and writing are probed independently, so a libvips build without a given encoder still decodes that format. See [images.md](images.md) for the per-format table.
 
@@ -71,7 +89,7 @@ With `jpdfium-vips`, the libvips codec reads and writes WebP, HEIC, AVIF, JXL, a
 
 Native modules are published for eight platform targets. All eight run in the release CI matrix, defined in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), which builds each target and runs the test suite against it.
 
-The vips modules cover six targets: Linux x64 and arm64, macOS x64 and arm64, and Windows x64 and arm64. There is no musl vips build, so Alpine and other musl runtimes are limited to ImageIO formats.
+The vips modules cover Linux x64 and arm64 (glibc), macOS x64 and arm64, and Windows x64 and arm64. The FreeBSD x64 vips artifact is produced by the Prebuild libvips workflow and joins the release matrix once its prebuild asset is pinned.
 
 A published artifact means the module exists for that target. It is not a promise that the artifact carries native libraries: the musl modules are experimental and can be published without a payload while their build is stabilised. Run [`.github/scripts/check-natives-jars.sh`](../.github/scripts/check-natives-jars.sh) against a downloaded release to see which platforms shipped libraries.
 
