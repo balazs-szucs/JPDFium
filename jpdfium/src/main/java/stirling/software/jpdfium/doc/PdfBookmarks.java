@@ -6,6 +6,8 @@ import stirling.software.jpdfium.panama.FfmHelper;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -195,7 +197,14 @@ public final class PdfBookmarks {
             } catch (Throwable t) {
                 throw new JPDFiumException(t);
             }
-            return FfmHelper.fromByteString(bufferSegment, needed);
+            // FPDFAction_GetURIPath returns the action string's raw bytes.
+            // A UTF-16BE BOM means a writer text-encoded the URI; decode it
+            // instead of surfacing NUL-interleaved garbage.
+            byte[] data = bufferSegment.asSlice(0, needed - 1).toArray(ValueLayout.JAVA_BYTE);
+            if (data.length >= 2 && data[0] == (byte) 0xFE && data[1] == (byte) 0xFF) {
+                return new String(data, 2, data.length - 2, StandardCharsets.UTF_16BE);
+            }
+            return new String(data, StandardCharsets.UTF_8);
         }
     }
 

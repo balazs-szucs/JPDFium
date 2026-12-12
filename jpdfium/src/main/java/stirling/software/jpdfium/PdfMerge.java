@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import stirling.software.jpdfium.doc.ActionType;
 import stirling.software.jpdfium.doc.Bookmark;
 import stirling.software.jpdfium.doc.PdfBookmarkEditor;
 import stirling.software.jpdfium.doc.PdfMerger;
@@ -60,7 +61,9 @@ public final class PdfMerge {
      * or fails; live documents are materialized to temp files first.
      *
      * <p>Bookmarks from every source are carried into the result with their
-     * page targets remapped to the merged page order.
+     * page targets remapped to the merged page order, including URI actions
+     * (restored after the native merge, which rebuilds outlines from page
+     * destinations only).
      */
     public static PdfDocument merge(List<PdfDocument> documents, StorageOptions options) {
         if (documents.isEmpty()) throw new IllegalArgumentException("At least one document is required");
@@ -70,6 +73,9 @@ public final class PdfMerge {
         for (PdfDocument sourceDoc : documents) {
             pageOffset += sourceDoc.pageCount();
         }
+        // Source bookmarks with their merge offsets, computed before any native
+        // path runs so a fast native result can still be outline-repaired below.
+        List<Bookmark> collectedBookmarks = collectMergedBookmarks(documents);
 
         if (options.mode() != StorageOptions.Mode.MEMORY) {
             if (QpdfLib.isMergeFilesSupported()) {
@@ -92,7 +98,8 @@ public final class PdfMerge {
                         try (PdfDocument verify = PdfDocument.open(tmp)) {
                             if (verify.pageCount() == pageOffset) {
                                 cleanup.remove(tmp);
-                                return PdfDocument.openTemp(tmp);
+                                return restoreExternalOutlineActions(
+                                        PdfDocument.openTemp(tmp), collectedBookmarks, options);
                             }
                         }
                     }
@@ -116,7 +123,7 @@ public final class PdfMerge {
                 try {
                     candidate = PdfDocument.open(mergedBytes);
                     if (candidate.pageCount() == pageOffset) {
-                        return candidate;
+                        return restoreExternalOutlineActions(candidate, collectedBookmarks, options);
                     }
                     candidate.close();
                 } catch (Exception _) {
@@ -171,8 +178,13 @@ public final class PdfMerge {
             try {
                 int expectedPages = 0;
                 boolean allOpenable = true;
+                List<Bookmark> collectedBookmarks = new ArrayList<>();
                 for (Path p : paths) {
                     try (PdfDocument doc = PdfDocument.open(p)) {
+                        List<Bookmark> source = doc.bookmarks();
+                        if (!source.isEmpty()) {
+                            collectedBookmarks.addAll(offsetBookmarks(source, expectedPages));
+                        }
                         expectedPages += doc.pageCount();
                     } catch (Exception _) {
                         allOpenable = false;
@@ -188,7 +200,8 @@ public final class PdfMerge {
                                 if (verify.pageCount() == expectedPages) {
                                     PdfDocument owned = PdfDocument.openTemp(tmp);
                                     done = true;
-                                    return owned;
+                                    return restoreExternalOutlineActions(
+                                            owned, collectedBookmarks, options);
                                 }
                             }
                         }
@@ -212,10 +225,15 @@ public final class PdfMerge {
                 List<byte[]> inputBytes = new ArrayList<>(paths.size());
                 int expectedPages = 0;
                 boolean allOpenable = true;
+                List<Bookmark> collectedBookmarks = new ArrayList<>();
                 for (Path p : paths) {
                     byte[] b = Files.readAllBytes(p);
                     inputBytes.add(b);
                     try (PdfDocument doc = PdfDocument.open(b)) {
+                        List<Bookmark> source = doc.bookmarks();
+                        if (!source.isEmpty()) {
+                            collectedBookmarks.addAll(offsetBookmarks(source, expectedPages));
+                        }
                         expectedPages += doc.pageCount();
                     } catch (Exception _) {
                         allOpenable = false;
@@ -229,7 +247,8 @@ public final class PdfMerge {
                         try {
                             candidate = PdfDocument.open(mergedBytes);
                             if (candidate.pageCount() == expectedPages) {
-                                return candidate;
+                                return restoreExternalOutlineActions(
+                                        candidate, collectedBookmarks, options);
                             }
                             candidate.close();
                         } catch (Exception _) {
@@ -292,7 +311,10 @@ public final class PdfMerge {
      * <p>Bookmarks from every input are merged natively with their titles,
      * hierarchy and page destinations remapped to the output page order. An
      * outline item whose source destination is not a page (a URI or file
-     * action) keeps its title and position but loses the action.
+     * action) keeps its title and position but loses the action on the
+     * file-to-file native fast path; the {@code merge}/{@code mergeFiles}
+     * document paths restore URI actions (see
+     * {@link stirling.software.jpdfium.doc.PdfMerger}).
      *
      * <p>Falls back to {@link #mergeFiles(List)} plus save when the
      * file-backed native path is unavailable.
@@ -364,6 +386,37 @@ public final class PdfMerge {
             tx.publish(SaveOptions.ephemeral());
             return true;
         }
+    }
+
+    /**
+     * The native QPDF merge rebuilds outlines from page destinations only: a
+     * source item carrying a URI action keeps its title and hierarchy but loses
+     * the action. When any collected source bookmark has a URI action, rewrite
+     * the outline from the collected bookmarks (which retain action type and
+     * URI) so the action survives; otherwise return the native result untouched.
+     * Closing ownership follows {@link #detachWithBookmarks}: the returned
+     * document is new and {@code nativeMerged} is closed by the rewrite --
+     * callers must not use it afterwards. A rewrite failure propagates to the
+     * caller's existing fallthrough handling.
+     */
+    private static PdfDocument restoreExternalOutlineActions(
+            PdfDocument nativeMerged, List<Bookmark> collectedBookmarks, StorageOptions options) {
+        if (!hasUriBookmarks(collectedBookmarks)) {
+            return nativeMerged;
+        }
+        return detachWithBookmarks(nativeMerged, collectedBookmarks, options);
+    }
+
+    private static boolean hasUriBookmarks(List<Bookmark> bookmarks) {
+        for (Bookmark bookmark : bookmarks) {
+            if (bookmark.actionType() == ActionType.URI) {
+                return true;
+            }
+            if (bookmark.hasChildren() && hasUriBookmarks(bookmark.children())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

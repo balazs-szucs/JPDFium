@@ -14,8 +14,27 @@ import java.util.List;
 /**
  * In-process PDF document merging backed by QPDF.
  *
- * <p>Merges page object graphs directly, preserving bookmarks, forms,
- * and structure trees while deduplicating shared resources.
+ * <p>Merges page object graphs directly. Semantics, verified against the
+ * native assembler:
+ *
+ * <ul>
+ *   <li>Pages are copied with their annotations and form widgets. Within one
+ *       source document, shared objects are copied once; identical objects in
+ *       <em>different</em> source documents are <strong>not</strong> content-deduplicated
+ *       (unlike iText's smart mode) -- merging two files that embed the same
+ *       image or font program yields two copies.
+ *   <li>Form fields survive. When two sources declare a field with the same
+ *       fully-qualified name, the later field is renamed by appending a numeric
+ *       suffix ({@code name} becomes {@code name+1}) so both values stay
+ *       independently addressable instead of aliasing one logical field.
+ *   <li>Outlines keep their hierarchy with destinations remapped to merged
+ *       page indices, normalized to {@code /Fit}. An item whose action is not
+ *       an internal GoTo (URI/launch) keeps its title and hierarchy but loses
+ *       its action on this direct-native path; {@link stirling.software.jpdfium.PdfMerge}
+ *       restores URI actions on its document-returning paths.
+ *   <li>The structure tree ({@code /StructTreeRoot}) and XFA forms are dropped,
+ *       as is any document-level usage-rights signature ({@code /Perms}).
+ * </ul>
  */
 public final class PdfMerger {
 

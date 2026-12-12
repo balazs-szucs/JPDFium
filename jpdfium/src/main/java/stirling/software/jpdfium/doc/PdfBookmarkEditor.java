@@ -454,7 +454,7 @@ public final class PdfBookmarkEditor {
                 appendix.append(" /Count ").append(node.count);
             }
             if (node.actionType == ActionType.URI && node.uri != null) {
-                appendix.append(" /A << /Type /Action /S /URI /URI ").append(pdfString(node.uri)).append(" >>");
+                appendix.append(" /A << /Type /Action /S /URI /URI ").append(pdfUriString(node.uri)).append(" >>");
             } else if (node.pageIndex >= 0) {
                 int targetPage = Math.clamp(node.pageIndex, 0, pageCount - 1);
                 appendix.append(" /Dest [").append(targetPage).append(" /Fit]");
@@ -652,6 +652,23 @@ public final class PdfBookmarkEditor {
         return cleaned.substring(0, closing)
                 + " /Outlines " + outlinesObjNum + " 0 R "
                 + cleaned.substring(closing);
+    }
+
+    /**
+     * A URI action value is a byte string, not text: viewers (PDFium's
+     * {@code FPDFAction_GetURIPath} included) return its bytes verbatim, so the
+     * UTF-16BE encoding used for titles would read back as garbage. Write the
+     * UTF-8 bytes as a hex string instead -- identical to the ASCII literal for
+     * the overwhelmingly common percent-encoded URI.
+     */
+    private static String pdfUriString(String uri) {
+        StringBuilder sb = new StringBuilder(2 + uri.length() * 2);
+        sb.append('<');
+        for (byte b : uri.getBytes(StandardCharsets.UTF_8)) {
+            sb.append(String.format("%02X", b & 0xFF));
+        }
+        sb.append('>');
+        return sb.toString();
     }
 
     private static String pdfString(String str) {

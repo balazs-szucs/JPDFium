@@ -8,9 +8,13 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
 import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
+import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
+import org.apache.pdfbox.pdmodel.interactive.form.PDField;
+import org.apache.pdfbox.pdmodel.interactive.form.PDTextField;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -174,6 +178,78 @@ class PdfBookmarkEditorTest {
         }
     }
 
+    /**
+     * The native QPDF merge rebuilds outlines from page destinations only, so a
+     * URI item would arrive as a dead title. PdfMerge must restore the action
+     * (IT21): hierarchy, page remapping and the URI itself all survive.
+     */
+    @Test
+    void mergePreservesUriOutlineActions() throws Exception {
+        assumeTrue(QpdfLib.isMergeSupported(), "QPDF merge unavailable");
+        for (StorageOptions.Mode mode : StorageOptions.Mode.values()) {
+            try (PdfDocument a = PdfDocument.open(uriBookmarkedPdf("A"));
+                 PdfDocument b = PdfDocument.open(uriBookmarkedPdf("B"));
+                 PdfDocument merged = PdfMerge.merge(List.of(a, b),
+                         StorageOptions.builder().mode(mode).build())) {
+                assertEquals(4, merged.pageCount(), mode.name());
+                List<Bookmark> outline = merged.bookmarks();
+                assertEquals(4, outline.size(), mode.name());
+                assertEquals("A-one", outline.get(0).title(), mode.name());
+                assertEquals(0, outline.get(0).pageIndex(), mode.name());
+                assertEquals("A-child", outline.get(0).children().getFirst().title(), mode.name());
+                assertEquals(1, outline.get(0).children().getFirst().pageIndex(), mode.name());
+                assertUriItem(outline.get(1), "A-ext", "https://example.org/a", mode.name());
+                assertEquals("B-one", outline.get(2).title(), mode.name());
+                assertEquals(2, outline.get(2).pageIndex(), mode.name());
+                assertUriItem(outline.get(3), "B-ext", "https://example.org/b", mode.name());
+            }
+        }
+    }
+
+    private static void assertUriItem(Bookmark item, String title, String uri, String context) {
+        assertEquals(title, item.title(), context);
+        assertEquals(ActionType.URI, item.actionType(), context);
+        assertEquals(uri, item.uri().orElse(null), context);
+        assertEquals(-1, item.pageIndex(), context);
+    }
+
+    @Test
+    void mergeFilesPreservesUriOutlineActions() throws Exception {
+        assumeTrue(QpdfLib.isMergeFilesSupported(), "QPDF file merge unavailable");
+        Path a = write("uri-a.pdf", uriBookmarkedPdf("A"));
+        Path b = write("uri-b.pdf", uriBookmarkedPdf("B"));
+        try (PdfDocument merged = PdfMerge.mergeFiles(List.of(a, b),
+                StorageOptions.builder().memory().build())) {
+            List<Bookmark> outline = merged.bookmarks();
+            assertEquals(4, outline.size());
+            assertUriItem(outline.get(1), "A-ext", "https://example.org/a", "mergeFiles");
+            assertUriItem(outline.get(3), "B-ext", "https://example.org/b", "mergeFiles");
+        }
+    }
+
+    /**
+     * Two sources declaring the same field name: the later field is renamed
+     * ({@code name} -&gt; {@code name+1}) by the native assembler so both values
+     * stay independently addressable (IT21; iText smart/plain merge instead
+     * leaves two same-named fields).
+     */
+    @Test
+    void mergeRenamesCollidingFormFieldNames() throws Exception {
+        assumeTrue(QpdfLib.isMergeSupported(), "QPDF merge unavailable");
+        byte[] merged = PdfMerger.mergeBytes(
+                List.of(formPdf("Alice"), formPdf("Bob")));
+        assertTrue(merged != null && merged.length > 0);
+        try (PDDocument doc = Loader.loadPDF(merged)) {
+            assertEquals(2, doc.getNumberOfPages());
+            PDAcroForm form = doc.getDocumentCatalog().getAcroForm();
+            java.util.Map<String, String> values = new java.util.LinkedHashMap<>();
+            for (PDField field : form.getFields()) {
+                values.put(field.getFullyQualifiedName(), ((PDTextField) field).getValue());
+            }
+            assertEquals(java.util.Map.of("name", "Alice", "name+1", "Bob"), values);
+        }
+    }
+
     @Test
     void bytesOverloadKeepsDocumentInfo() throws Exception {
         byte[] withBookmarks = PdfBookmarkEditor.setBookmarks(bookmarkedPdf("A", 3),
@@ -326,6 +402,83 @@ class PdfBookmarkEditorTest {
                 else parent.addLast(item);
                 parent = item;
             }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] uriBookmarkedPdf(String prefix) throws Exception {
+        try (PDDocument document = new PDDocument()) {
+            List<PDPage> created = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                PDPage page = new PDPage(PDRectangle.LETTER);
+                document.addPage(page);
+                try (PDPageContentStream content = new PDPageContentStream(document, page)) {
+                    content.beginText();
+                    content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                    content.newLineAtOffset(72, 700);
+                    content.showText(prefix + " page " + (i + 1));
+                    content.endText();
+                }
+                created.add(page);
+            }
+            PDDocumentOutline outline = new PDDocumentOutline();
+            document.getDocumentCatalog().setDocumentOutline(outline);
+
+            PDOutlineItem one = new PDOutlineItem();
+            one.setTitle(prefix + "-one");
+            PDPageFitDestination oneDest = new PDPageFitDestination();
+            oneDest.setPage(created.get(0));
+            one.setDestination(oneDest);
+            outline.addLast(one);
+
+            PDOutlineItem child = new PDOutlineItem();
+            child.setTitle(prefix + "-child");
+            PDPageFitDestination childDest = new PDPageFitDestination();
+            childDest.setPage(created.get(1));
+            child.setDestination(childDest);
+            one.addLast(child);
+
+            PDOutlineItem ext = new PDOutlineItem();
+            ext.setTitle(prefix + "-ext");
+            PDActionURI uriAction = new PDActionURI();
+            uriAction.setURI("https://example.org/" + prefix.toLowerCase());
+            ext.setAction(uriAction);
+            outline.addLast(ext);
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            document.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] formPdf(String value) throws Exception {
+        try (PDDocument document = new PDDocument()) {
+            PDPage page = new PDPage(PDRectangle.LETTER);
+            document.addPage(page);
+            try (PDPageContentStream content = new PDPageContentStream(document, page)) {
+                content.beginText();
+                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                content.newLineAtOffset(72, 700);
+                content.showText("form");
+                content.endText();
+            }
+            PDAcroForm form = new PDAcroForm(document);
+            document.getDocumentCatalog().setAcroForm(form);
+            form.setDefaultResources(new org.apache.pdfbox.pdmodel.PDResources());
+            form.getDefaultResources().put(org.apache.pdfbox.cos.COSName.getPDFName("Helv"),
+                    new PDType1Font(Standard14Fonts.FontName.HELVETICA));
+            form.setDefaultAppearance("/Helv 10 Tf 0 g");
+            PDTextField field = new PDTextField(form);
+            field.setPartialName("name");
+            form.getFields().add(field);
+            var widget = field.getWidgets().getFirst();
+            widget.setRectangle(new PDRectangle(72, 600, 200, 20));
+            widget.setPage(page);
+            page.getAnnotations().add(widget);
+            field.setValue(value);
+
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             document.save(out);
             return out.toByteArray();
