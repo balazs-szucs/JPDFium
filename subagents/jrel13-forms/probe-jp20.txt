@@ -1,0 +1,101 @@
+PROBE::READ 0 name=txSimple type=TEXT value=<HelloTx> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=txMaxLen type=TEXT value=<abc> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=txMulti type=TEXT value=<line1> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=txSingle type=TEXT value=<orig> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=txComb type=TEXT value=<1234> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=passwd2 type=TEXT value=<secret9> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=requiredTx type=TEXT value=<ReqVal> export=<> checked=false ro=false req=true opts=[] sel=[]
+PROBE::READ 0 name=roTx type=TEXT value=<ParentRO> export=<> checked=false ro=true req=false opts=[] sel=[]
+PROBE::READ 0 name=ovrTx type=TEXT value=<OverVal> export=<> checked=false ro=true req=false opts=[] sel=[]
+PROBE::READ 0 name=ovrTx2 type=TEXT value=<Over2Val> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=grp.leaf type=TEXT value=<LeafVal> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=noExportTx type=TEXT value=<NoExpVal> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=hiddenTx2 type=TEXT value=<HiddenVal> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=sameName type=TEXT value=<ValA> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=sameName type=TEXT value=<ValA> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=dvOnly type=TEXT value=<> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=txNoAP type=TEXT value=<NoApVal> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=unicodeTx type=TEXT value=<plain> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=comboExp type=COMBOBOX value=<EXP-B> export=<> checked=false ro=false req=false opts=[Label A, Label B, Label C] sel=[1]
+PROBE::READ 0 name=listSingle type=LISTBOX value=<Red> export=<> checked=false ro=false req=false opts=[Red, Green, Blue] sel=[0]
+PROBE::READ 0 name=checkboxStr type=CHECKBOX value=<Yes> export=<Yes> checked=true ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=radioGrp type=RADIO value=<Choice2> export=<Choice1> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=radioGrp type=RADIO value=<Choice2> export=<Choice2> checked=true ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=radioGrp type=RADIO value=<Choice2> export=<Choice3> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 0 name=agreeBox type=CHECKBOX value=<Off> export=<Yes> checked=false ro=false req=false opts=[] sel=[]
+PROBE::READ 1 name=needAppTx type=TEXT value=<NEEDVAL> export=<> checked=false ro=false req=false opts=[] sel=[]
+PROBE::RAWFLAGS probeA-p0 annotIdx=0 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=1 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=2 flags=4096
+PROBE::RAWFLAGS probeA-p0 annotIdx=3 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=4 flags=16777216
+PROBE::RAWFLAGS probeA-p0 annotIdx=5 flags=8192
+PROBE::RAWFLAGS probeA-p0 annotIdx=6 flags=2
+PROBE::RAWFLAGS probeA-p0 annotIdx=7 flags=1
+PROBE::RAWFLAGS probeA-p0 annotIdx=8 flags=1
+PROBE::RAWFLAGS probeA-p0 annotIdx=9 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=10 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=11 flags=4
+PROBE::RAWFLAGS probeA-p0 annotIdx=12 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=13 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=14 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=15 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=16 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=17 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=18 flags=131072
+PROBE::RAWFLAGS probeA-p0 annotIdx=19 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=20 flags=0
+PROBE::RAWFLAGS probeA-p0 annotIdx=21 flags=32768
+PROBE::RAWFLAGS probeA-p0 annotIdx=22 flags=32768
+PROBE::RAWFLAGS probeA-p0 annotIdx=23 flags=32768
+PROBE::RAWFLAGS probeA-p0 annotIdx=24 flags=0
+PROBE::READB txSimple value=<HelloTx> ro=false req=false
+PROBE::READB txMaxLen value=<abc> ro=false req=false
+PROBE::READB txMulti value=<line1> ro=false req=false
+PROBE::READB txSingle value=<orig> ro=false req=false
+PROBE::READB txComb value=<1234> ro=false req=false
+PROBE::READB passwd2 value=<secret9> ro=false req=false
+PROBE::READB requiredTx value=<ReqVal> ro=false req=true
+PROBE::READB roTx value=<ParentRO> ro=true req=false
+PROBE::READB ovrTx value=<OverVal> ro=true req=false
+PROBE::READB ovrTx2 value=<Over2Val> ro=false req=false
+PROBE::READB grp.leaf value=<LeafVal> ro=false req=false
+PROBE::READB noExportTx value=<NoExpVal> ro=false req=false
+PROBE::READB hiddenTx2 value=<HiddenVal> ro=false req=false
+PROBE::READB sameName value=<ValA> ro=false req=false
+PROBE::READB sameName value=<ValA> ro=false req=false
+PROBE::READB dvOnly value=<> ro=false req=false
+PROBE::READB txNoAP value=<NoApVal> ro=false req=false
+PROBE::READB unicodeTx value=<plain> ro=false req=false
+PROBE::READB comboExp value=<EXP-B> ro=false req=false
+PROBE::READB listSingle value=<Red> ro=false req=false
+PROBE::READB checkboxStr value=<Yes> ro=false req=false
+PROBE::READB radioGrp value=<Choice2> ro=false req=false
+PROBE::READB radioGrp value=<Choice2> ro=false req=false
+PROBE::READB radioGrp value=<Choice2> ro=false req=false
+PROBE::READB agreeBox value=<Off> ro=false req=false
+PROBE::READB needAppTx value=<NEEDVAL> ro=false req=false
+PROBE::SCENARIO radio-bad filled=[] skipped=[radioGrp] flattened=0
+PROBE::SCENARIO radio-good filled=[radioGrp] skipped=[] flattened=0
+PROBE::SCENARIO radio-null filled=[] skipped=[radioGrp] flattened=0
+PROBE::SCENARIO ro-flags filled=[requiredTx, ovrTx2, grp.leaf] skipped=[roTx, ovrTx] flattened=0
+PROBE::SCENARIO maxlen-multi filled=[] skipped=[txMaxLen, txMulti, txSingle, txComb] flattened=0
+PROBE::SCENARIO pass-unicode filled=[passwd2, unicodeTx] skipped=[] flattened=0
+PROBE::SCENARIO noap-flatten filled=[txNoAP] skipped=[] flattened=1
+PROBE::SCENARIO noap-plain filled=[txNoAP] skipped=[] flattened=0
+PROBE::SCENARIO same-name filled=[sameName] skipped=[] flattened=0
+PROBE::SCENARIO select-badlabel filled=[] skipped=[comboExp] flattened=0
+PROBE::SCENARIO select-oob filled=[] skipped=[listSingle] flattened=0
+PROBE::SCENARIO select-neg filled=[] skipped=[listSingle] flattened=0
+PROBE::SCENARIO select-multi-single filled=[] skipped=[listSingle] flattened=0
+PROBE::SCENARIO select-empty filled=[] skipped=[listSingle] flattened=0
+PROBE::SCENARIO mismatch filled=[] skipped=[agreeBox, nopeField, txSimple] flattened=0
+PROBE::SCENARIO text-null filled=[] skipped=[txSimple] flattened=0
+PROBE::SCENARIO combo-good filled=[comboExp] skipped=[] flattened=0
+PROBE::SCENARIO checkboxstr-uncheck filled=[checkboxStr] skipped=[] flattened=0
+PROBE::SCENARIO hidden-noexport filled=[noExportTx, hiddenTx2] skipped=[] flattened=0
+PROBE::SCENARIO dvonly filled=[dvOnly] skipped=[] flattened=0
+PROBE::SCENARIO needapp-fill filled=[needAppTx] skipped=[] flattened=0
+PROBE::SCENARIO needapp-flatten filled=[needAppTx] skipped=[] flattened=1
+PROBE::SCENARIO txsimple-flatten filled=[txSimple] skipped=[] flattened=1
+PROBE::DONE out=/private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jrel13/out
