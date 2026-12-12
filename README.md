@@ -133,7 +133,7 @@ Optional: `com.stirling:jpdfium-vips` with a matching `jpdfium-natives-vips-<pla
 
 `flatten` incorporates annotations and form fields into page content. Existing page text remains selectable. Flattened elements are no longer interactive annotations or form fields.
 
-`save` writes a full new file. Incremental save is refused after redaction, because an appended revision leaves the original content recoverable. `save` does not preserve linearization. Run `PdfLinearizer` separately when linearized output is required.
+`save` writes a full new file. Incremental save is refused after redaction, because an appended revision leaves the original content recoverable. `save` does not preserve linearization. Run `PdfLinearizer` separately when linearized output is required. Full-rewrite saves refuse signed documents (an unedited signed document is written back byte-for-byte); use the incremental save to append a revision to a signed file. See [signatures](docs/editing.md#digital-signatures).
 
 A document may be used by different threads sequentially, but access must not overlap, and do not close a document another thread is using. PDFium calls are serialized within a process, so adding threads does not parallelize rendering.
 

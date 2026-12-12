@@ -29,6 +29,7 @@ import stirling.software.jpdfium.panama.EmbedPdfTextBindings;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
@@ -117,6 +118,8 @@ public final class PdfDocument implements AutoCloseable {
      */
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
+    private volatile boolean sanitizeOnSave;
+    private volatile Boolean signedForSaveCache;
 
     PdfDocument(long handle) {
         this(handle, null);
@@ -1354,6 +1357,22 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         if (destination == null) throw new IllegalArgumentException("destination must not be null");
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            Path source = sourcePath;
+            if (source != null
+                    && source.toAbsolutePath().equals(destination.toAbsolutePath())) {
+                throw new JPDFiumException(
+                        "refusing to save a signed document over its own source file");
+            }
+            try (OutputTransaction tx = OutputTransaction.begin(destination, opts.durable())) {
+                Files.write(tx.staging(), verbatim);
+                tx.publish(opts);
+            } catch (IOException e) {
+                throw new JPDFiumException("docSaveToFile failed", e);
+            }
+            return;
+        }
         // Staging, reopen validation, and publish all live in docSaveToFile
         // (via OutputTransaction.publish); duplicating the probe here would
         // let the two paths drift.
@@ -1396,7 +1415,17 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void saveTo(WritableByteChannel channel, SaveOptions options) throws IOException {
         ensureOpen();
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            checkVerbatimCap(verbatim, opts.maxOutputBytes());
+            ByteBuffer buf = ByteBuffer.wrap(verbatim);
+            while (buf.hasRemaining()) {
+                channel.write(buf);
+            }
+            return;
+        }
+        JpdfiumLib.docSaveTo(handle, channel, opts);
     }
 
     /**
@@ -1453,16 +1482,122 @@ public final class PdfDocument implements AutoCloseable {
      */
     public Path saveToTempFile(SaveOptions options) {
         ensureOpen();
-        return JpdfiumLib.docSaveToTempFile(handle, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            return JpdfiumLib.saveBytesToTempFile(verbatim, opts);
+        }
+        return JpdfiumLib.docSaveToTempFile(handle, opts);
+    }
+
+    /**
+     * Full-save signature guard. A signature seals the exact bytes in its
+     * /ByteRange, so a whole-file rewrite of a signed document silently
+     * invalidates it. Returns the open-time source bytes when they may be
+     * emitted verbatim instead (signed, unedited, no sanitize pass, and a
+     * pristine open of the source serializes identically to the live
+     * document modulo the trailer /ID),
+     * {@code null} for ordinary documents, and throws when the document is
+     * signed and edited: the caller must use {@link #saveBytesIncremental()}
+     * (which appends a revision and leaves the sealed revision untouched) or
+     * remove the signature first.
+     */
+    private byte[] verbatimSignedSourceOrNull() {
+        if (!signedForSave()) return null;
+        if (isContentModified() || sanitizeOnSave) throw signedFullSaveRefusal();
+        byte[] source = sourceBytes;
+        if (source == null && sourcePath != null) {
+            try {
+                source = Files.readAllBytes(sourcePath);
+            } catch (IOException e) {
+                throw new JPDFiumException("failed to read signed source bytes", e);
+            }
+        }
+        if (source == null) return null;
+        if (isEncryptedForVerbatim()) return source.clone();
+        // PDFium's own serialization never matches the source layout, so
+        // compare against a pristine open of the source instead (the same
+        // check PdfCompressor uses): any difference means an untracked edit
+        // (e.g. through a read handle) changed the live document.
+        byte[] live = JpdfiumLib.docSaveBytes(handle);
+        byte[] pristineBytes;
+        try (PdfDocument pristine = PdfDocument.open(source.clone())) {
+            pristineBytes = JpdfiumLib.docSaveBytes(pristine.handle);
+        } catch (RuntimeException e) {
+            throw signedFullSaveRefusal();
+        }
+        if (!java.util.Arrays.equals(
+                normalizeDocumentId(pristineBytes), normalizeDocumentId(live))) {
+            throw signedFullSaveRefusal();
+        }
+        return source.clone();
+    }
+
+    private boolean isEncryptedForVerbatim() {
+        try {
+            return stirling.software.jpdfium.doc.PdfEncryption.isEncrypted(rawDocSegment);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static JPDFiumException signedFullSaveRefusal() {
+        return new JPDFiumException("full save refuses a signed document: rewriting "
+                + PdfSignatures.REFUSAL_MARKER + ". Use saveBytesIncremental() to append "
+                + "a revision instead, or remove the signature first.");
+    }
+
+    private boolean signedForSave() {
+        Boolean cached = signedForSaveCache;
+        if (cached != null) return cached;
+        boolean signed = detectSignedForSave();
+        signedForSaveCache = signed;
+        return signed;
+    }
+
+    private boolean detectSignedForSave() {
+        try {
+            if (signatureCount() > 0) return true;
+        } catch (RuntimeException ignored) {
+            // Fall through to the byte scan below.
+        }
+        byte[] retained = sourceBytes;
+        if (retained != null) return PdfSignatures.hasEmbeddedSignature(retained);
+        Path path = sourcePath;
+        if (path != null) {
+            try {
+                return PdfSignatures.hasEmbeddedSignature(path);
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static void checkVerbatimCap(byte[] bytes, long capOption) {
+        long cap = capOption > 0 ? capOption : JpdfiumLib.maxSaveResultBytes();
+        if (cap > 0 && bytes.length > cap) {
+            throw new JPDFiumException("save output " + bytes.length
+                    + " bytes exceeds limit " + cap);
+        }
     }
 
     /**
      * Serialise the document to a byte array.
      *
+     * <p>A signed, unedited document returns its open-time bytes verbatim so
+     * the signature stays valid; a signed, edited document is refused (use
+     * {@link #saveBytesIncremental()}).
+     *
      * @return PDF bytes
      */
     public byte[] saveBytes() {
         ensureOpen();
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            checkVerbatimCap(verbatim, 0);
+            return verbatim;
+        }
         return normalizeDocumentId(JpdfiumLib.docSaveBytes(handle));
     }
 
@@ -1673,6 +1808,12 @@ public final class PdfDocument implements AutoCloseable {
      * <p>This is the recommended save mode during annotation-based redaction
      * workflows where the document stays open between mark/commit cycles.
      *
+     * <p>For a signed document this is the only save that preserves the
+     * signature: the sealed revision stays byte-identical and the changes
+     * arrive as a later revision. Whether post-signing revisions are
+     * permitted is governed by the signature's DocMDP/UR3 permissions; the
+     * caller must enforce them.
+     *
      * @return byte array containing the incrementally-saved PDF
      */
     public byte[] saveBytesIncremental() {
@@ -1725,6 +1866,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void setSanitizeOnSave(boolean enable) {
         ensureOpen();
+        this.sanitizeOnSave = enable;
         JpdfiumLib.docSetSanitizeOnSave(handle, enable);
     }
 

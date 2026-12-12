@@ -16,6 +16,14 @@ public final class PdfOutputIntent {
 
     private PdfOutputIntent() {}
 
+    private static void assertNotSignedFile(Path in, String operation) {
+        try {
+            PdfSignatures.assertNotSigned(in, operation);
+        } catch (java.io.IOException e) {
+            throw new JPDFiumException("output-intent rewrite failed", e);
+        }
+    }
+
     /** Output intent metadata written alongside the ICC profile. */
     public record Spec(String subtype, String conditionIdentifier, String info) {
 
@@ -59,6 +67,7 @@ public final class PdfOutputIntent {
         if (iccProfile == null || iccProfile.length == 0) {
             throw new JPDFiumException("Output intent requires an ICC profile");
         }
+        PdfSignatures.assertNotSigned(pdf, "output-intent rewrite");
         if (!isSupported()) {
             throw new JPDFiumException("This build has no output intent support"
                     + " (jpdfium_color_output_intent_* unavailable; requires QPDF)");
@@ -79,6 +88,7 @@ public final class PdfOutputIntent {
             return false;
         }
         if (!isSupported()) return false;
+        assertNotSignedFile(in, "output-intent rewrite");
         Spec effective = spec == null ? new Spec(SUBTYPE_PDFX, "", "") : spec;
         return ColorBindings.outputIntentFile(in.toString(), out.toString(), iccProfile,
                 effective.subtype(), effective.conditionIdentifier(), effective.info());
@@ -107,6 +117,7 @@ public final class PdfOutputIntent {
         if (gtsVersion == null || gtsVersion.isBlank()) {
             throw new JPDFiumException("PDF/X metadata requires a GTS_PDFXVersion");
         }
+        PdfSignatures.assertNotSigned(pdf, "output-intent rewrite");
         if (!pdfxSupported()) {
             throw new JPDFiumException("This native build has no PDF/X metadata bootstrap"
                     + " (jpdfium_color_pdfx_* unavailable; requires QPDF)");
@@ -130,6 +141,7 @@ public final class PdfOutputIntent {
             return false;
         }
         if (!pdfxSupported()) return false;
+        assertNotSignedFile(in, "output-intent rewrite");
         Spec effective = spec == null ? new Spec(SUBTYPE_PDFX, "", "") : spec;
         String conformance = gtsConformance == null ? "" : gtsConformance;
         return ColorBindings.pdfxFile(in.toString(), out.toString(), iccProfile, gtsVersion,

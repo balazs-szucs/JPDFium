@@ -61,8 +61,12 @@ class PdfCompressorGateTest {
     void passwordProtectedSignedDocumentIsNotRewritten(@TempDir Path tempDir) throws Exception {
         assumeTrue(PdfSecurity.isSupported(), "encrypting the fixture requires the qpdf native backend");
         byte[] plain = Files.readAllBytes(resource("/pdfs/general/irs_f1040.pdf"));
+        // Fixture construction only: PdfSecurity.encryptBytes now refuses signed
+        // input (encryption rewrites the file), so call the qpdf layer directly
+        // to build the protected-signed document this test needs.
         byte[] protectedBytes
-                = PdfSecurity.encryptBytes(plain, "user-secret", "owner-secret", PdfSecurity.PERM_ALL);
+                = stirling.software.jpdfium.panama.QpdfLib.encrypt(
+                        plain, "user-secret", "owner-secret", PdfSecurity.PERM_ALL, 256);
         assertNotNull(protectedBytes, "the fixture must encrypt");
         Path src = tempDir.resolve("protected-signed.pdf");
         Files.write(src, protectedBytes);

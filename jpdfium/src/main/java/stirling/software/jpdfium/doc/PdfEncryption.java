@@ -46,6 +46,7 @@ public final class PdfEncryption {
      */
     public static void setEncryption(MemorySegment rawDoc,
                                       String userPassword, String ownerPassword, long permissions) {
+        PdfSignatures.assertNotSigned(rawDoc, "encrypt-on-save");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment userSeg = arena.allocateFrom(userPassword);
             MemorySegment ownerSeg = arena.allocateFrom(ownerPassword);

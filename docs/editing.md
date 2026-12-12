@@ -164,7 +164,14 @@ JPDFium does not create signatures, verify cryptographic signatures, or validate
 
 `signatureDetails`, `signatureRevisionCount`, and `PdfSignatures` provide the remaining read-only access.
 
-Whether an existing signature remains valid across a save is not determined by JPDFium. Because `save()` performs a full rewrite, verify signatures yourself after any save.
+A signature seals the exact bytes in its `/ByteRange`, so any full-file rewrite (plain save, linearization, qpdf optimization, PDF version rewrite, encrypt/decrypt, output-intent rewrite) would silently invalidate it. Those routes refuse signed documents instead:
+
+- Plain `save`/`saveBytes` of a signed, unedited document returns the open-time bytes verbatim, preserving the signature. Editing a signed document and then saving in full throws; use `saveBytesIncremental()`.
+- `saveBytesIncremental()` appends a new revision and leaves the sealed revision byte-identical, so the signature remains valid for the revision it sealed. Whether post-signing revisions are permitted is governed by the signature's DocMDP/UR3 permissions; the application must enforce them.
+- `PdfLinearizer`, `PdfOptimizer`, `PdfStreamOptimizer`, `PdfVersionConverter`, `PdfEncryption.setEncryption`, `PdfSecurity` encrypt/decrypt/copyEncryption, and `PdfOutputIntent` rewrites refuse signed input.
+- `PdfCompressor` is the one exception with a warning channel: an unedited signed document is returned byte-for-byte, and an edited one is serialized with a warning that the signature is likely already invalid.
+
+Detection combines the native signature model with a byte scan for a signature dictionary, because signatures not reachable through the AcroForm (for example `/Perms` signatures) are missed by the native count. A signature dictionary inside a compressed object stream can still evade the byte scan.
 
 ## Save semantics
 
@@ -179,7 +186,7 @@ Whether an existing signature remains valid across a save is not determined by J
 - Metadata, structure tree, and outlines are not removed by a plain save. Removal requires an explicit request through `PdfSanitizer`, `PdfSecurity`, or `RedactOptions`.
 - Linearization is not retained. If you need a linearized file, run `PdfLinearizer.linearize` as a separate step after saving.
 
-`SaveOptions` exposes `maxOutputBytes` and `verifyReopen`. There are no flags for encryption, PDF version, linearization, or signature handling.
+`SaveOptions` exposes `maxOutputBytes` and `verifyReopen`. There are no flags for encryption, PDF version, linearization, or signature handling. Those are separate routes (`PdfEncryption`/`PdfSecurity`, `PdfVersionConverter`, `PdfLinearizer`/`PdfOptimizer`), and each refuses signed input rather than invalidating its signature; see [Digital signatures](#digital-signatures).
 
 ## Color conversion
 

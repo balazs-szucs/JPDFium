@@ -1,0 +1,57 @@
+input	option	status	outFile	outBytes	reopenOk	pages	pagesEqual	textEqual	sigCount	sigCoverage	sigPreserved	pdfVersion	looksSigned	coverSha	error
+normal	INPUT	ok	normal.pdf	74656	true	1	true	true	0	-1	true	1.4	false		
+normal	full-saveBytes	ok	normal__full-saveBytes.pdf	74298	true	1	true	true	0	-1	true	1.4	false		
+normal	full-saveTo	ok	normal__full-saveTo.pdf	74298	true	1	true	true	0	-1	true	1.4	false		
+normal	incremental	ok	normal__incremental.pdf	74656	true	1	true	true	0	-1	true	1.4	false		
+normal	linearize	ok	normal__linearize.pdf	62656	true	1	true	true	0	-1	true	1.5	false		
+normal	objstm-generate	ok	normal__objstm-generate.pdf	73133	true	1	true	true	0	-1	true	1.5	false		
+normal	compress-streams	ok	normal__compress-streams.pdf	59516	true	1	true	true	0	-1	true	1.5	false		
+normal	objstm-disable-uncompress	ok	normal__objstm-disable-uncompress.pdf	121790	true	1	true	true	0	-1	true	1.4	false		
+normal	encrypt-on-save-pdfium	ok	normal__encrypt-on-save-pdfium.pdf	78585	true	1	true	true	0	-1	true	1.4	false		
+normal	encrypt-qpdf-file	ok	normal__encrypt-qpdf-file.pdf	85598	true	1	true	true	0	-1	true	1.7	false		
+normal	version-1.4	ok	normal__version-1.4.pdf	74298	true	1	true	true	0	-1	true	1.4	false		
+normal	version-2.0	ok	normal__version-2.0.pdf	74298	true	1	true	true	0	-1	true	2.0	false		
+normal	version-force-qpdf-1.4	ok	normal__version-force-qpdf-1.4.pdf	75332	true	1	true	true	0	-1	true	1.4	false		
+normal	incremental-x3-edited	ok	normal__incremental-x3-edited.pdf	75639	true	1	true	true	0	-1	true	1.4	false		
+damaged	INPUT	ok	damaged.pdf	39512	true	1	true	true	0	-1	true	1.4	false		
+damaged	full-saveBytes	ok	damaged__full-saveBytes.pdf	39630	true	1	true	true	0	-1	true	1.4	false		
+damaged	full-saveTo	ok	damaged__full-saveTo.pdf	39630	true	1	true	true	0	-1	true	1.4	false		
+damaged	incremental	ok	damaged__incremental.pdf	39512	true	1	true	true	0	-1	true	1.4	false		
+damaged	linearize	ok	damaged__linearize.pdf	38852	true	1	true	true	0	-1	true	1.5	false		
+damaged	objstm-generate	ok	damaged__objstm-generate.pdf	39296	true	1	true	true	0	-1	true	1.5	false		
+damaged	compress-streams	ok	damaged__compress-streams.pdf	37851	true	1	true	true	0	-1	true	1.5	false		
+damaged	objstm-disable-uncompress	ok	damaged__objstm-disable-uncompress.pdf	62050	true	1	true	true	0	-1	true	1.4	false		
+damaged	encrypt-on-save-pdfium	ok	damaged__encrypt-on-save-pdfium.pdf	40502	true	1	true	true	0	-1	true	1.4	false		
+damaged	encrypt-qpdf-file	ok	damaged__encrypt-qpdf-file.pdf	35521	true	1	true	true	0	-1	true	1.7	false		
+damaged	version-1.4	ok	damaged__version-1.4.pdf	39630	true	1	true	true	0	-1	true	1.4	false		
+damaged	version-2.0	ok	damaged__version-2.0.pdf	39630	true	1	true	true	0	-1	true	2.0	false		
+damaged	version-force-qpdf-1.4	ok	damaged__version-force-qpdf-1.4.pdf	39742	true	1	true	true	0	-1	true	1.4	false		
+damaged	incremental-x3-edited	ok	damaged__incremental-x3-edited.pdf	40931	true	1	true	true	0	-1	true	1.4	false		
+signed	INPUT	ok	signed.pdf	220237	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+signed	full-saveBytes	ok	signed__full-saveBytes.pdf	220237	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+signed	full-saveTo	ok	signed__full-saveTo.pdf	220237	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+signed	incremental	ok	signed__incremental.pdf	220237	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+signed	linearize	refused	signed__linearize.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: linearization refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	objstm-generate	refused	signed__objstm-generate.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: qpdf optimization refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	compress-streams	refused	signed__compress-streams.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: qpdf optimization refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	objstm-disable-uncompress	refused	signed__objstm-disable-uncompress.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: qpdf optimization refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	encrypt-on-save-pdfium	refused	signed__encrypt-on-save-pdfium.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: encrypt-on-save refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	encrypt-qpdf-file	refused	signed__encrypt-qpdf-file.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: encryption refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	version-1.4	refused	signed__version-1.4.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: version save refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	version-2.0	refused	signed__version-2.0.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: version save refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	version-force-qpdf-1.4	refused	signed__version-force-qpdf-1.4.pdf	0	false	-1	false	false	0	-1	false		false		JPDFiumException: version rewrite refuses a signed document: a full rewrite would invalidate its digital signature. Use an incremental save to preserve it, or remove the signature first.
+signed	incremental-x3-edited	ok	signed__incremental-x3-edited.pdf	222312	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+encrypted-empty-user	INPUT	ok	encrypted-empty-user.pdf	85598	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	full-saveBytes	ok	encrypted-empty-user__full-saveBytes.pdf	84508	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	full-saveTo	ok	encrypted-empty-user__full-saveTo.pdf	84508	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	incremental	ok	encrypted-empty-user__incremental.pdf	86325	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	linearize	ok	encrypted-empty-user__linearize.pdf	64396	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	objstm-generate	ok	encrypted-empty-user__objstm-generate.pdf	74012	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	compress-streams	ok	encrypted-empty-user__compress-streams.pdf	60528	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	objstm-disable-uncompress	ok	encrypted-empty-user__objstm-disable-uncompress.pdf	132084	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	encrypt-on-save-pdfium	ok	encrypted-empty-user__encrypt-on-save-pdfium.pdf	84397	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	encrypt-qpdf-file	ok	encrypted-empty-user__encrypt-qpdf-file.pdf	85598	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	version-1.4	ok	encrypted-empty-user__version-1.4.pdf	84508	true	1	true	true	0	-1	true	1.4	false		
+encrypted-empty-user	version-2.0	ok	encrypted-empty-user__version-2.0.pdf	84508	true	1	true	true	0	-1	true	2.0	false		
+encrypted-empty-user	version-force-qpdf-1.4	ok	encrypted-empty-user__version-force-qpdf-1.4.pdf	75332	true	1	true	true	0	-1	true	1.4	false		
+encrypted-empty-user	incremental-x3-edited	ok	encrypted-empty-user__incremental-x3-edited.pdf	88781	true	1	true	true	0	-1	true	1.7	false		

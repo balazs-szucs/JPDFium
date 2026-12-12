@@ -1,0 +1,57 @@
+input	option	status	outFile	outBytes	reopenOk	pages	pagesEqual	textEqual	sigCount	sigCoverage	sigPreserved	pdfVersion	looksSigned	coverSha	error
+normal	INPUT	ok	normal.pdf	74656	true	1	true	true	0	-1	true	1.4	false		
+normal	full-saveBytes	ok	normal__full-saveBytes.pdf	74298	true	1	true	true	0	-1	true	1.4	false		
+normal	full-saveTo	ok	normal__full-saveTo.pdf	74298	true	1	true	true	0	-1	true	1.4	false		
+normal	incremental	ok	normal__incremental.pdf	74656	true	1	true	true	0	-1	true	1.4	false		
+normal	linearize	ok	normal__linearize.pdf	62656	true	1	true	true	0	-1	true	1.5	false		
+normal	objstm-generate	ok	normal__objstm-generate.pdf	73133	true	1	true	true	0	-1	true	1.5	false		
+normal	compress-streams	ok	normal__compress-streams.pdf	59516	true	1	true	true	0	-1	true	1.5	false		
+normal	objstm-disable-uncompress	ok	normal__objstm-disable-uncompress.pdf	121790	true	1	true	true	0	-1	true	1.4	false		
+normal	encrypt-on-save-pdfium	ok	normal__encrypt-on-save-pdfium.pdf	78623	true	1	true	true	0	-1	true	1.4	false		
+normal	encrypt-qpdf-file	ok	normal__encrypt-qpdf-file.pdf	85598	true	1	true	true	0	-1	true	1.7	false		
+normal	version-1.4	ok	normal__version-1.4.pdf	74298	true	1	true	true	0	-1	true	1.4	false		
+normal	version-2.0	ok	normal__version-2.0.pdf	74298	true	1	true	true	0	-1	true	2.0	false		
+normal	version-force-qpdf-1.4	ok	normal__version-force-qpdf-1.4.pdf	75332	true	1	true	true	0	-1	true	1.4	false		
+normal	incremental-x3-edited	ok	normal__incremental-x3-edited.pdf	75639	true	1	true	true	0	-1	true	1.4	false		
+damaged	INPUT	ok	damaged.pdf	39512	true	1	true	true	0	-1	true	1.4	false		
+damaged	full-saveBytes	ok	damaged__full-saveBytes.pdf	39630	true	1	true	true	0	-1	true	1.4	false		
+damaged	full-saveTo	ok	damaged__full-saveTo.pdf	39630	true	1	true	true	0	-1	true	1.4	false		
+damaged	incremental	ok	damaged__incremental.pdf	39512	true	1	true	true	0	-1	true	1.4	false		
+damaged	linearize	ok	damaged__linearize.pdf	38852	true	1	true	true	0	-1	true	1.5	false		
+damaged	objstm-generate	ok	damaged__objstm-generate.pdf	39296	true	1	true	true	0	-1	true	1.5	false		
+damaged	compress-streams	ok	damaged__compress-streams.pdf	37851	true	1	true	true	0	-1	true	1.5	false		
+damaged	objstm-disable-uncompress	ok	damaged__objstm-disable-uncompress.pdf	62050	true	1	true	true	0	-1	true	1.4	false		
+damaged	encrypt-on-save-pdfium	ok	damaged__encrypt-on-save-pdfium.pdf	40498	true	1	true	true	0	-1	true	1.4	false		
+damaged	encrypt-qpdf-file	ok	damaged__encrypt-qpdf-file.pdf	35521	true	1	true	true	0	-1	true	1.7	false		
+damaged	version-1.4	ok	damaged__version-1.4.pdf	39630	true	1	true	true	0	-1	true	1.4	false		
+damaged	version-2.0	ok	damaged__version-2.0.pdf	39630	true	1	true	true	0	-1	true	2.0	false		
+damaged	version-force-qpdf-1.4	ok	damaged__version-force-qpdf-1.4.pdf	39742	true	1	true	true	0	-1	true	1.4	false		
+damaged	incremental-x3-edited	ok	damaged__incremental-x3-edited.pdf	40931	true	1	true	true	0	-1	true	1.4	false		
+signed	INPUT	ok	signed.pdf	220237	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+signed	full-saveBytes	ok	signed__full-saveBytes.pdf	446787	true	2	true	true	0	-1	false	1.7	true	88b74542b46a18f98184f2dd9658e32974e369e5db10e6bb9a9a20c6167738f9	
+signed	full-saveTo	ok	signed__full-saveTo.pdf	446787	true	2	true	true	0	-1	false	1.7	true	88b74542b46a18f98184f2dd9658e32974e369e5db10e6bb9a9a20c6167738f9	
+signed	incremental	ok	signed__incremental.pdf	220237	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+signed	linearize	ok	signed__linearize.pdf	219636	true	2	true	true	0	-1	false	1.7	true	MALFORMED	
+signed	objstm-generate	ok	signed__objstm-generate.pdf	405338	true	2	true	true	0	-1	false	1.7	true	f06f90ac3c1776692573f039be05f0eaa37f56244541e31d487da8dd63e68821	
+signed	compress-streams	ok	signed__compress-streams.pdf	202360	true	2	true	true	0	-1	false	1.7	true	MALFORMED	
+signed	objstm-disable-uncompress	ok	signed__objstm-disable-uncompress.pdf	959100	true	2	true	true	0	-1	false	1.7	true	8484ffd8a5e66bef1384db1e6211001a75e7955ab827a99d64497cc04d579d9d	
+signed	encrypt-on-save-pdfium	ok	signed__encrypt-on-save-pdfium.pdf	494969	true	2	true	true	0	-1	false	1.7	true	1da4963a96a07f107924a1064f3c29cfb309a333766db9df318e832a884e138f	
+signed	encrypt-qpdf-file	ok	signed__encrypt-qpdf-file.pdf	208643	true	2	true	true	0	-1	false	1.7	true	MALFORMED	
+signed	version-1.4	ok	signed__version-1.4.pdf	446787	true	2	true	true	0	-1	false	1.4	true	ad8cb177d5ef0ffbb77185c85e4608fe525aae8fe376f6a1937401c8da291eee	
+signed	version-2.0	ok	signed__version-2.0.pdf	446787	true	2	true	true	0	-1	false	2.0	true	6c27ae8d761623d3f4dc49cfcfdabc7d1486933cb7a6b0e6e8fe9954b43c80c2	
+signed	version-force-qpdf-1.4	ok	signed__version-force-qpdf-1.4.pdf	435551	true	2	true	true	0	-1	false	1.4	true	8d43ab16e8fe2b495e3a80f86bd2418902496ea399e1ff86bcb7a06c7dc39554	
+signed	incremental-x3-edited	ok	signed__incremental-x3-edited.pdf	222312	true	2	true	true	0	-1	true	1.7	true	1f2357aa2e4428f36569d4b48db641348a0674ec1e3d4b120c0240c0962cfe41	
+encrypted-empty-user	INPUT	ok	encrypted-empty-user.pdf	85598	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	full-saveBytes	ok	encrypted-empty-user__full-saveBytes.pdf	84508	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	full-saveTo	ok	encrypted-empty-user__full-saveTo.pdf	84508	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	incremental	ok	encrypted-empty-user__incremental.pdf	86325	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	linearize	ok	encrypted-empty-user__linearize.pdf	64396	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	objstm-generate	ok	encrypted-empty-user__objstm-generate.pdf	74012	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	compress-streams	ok	encrypted-empty-user__compress-streams.pdf	60528	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	objstm-disable-uncompress	ok	encrypted-empty-user__objstm-disable-uncompress.pdf	132084	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	encrypt-on-save-pdfium	ok	encrypted-empty-user__encrypt-on-save-pdfium.pdf	84397	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	encrypt-qpdf-file	ok	encrypted-empty-user__encrypt-qpdf-file.pdf	85598	true	1	true	true	0	-1	true	1.7	false		
+encrypted-empty-user	version-1.4	ok	encrypted-empty-user__version-1.4.pdf	84508	true	1	true	true	0	-1	true	1.4	false		
+encrypted-empty-user	version-2.0	ok	encrypted-empty-user__version-2.0.pdf	84508	true	1	true	true	0	-1	true	2.0	false		
+encrypted-empty-user	version-force-qpdf-1.4	ok	encrypted-empty-user__version-force-qpdf-1.4.pdf	75332	true	1	true	true	0	-1	true	1.4	false		
+encrypted-empty-user	incremental-x3-edited	ok	encrypted-empty-user__incremental-x3-edited.pdf	88781	true	1	true	true	0	-1	true	1.7	false		
