@@ -2,6 +2,7 @@ import com.diffplug.gradle.spotless.SpotlessExtension
 import com.github.spotbugs.snom.Confidence
 import com.github.spotbugs.snom.Effort
 import com.github.spotbugs.snom.SpotBugsTask
+import org.gradle.api.tasks.bundling.Jar
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 
 plugins {
@@ -30,6 +31,13 @@ tasks.withType<SpotBugsTask>().configureEach {
         create("xml") { required.set(true) }
         create("html") { required.set(true) }
     }
+}
+
+// Reproducible archives: identical inputs must produce byte-identical jars
+// regardless of build time or filesystem walk order.
+tasks.withType<Jar>().configureEach {
+    setPreserveFileTimestamps(false)
+    setReproducibleFileOrder(true)
 }
 
 java {
