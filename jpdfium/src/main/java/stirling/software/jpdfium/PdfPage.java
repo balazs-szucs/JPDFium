@@ -4,7 +4,9 @@ import java.nio.ByteBuffer;
 import stirling.software.jpdfium.doc.Annotation;
 import stirling.software.jpdfium.doc.EmbedPdfAnnotations;
 import stirling.software.jpdfium.doc.PageBoxes;
+import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.PdfAnnotations;
+import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfLink;
 import stirling.software.jpdfium.doc.PdfLinks;
 import stirling.software.jpdfium.doc.PdfPageEditor;
@@ -1145,6 +1147,17 @@ public final class PdfPage implements AutoCloseable {
      */
     public List<Annotation> annotations() {
         return PdfAnnotations.list(rawHandleForRead());
+    }
+
+    public Optional<Attachment> fileAttachment(int annotIndex) {
+        return PdfAttachments.fileAttachment(rawHandleForRead(), annotIndex);
+    }
+
+    public boolean addFileAttachment(int annotIndex, String name, byte[] contents) {
+        boolean added = PdfAttachments.addFileAttachment(
+                rawDocHandleForRead(), rawHandleForRead(), annotIndex, name, contents);
+        if (added) ownerDoc.markContentModified();
+        return added;
     }
 
     /**

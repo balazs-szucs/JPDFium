@@ -1722,6 +1722,11 @@ public final class PdfDocument implements AutoCloseable {
         return PdfAttachments.list(rawHandleForRead());
     }
 
+    public java.util.Optional<Attachment> attachmentByKey(String key) {
+        ensureOpen();
+        return PdfAttachments.findByKey(rawHandleForRead(), key);
+    }
+
     /**
      * Add an embedded file attachment.
      *
@@ -1736,11 +1741,42 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Delete an embedded file attachment by index.
-     *
-     * @param index 0-based attachment index
-     * @return true if successful
+     * Replace the data of an embedded file in place, preserving its
+     * file-specification entries (/Desc, /AFRelationship) and restoring its
+     * /Subtype and /ModDate; /CreationDate, /Size and /CheckSum are refreshed.
      */
+    public boolean replaceAttachment(int index, byte[] contents) {
+        boolean replaced = PdfAttachments.replaceFile(rawHandleForRead(), index, contents);
+        if (replaced) markContentModified();
+        return replaced;
+    }
+
+    public boolean setAttachmentParam(int index, String paramKey, String value) {
+        boolean set = PdfAttachments.setParam(rawHandleForRead(), index, paramKey, value);
+        if (set) markContentModified();
+        return set;
+    }
+
+    public boolean setAttachmentDescription(int index, String description) {
+        boolean set = PdfAttachments.setDescription(rawHandleForRead(), index, description);
+        if (set) markContentModified();
+        return set;
+    }
+
+    public boolean setAttachmentMimeType(int index, String mimeType) {
+        boolean set = PdfAttachments.setMimeType(rawHandleForRead(), index, mimeType);
+        if (set) markContentModified();
+        return set;
+    }
+
+    /** Set the /UF and /F name of an embedded file */
+    public boolean setAttachmentName(int index, String name) {
+        boolean set = PdfAttachments.setName(rawHandleForRead(), index, name);
+        if (set) markContentModified();
+        return set;
+    }
+
+    /** Delete an embedded file attachment by index */
     public boolean deleteAttachment(int index) {
         boolean deleted = PdfAttachments.delete(rawHandleForRead(), index);
         if (deleted) markContentModified();
