@@ -1330,6 +1330,87 @@ else:
 PY_EOF
 fi
 
+# JPDFIUM(sgfix-sigpadding): expose a parseable /Contents DER object even
+# when the signer placeholder past it is not zero-filled. ComputeCoverage()
+# used to return MALFORMED (and suppress the DER) on any non-zero byte after
+# the outer DER length, so a really-signed document with 0xFF padding was
+# indistinguishable from garbage /Contents. Single-object ASN.1 readers
+# (BouncyCastle, OpenSSL CMS, DSS) ignore the padding. Expose the DER
+# whenever the outer object parses; non-zero padding demotes an otherwise
+# whole-revision signature to PARTIAL instead of MALFORMED.
+SIG_FILE="fpdfsdk/epdf_signature.cpp"
+if [ -f "${SIG_FILE}" ]; then
+    echo "  Patching ComputeCoverage() for non-zero /Contents padding (sgfix-sigpadding)..."
+    python3 - "${SIG_FILE}" <<'PY_EOF'
+import sys
+path = sys.argv[1]
+with open(path) as f:
+    src = f.read()
+marker = "JPDFIUM(sgfix-sigpadding)"
+if marker in src:
+    print("  ComputeCoverage non-zero padding handling already applied.")
+    sys.exit(0)
+old1 = """  // The DER object and its padding are judged first: a malformed /Contents
+  // is malformed regardless of the ranges.
+  std::optional<size_t> der_len = DerOuterLength(contents_raw);
+  if (!der_len.has_value()) {
+    return;
+  }
+  for (size_t i = der_len.value(); i < contents_raw.size(); ++i) {
+    if (contents_raw[i] != 0) {
+      return;
+    }
+  }
+
+  if (!record->has_byte_range || !file) {"""
+new1 = """  // The DER object is judged first: a /Contents whose outer object does not
+  // parse is malformed regardless of the ranges. Padding past the DER object
+  // is judged separately below.
+  std::optional<size_t> der_len = DerOuterLength(contents_raw);
+  if (!der_len.has_value()) {
+    return;
+  }
+  // JPDFIUM(sgfix-sigpadding): the DER object parses, so expose it even
+  // when the placeholder past it is not zero-filled. Non-zero padding after
+  // the outer DER length is a writer-convention deviation, not malformed
+  // /Contents; it demotes WHOLE_REVISION to PARTIAL at the end below.
+  bool padding_nonzero = false;
+  for (size_t i = der_len.value(); i < contents_raw.size(); ++i) {
+    if (contents_raw[i] != 0) {
+      padding_nonzero = true;
+    }
+  }
+  record->contents_der.assign(contents_raw.begin(),
+                              contents_raw.begin() + der_len.value());
+
+  if (!record->has_byte_range || !file) {"""
+old2 = """  // Well-formed ranges from here on: PARTIAL unless everything lines up.
+  record->contents_der.assign(contents_raw.begin(),
+                              contents_raw.begin() + der_len.value());
+  record->coverage = EPDF_SIG_COVERAGE_PARTIAL;"""
+new2 = """  // Well-formed ranges from here on: PARTIAL unless everything lines up.
+  // (contents_der was assigned above, unconditionally on the padding.)
+  record->coverage = EPDF_SIG_COVERAGE_PARTIAL;"""
+old3 = """  record->coverage = EPDF_SIG_COVERAGE_WHOLE_REVISION;
+  record->revision_index = revision_index;"""
+new3 = """  if (padding_nonzero) {
+    // JPDFIUM(sgfix-sigpadding): valid DER and ranges, but the placeholder
+    // was not zero-filled; PARTIAL with the DER exposed, never MALFORMED.
+    return;
+  }
+  record->coverage = EPDF_SIG_COVERAGE_WHOLE_REVISION;
+  record->revision_index = revision_index;"""
+for label, old, new in (("padding scan", old1, new1), ("DER assignment", old2, new2),
+                        ("whole-revision gate", old3, new3)):
+    if old not in src:
+        raise SystemExit(f"ERROR: ComputeCoverage {label} anchor not found in {path}")
+    src = src.replace(old, new, 1)
+with open(path, 'w') as f:
+    f.write(src)
+print("  Patched ComputeCoverage() to expose DER and demote non-zero padding to PARTIAL.")
+PY_EOF
+fi
+
 # FreeBSD patches for Chromium build configuration and system headers
 if [ "${TARGET_OS:-}" = "freebsd" ]; then
     echo "  Applying FreeBSD patches to build/ and partition_alloc..."
