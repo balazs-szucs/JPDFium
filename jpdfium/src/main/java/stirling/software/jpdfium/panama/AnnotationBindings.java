@@ -146,6 +146,9 @@ public final class AnnotationBindings {
     public static final MethodHandle FPDFAnnot_SetBorder = downcall("FPDFAnnot_SetBorder",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT));
 
+    public static final MethodHandle FPDFAnnot_GetBorder = downcallOptional("FPDFAnnot_GetBorder",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+
     public static final MethodHandle FPDFAnnot_GetObjectCount = downcallOptional("FPDFAnnot_GetObjectCount",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
