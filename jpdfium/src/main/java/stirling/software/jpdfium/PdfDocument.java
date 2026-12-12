@@ -265,8 +265,12 @@ public final class PdfDocument implements AutoCloseable {
      */
     private static PdfDocument salvageIfZeroPages(PdfDocument doc,
             java.util.function.Supplier<byte[]> dataSupplier, String password) {
+        int pageCount;
+        int openable;
         try {
-            if (doc.pageCount() != 0) {
+            pageCount = doc.pageCount();
+            openable = openablePages(doc);
+            if (pageCount != 0 && openable == pageCount) {
                 return doc;
             }
         } catch (RuntimeException ignored) {
@@ -285,7 +289,11 @@ public final class PdfDocument implements AutoCloseable {
         PdfDocument salvaged = null;
         try {
             salvaged = openRebuilt(rebuilt, password);
-            if (salvaged.pageCount() > 0) {
+            int salvagedCount = salvaged.pageCount();
+            int salvagedOpenable = openablePages(salvaged);
+            if (salvagedCount > 0
+                    && (pageCount == 0
+                            || (salvagedOpenable == salvagedCount && salvagedOpenable >= openable))) {
                 try {
                     doc.close();
                 } catch (RuntimeException ignored) {
@@ -305,6 +313,27 @@ public final class PdfDocument implements AutoCloseable {
             }
             return doc;
         }
+    }
+
+    /**
+     * Pages whose native page-open succeeds. A dangling /Kids entry opens the
+     * document with a counted page that fails here; probing makes that (and a
+     * zero-page open) a salvage trigger instead of a silent partial document.
+     * Cost: one native page-open per page on every open — page-open only, no
+     * rendering or text extraction; re-benchmark before widening this probe.
+     */
+    private static int openablePages(PdfDocument doc) {
+        int openable = 0;
+        for (int i = 0; i < doc.pageCount(); i++) {
+            try (PdfPage page = doc.page(i)) {
+                if (page != null) {
+                    openable++;
+                }
+            } catch (RuntimeException ignored) {
+                // Missing page object: not counted, so the caller salvages.
+            }
+        }
+        return openable;
     }
 
     /**

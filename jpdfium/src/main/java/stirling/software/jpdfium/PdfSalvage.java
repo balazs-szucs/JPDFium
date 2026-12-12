@@ -32,6 +32,12 @@ final class PdfSalvage {
     private static final Pattern OBJECT_HEADER = Pattern.compile("(\\d+)\\s+(\\d+)\\s+obj\\b");
     private static final Pattern CATALOG_TYPE = Pattern.compile("/Type\\s*/Catalog(?![A-Za-z])");
     private static final Pattern STANDARD_FILTER = Pattern.compile("/Filter\\s*/Standard(?![A-Za-z0-9])");
+    private static final Pattern PAGE_TYPE = Pattern.compile("/Type\\s*/Page(?![A-Za-z0-9])");
+    private static final Pattern PAGES_NODE = Pattern.compile("/Type\\s*/Pages(?![A-Za-z0-9])");
+    private static final Pattern PAGES_REF_IN_CATALOG =
+            Pattern.compile("/Pages\\s+(\\d+)\\s+(\\d+)\\s+R");
+    private static final Pattern KIDS_ARRAY = Pattern.compile("/Kids\\s*\\[([^\\]]*)\\]");
+    private static final Pattern KID_REF = Pattern.compile("(\\d+)\\s+(\\d+)\\s+R");
 
     /** Object numbers at or above this bound are treated as scan accidents, not objects. */
     private static final int MAX_OBJECT_NUMBER = 8_000_000;
@@ -59,6 +65,8 @@ final class PdfSalvage {
         int shift = prefix.length;
 
         Map<Integer, ObjRef> objects = new LinkedHashMap<>();
+        Map<Integer, String> retainedHeads = new LinkedHashMap<>();
+        java.util.List<ObjRef> pageLeaves = new java.util.ArrayList<>();
         ObjRef catalog = null;
         ObjRef encryptCandidate = null;
         Matcher matcher = OBJECT_HEADER.matcher(text);
@@ -90,6 +98,13 @@ final class PdfSalvage {
             String head = text.substring(bodyStart, Math.min(dictEnd, bodyStart + 65536));
             if (CATALOG_TYPE.matcher(head).find()) {
                 catalog = ref;
+                retainedHeads.put(number, head);
+            }
+            if (PAGE_TYPE.matcher(head).find() && !head.contains("/Kids")) {
+                pageLeaves.add(ref);
+            }
+            if (PAGES_NODE.matcher(head).find()) {
+                retainedHeads.put(number, head);
             }
             if (STANDARD_FILTER.matcher(head).find()) {
                 encryptCandidate = ref;
@@ -99,7 +114,7 @@ final class PdfSalvage {
                 skipUntil = endstream == -1 ? bodyEnd : endstream + "endstream".length();
             }
         }
-        if (catalog == null || objects.isEmpty()) {
+        if (objects.isEmpty()) {
             return null;
         }
 
@@ -108,9 +123,81 @@ final class PdfSalvage {
             max = Math.max(max, number);
         }
 
+        // LX05: a preserved tree whose /Pages node (or a /Kids entry) does not
+        // resolve rebuilds to a zero-page or dangling-kid document that opens
+        // silently. When no object stream is present (so the scan can be
+        // trusted to see every structural object), synthesise the missing
+        // /Pages node from the scanned page leaves, prune dangling kids, or
+        // synthesise catalog+pages when the catalog itself is gone. Anything
+        // that does not apply cleanly falls back to the preserved tree.
+        // An object stream's own dictionary is never compressed, so a file
+        // that packs objects always contains the plain text "/ObjStm"; when
+        // it is absent no scanned page leaf can be hiding in a stream.
+        boolean hasObjStm = text.contains("/ObjStm");
+        Map<Integer, byte[]> extraBodies = new LinkedHashMap<>();
+        Map<Integer, Integer> extraGens = new LinkedHashMap<>();
+        int rootNumber = catalog == null ? -1 : catalog.number();
+        int rootGen = catalog == null ? 0 : catalog.generation();
+        if (!hasObjStm && !pageLeaves.isEmpty()) {
+            if (catalog == null) {
+                int pagesNum = max + 1;
+                int catalogNum = max + 2;
+                extraBodies.put(pagesNum, pagesObject(pagesNum, 0, pageLeaves));
+                extraGens.put(pagesNum, 0);
+                extraBodies.put(catalogNum,
+                        dictObject(catalogNum, 0, "<< /Type /Catalog /Pages " + pagesNum + " 0 R >>"));
+                extraGens.put(catalogNum, 0);
+                rootNumber = catalogNum;
+                rootGen = 0;
+                max = catalogNum;
+            } else {
+                String catHead = retainedHeads.get(catalog.number());
+                Matcher pm = catHead == null ? null : PAGES_REF_IN_CATALOG.matcher(catHead);
+                if (pm != null && pm.find()) {
+                    Integer pagesNum = parseBounded(pm.group(1));
+                    Integer pagesGen = parseBounded(pm.group(2));
+                    if (pagesNum == null || pagesGen == null || pagesNum >= MAX_OBJECT_NUMBER) {
+                        int freshPages = max + 1;
+                        extraBodies.put(freshPages, pagesObject(freshPages, 0, pageLeaves));
+                        extraGens.put(freshPages, 0);
+                        String newCat = PAGES_REF_IN_CATALOG.matcher(catHead)
+                                .replaceFirst("/Pages " + freshPages + " 0 R");
+                        extraBodies.put(catalog.number(),
+                                dictObject(catalog.number(), catalog.generation(), newCat));
+                        extraGens.put(catalog.number(), catalog.generation());
+                        max = Math.max(max, freshPages);
+                    } else if (!objects.containsKey(pagesNum)) {
+                        extraBodies.put(pagesNum, pagesObject(pagesNum, pagesGen, pageLeaves));
+                        extraGens.put(pagesNum, pagesGen);
+                        max = Math.max(max, pagesNum);
+                    } else {
+                        String newPages = prunedPagesBody(retainedHeads.get(pagesNum), objects);
+                        if (newPages != null) {
+                            ObjRef pagesRef = objects.get(pagesNum);
+                            extraBodies.put(pagesNum, dictObject(pagesNum, pagesRef.generation(), newPages));
+                            extraGens.put(pagesNum, pagesRef.generation());
+                        }
+                    }
+                }
+            }
+        }
+        if (catalog == null && extraBodies.isEmpty()) {
+            return null;
+        }
+
+        int extraStart = prefix.length + data.length
+                + (data.length > 0 && data[data.length - 1] == '\n' ? 0 : 1);
+        Map<Integer, Integer> extraOffsets = new LinkedHashMap<>();
+        java.io.ByteArrayOutputStream extraOut = new java.io.ByteArrayOutputStream();
+        for (Map.Entry<Integer, byte[]> e : extraBodies.entrySet()) {
+            extraOffsets.put(e.getKey(), extraStart + extraOut.size());
+            extraOut.write(e.getValue(), 0, e.getValue().length);
+        }
+        byte[] extraBytes = extraOut.toByteArray();
+
         StringBuilder trailer = new StringBuilder();
         trailer.append("<< /Size ").append(max + 1)
-                .append(" /Root ").append(catalog.number()).append(' ').append(catalog.generation()).append(" R");
+                .append(" /Root ").append(rootNumber).append(' ').append(rootGen).append(" R");
         if (!appendTrailerRef(text, objects, "Encrypt", trailer) && encryptCandidate != null
                 && objects.get(encryptCandidate.number()) == encryptCandidate) {
             // No surviving trailer names the encryption dictionary (for example the
@@ -132,8 +219,11 @@ final class PdfSalvage {
         xref.append("xref\n0 ").append(max + 1).append('\n');
         xref.append("0000000000 65535 f \n");
         for (int n = 1; n <= max; n++) {
+            Integer extraOffset = extraOffsets.get(n);
             ObjRef ref = objects.get(n);
-            if (ref == null) {
+            if (extraOffset != null) {
+                xref.append(String.format("%010d %05d n \n", extraOffset, extraGens.get(n)));
+            } else if (ref == null) {
                 xref.append("0000000000 65535 f \n");
             } else {
                 xref.append(String.format("%010d %05d n \n", ref.offset(), ref.generation()));
@@ -143,13 +233,15 @@ final class PdfSalvage {
 
         byte[] base = new byte[prefix.length + data.length
                 + (data.length > 0 && data[data.length - 1] == '\n' ? 0 : 1)
-                + xref.length() + 64];
+                + extraBytes.length + xref.length() + 64];
         System.arraycopy(prefix, 0, base, 0, prefix.length);
         System.arraycopy(data, 0, base, prefix.length, data.length);
         int at = prefix.length + data.length;
         if (at > 0 && base[at - 1] != '\n') {
             base[at++] = '\n';
         }
+        System.arraycopy(extraBytes, 0, base, at, extraBytes.length);
+        at += extraBytes.length;
         byte[] xrefBytes = xref.toString().getBytes(StandardCharsets.ISO_8859_1);
         int xrefOffset = at;
         System.arraycopy(xrefBytes, 0, base, at, xrefBytes.length);
@@ -160,6 +252,74 @@ final class PdfSalvage {
         byte[] result = new byte[at];
         System.arraycopy(base, 0, result, 0, at);
         return result;
+    }
+
+    private static Integer parseBounded(String digits) {
+        try {
+            return Integer.parseInt(digits);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static byte[] dictObject(int number, int generation, String body) {
+        return (number + " " + generation + " obj\n" + body + "\nendobj\n")
+                .getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    private static byte[] pagesObject(int number, int generation, java.util.List<ObjRef> leaves) {
+        StringBuilder kids = new StringBuilder();
+        for (ObjRef leaf : leaves) {
+            kids.append(leaf.number()).append(' ').append(leaf.generation()).append(" R ");
+        }
+        return dictObject(number, generation,
+                "<< /Type /Pages /Kids[" + kids + "]/Count " + leaves.size() + " >>");
+    }
+
+    /**
+     * Returns the /Pages body with dangling /Kids entries pruned and /Count
+     * corrected, or {@code null} when no kid is missing or none survive (in
+     * which case the preserved tree is left untouched).
+     */
+    private static String prunedPagesBody(String pagesHead, Map<Integer, ObjRef> objects) {
+        if (pagesHead == null) {
+            return null;
+        }
+        Matcher km = KIDS_ARRAY.matcher(pagesHead);
+        if (!km.find()) {
+            return null;
+        }
+        java.util.List<ObjRef> survivors = new java.util.ArrayList<>();
+        boolean missing = false;
+        Matcher rm = KID_REF.matcher(km.group(1));
+        while (rm.find()) {
+            Integer kn = parseBounded(rm.group(1));
+            ObjRef kid = kn == null ? null : objects.get(kn);
+            if (kid == null) {
+                missing = true;
+            } else {
+                survivors.add(kid);
+            }
+        }
+        if (!missing || survivors.isEmpty()) {
+            return null;
+        }
+        StringBuilder kids = new StringBuilder();
+        for (ObjRef kid : survivors) {
+            kids.append(kid.number()).append(' ').append(kid.generation()).append(" R ");
+        }
+        String body = pagesHead.substring(0, km.start(1)) + kids + pagesHead.substring(km.end(1));
+        Matcher cm = Pattern.compile("/Count\\s+\\d+").matcher(body);
+        if (cm.find()) {
+            body = cm.replaceFirst("/Count " + survivors.size());
+        } else {
+            int close = body.lastIndexOf(">>");
+            if (close < 0) {
+                return null;
+            }
+            body = body.substring(0, close) + " /Count " + survivors.size() + " " + body.substring(close);
+        }
+        return body;
     }
 
     private static int streamKeyword(String text, int from, int bodyEnd) {
