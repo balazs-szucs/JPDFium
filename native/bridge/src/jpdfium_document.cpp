@@ -41,8 +41,9 @@ namespace {
 // and every failure here fails the save closed via JPDFIUM_ERR_IO.
 FILE* safe_fopen_write(const char* path) {
 #if defined(_WIN32)
+    // _O_BINARY is required: the CRT default is text mode, and _fdopen's "wb" does not switch an already-open descriptor, so every LF in the PDF got a CR inserted. That shifted every offset past the first stream newline, so readers mis-resolved objects and content streams came back empty.
     int fd = -1;
-    if (::_sopen_s(&fd, path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_NOINHERIT, _SH_DENYRW,
+    if (::_sopen_s(&fd, path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_NOINHERIT | _O_BINARY, _SH_DENYRW,
                    _S_IREAD | _S_IWRITE) != 0) {
         return nullptr;
     }
@@ -92,6 +93,7 @@ FILE* open_staging_sibling(const char* path, std::string& stagingOut) {
         stagingOut = staging_sibling(path);
         FILE* f = safe_fopen_write(stagingOut.c_str());
         if (f) return f;
+        // NOLINTNEXTLINE(clang-analyzer-unix.Errno)
         if (errno != EEXIST) return nullptr;
     }
     return nullptr;
@@ -214,6 +216,39 @@ struct FileWriteContext : FPDF_FILEWRITE {
     }
 };
 
+// Streams PDFium's serialization into a fresh sibling staging file. On success |stagingOut| holds a complete PDF and |bytesWritten| is its size; the caller publishes it. On failure the staging file is removed and the save fails.
+int32_t streamDocumentToStaging(FPDF_DOCUMENT doc, const char* path, int64_t max_bytes,
+                                std::string& stagingOut, int64_t& bytesWritten) {
+    FILE* f = open_staging_sibling(path, stagingOut);
+    if (!f) return JPDFIUM_ERR_IO;
+
+    FileWriteContext ctx;
+    ctx.version = 1;
+    ctx.WriteBlock = FileWriteContext::Write;
+    ctx.file = f;
+    ctx.max_bytes = max_bytes > 0 ? static_cast<std::uint64_t>(max_bytes) : 0;
+
+    // PDFium's own outcome and the sink's are recorded separately: a save can return true while the sink failed, or fail while everything written so far was fine. Reporting only one of them would misattribute the cause.
+    const int pdfium_ok = FPDF_SaveAsCopy(doc, &ctx, FPDF_NO_INCREMENTAL);
+    const int flushRc = std::fflush(f);
+    const int closeRc = std::fclose(f);
+    ctx.file = nullptr;
+
+    if (!pdfium_ok || ctx.failed || flushRc != 0 || closeRc != 0) {
+        // Never publish a partial destination: a truncated PDF is worse than no output, so the staging file is discarded and the stage that failed is what gets reported. The destination is never opened, so an existing file at that path survives untouched.
+        std::remove(stagingOut.c_str());
+        if (ctx.budget_exceeded) return JPDFIUM_ERR_TOO_LARGE;
+        return JPDFIUM_ERR_IO;
+    }
+    // An empty result is not a valid PDF, so treat it as a failure rather than reporting a zero-byte success.
+    if (ctx.bytes_written == 0) {
+        std::remove(stagingOut.c_str());
+        return JPDFIUM_ERR_IO;
+    }
+    bytesWritten = static_cast<int64_t>(ctx.bytes_written);
+    return JPDFIUM_OK;
+}
+
 }  // namespace
 
 bool g_jpdfiumUseSkia = false;
@@ -282,6 +317,7 @@ int64_t jpdfium_abi_query(int32_t query) JPDFIUM_NOEXCEPT {
             return static_cast<int64_t>(sizeof(FS_MATRIX));
         case JPDFIUM_ABI_QUERY_FILEWRITE_SIZE:
             return static_cast<int64_t>(sizeof(FPDF_FILEWRITE));
+        // NOLINTNEXTLINE(bugprone-branch-clone)
         case JPDFIUM_ABI_QUERY_FILEWRITE_VERSION:
             // FPDF_FILEWRITE.version must be 1 per fpdf_save.h; the save path
             // sets it explicitly and the handshake pins the expected value.
@@ -323,10 +359,16 @@ int32_t jpdfium_doc_create(int64_t* handle) {
         FPDF_DOCUMENT doc = FPDF_CreateNewDocument();
         if (!doc) return JPDFIUM_ERR_NATIVE;
 
+        auto core = makeDocCore(doc);
         auto w = std::make_unique<DocWrapper>();
-        w->core = makeDocCore(doc);
+        w->core = std::move(core);
         auto* raw = w.release();
-        DocHandleRegistry::instance().add(raw);
+        try {
+            DocHandleRegistry::instance().add(raw);
+        } catch (...) {
+            delete raw;  // core deleter closes doc + frees buffer
+            throw;
+        }
         *handle = encodeHandle(raw);
         return JPDFIUM_OK;
 
@@ -341,11 +383,17 @@ int32_t jpdfium_doc_open(const char* path, int64_t* handle) {
         FPDF_DOCUMENT doc = FPDF_LoadDocument(path, nullptr);
         if (!doc) return translatePdfiumError();
 
-        auto w = std::make_unique<DocWrapper>();
         // Record the source path so a later save can refuse to overwrite it.
-        w->core = makeDocCore(doc, nullptr, 0, path);
+        auto core = makeDocCore(doc, nullptr, 0, path);
+        auto w = std::make_unique<DocWrapper>();
+        w->core = std::move(core);
         auto* raw = w.release();
-        DocHandleRegistry::instance().add(raw);
+        try {
+            DocHandleRegistry::instance().add(raw);
+        } catch (...) {
+            delete raw;  // core deleter closes doc + frees buffer
+            throw;
+        }
         *handle = encodeHandle(raw);
         return JPDFIUM_OK;
 
@@ -369,10 +417,16 @@ int32_t jpdfium_doc_open_bytes(const uint8_t* data, int64_t len, int64_t* handle
             return translatePdfiumError();
         }
 
+        auto core = makeDocCore(doc, copy, len);  // owns doc+copy from here on
         auto w = std::make_unique<DocWrapper>();
-        w->core = makeDocCore(doc, copy, len);
+        w->core = std::move(core);
         auto* raw = w.release();
-        DocHandleRegistry::instance().add(raw);
+        try {
+            DocHandleRegistry::instance().add(raw);
+        } catch (...) {
+            delete raw;  // core deleter closes doc + frees buffer
+            throw;
+        }
         *handle = encodeHandle(raw);
         return JPDFIUM_OK;
 
@@ -395,10 +449,16 @@ int32_t jpdfium_doc_open_bytes_protected(const uint8_t* data, int64_t len, const
             return translatePdfiumError();
         }
 
+        auto core = makeDocCore(doc, copy, len);  // owns doc+copy from here on
         auto w = std::make_unique<DocWrapper>();
-        w->core = makeDocCore(doc, copy, len);
+        w->core = std::move(core);
         auto* raw = w.release();
-        DocHandleRegistry::instance().add(raw);
+        try {
+            DocHandleRegistry::instance().add(raw);
+        } catch (...) {
+            delete raw;  // core deleter closes doc + frees buffer
+            throw;
+        }
         *handle = encodeHandle(raw);
         return JPDFIUM_OK;
 
@@ -413,13 +473,19 @@ int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64
         FPDF_DOCUMENT doc = FPDF_LoadDocument(path, password);
         if (!doc) return translatePdfiumError();
 
-        auto w = std::make_unique<DocWrapper>();
         // Record the source path like jpdfium_doc_open so a later save refuses
         // to overwrite its own backing file (O_TRUNC would destroy the input
         // PDFium is still reading).
-        w->core = makeDocCore(doc, nullptr, 0, path);
+        auto core = makeDocCore(doc, nullptr, 0, path);
+        auto w = std::make_unique<DocWrapper>();
+        w->core = std::move(core);
         auto* raw = w.release();
-        DocHandleRegistry::instance().add(raw);
+        try {
+            DocHandleRegistry::instance().add(raw);
+        } catch (...) {
+            delete raw;  // core deleter closes doc + frees buffer
+            throw;
+        }
         *handle = encodeHandle(raw);
         return JPDFIUM_OK;
 
@@ -431,7 +497,7 @@ int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64
 int32_t jpdfium_doc_page_count(int64_t doc, int32_t* count) {
     try {
         DocWrapper* w = decodeDoc(doc);
-        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!w || !w->core || !w->core->doc || !count) return JPDFIUM_ERR_INVALID;
         *count = FPDF_GetPageCount(w->core->doc);
         return JPDFIUM_OK;
 
@@ -456,6 +522,23 @@ int32_t applySanitizeStage(DocWrapper* w, std::vector<uint8_t>& bytes) {
     w->core->sanitizeReport = report;
     bytes = std::move(sanitized);
     return JPDFIUM_OK;
+}
+
+// Every post-serialization stage, in order: the structure tree of redacted content (mandatory; it reads PDFium's object numbers, so it runs before gray compaction renumbers them), erased gray images back to /DeviceGray (best effort: PDFium's bytes are already complete), then the opt-in sanitize pass. Only the buffered save path uses this; a gray-only file save streams through the file-backed compaction instead.
+bool needsStructureStage(const DocCore& core) {
+    return core.formContentRedacted;
+}
+
+int32_t applySaveStages(DocWrapper* w, std::vector<uint8_t>& bytes) {
+    if (!rewriteRedactedStructure(*w->core, bytes)) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
+    compactErasedGrayImages(*w->core, bytes);
+    return applySanitizeStage(w, bytes);
+}
+
+// True when a save needs the whole serialization for an in-memory stage. Structure pruning and gray compaction are not reasons: both run file-to-file.
+bool needsBufferedSaveStages(const DocCore& core) {
+    return (core.contentRedacted && core.sanitizeOnSave) || !core.redactedMcids.empty() ||
+           !core.coverTags.empty();
 }
 
 }  // namespace
@@ -502,20 +585,24 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
         if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
         if (out_bytes) *out_bytes = 0;
 
-        // Alias protection first: both the sanitize branch (staging + rename
-        // over the source) and the streaming branch would destroy the input
-        // PDFium is still reading from. Checked before any output is opened.
+        // Alias protection first: every save branch stages and renames over the source, which would destroy the input PDFium is still reading from. Checked before any output is opened.
         if (isSaveAlias(w->core->sourcePath, path)) {
             return JPDFIUM_ERR_INVALID;
         }
 
-        // Opt-in sanitize pass needs the whole serialization post-hoc, so it
-        // keeps the buffered path. The common case streams with no large buffer.
-        if (w->core->contentRedacted && w->core->sanitizeOnSave) {
+        // The sanitize stage mutates the whole serialization after PDFium writes it, so it keeps the buffered path. Everything else, including gray-image compaction, stays file-backed.
+        if (needsBufferedSaveStages(*w->core)) {
+            // The budget applies to PDFium's output too, so an oversized save stops instead of first buffering the whole document. The stages only shrink or scrub, so this refuses nothing the streaming branch would have accepted for the same content.
             struct BufWriter : FPDF_FILEWRITE {
                 std::vector<uint8_t> buf;
+                std::uint64_t max_bytes = 0;
+                bool budget_exceeded = false;
                 static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
                     auto* bw = static_cast<BufWriter*>(self);
+                    if (bw->max_bytes > 0 && bw->buf.size() + size > bw->max_bytes) {
+                        bw->budget_exceeded = true;
+                        return 0;
+                    }
                     try {
                         auto* src = static_cast<const uint8_t*>(data);
                         bw->buf.insert(bw->buf.end(), src, src + size);
@@ -527,9 +614,12 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             } bw;
             bw.version = 1;
             bw.WriteBlock = BufWriter::Write;
+            bw.max_bytes = max_bytes > 0 ? static_cast<std::uint64_t>(max_bytes) : 0;
 
-            if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) return JPDFIUM_ERR_IO;
-            int32_t sanitizeRc = applySanitizeStage(w, bw.buf);
+            if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) {
+                return bw.budget_exceeded ? JPDFIUM_ERR_TOO_LARGE : JPDFIUM_ERR_IO;
+            }
+            int32_t sanitizeRc = applySaveStages(w, bw.buf);
             if (sanitizeRc != JPDFIUM_OK) return sanitizeRc;
             // Same code as the streaming branch so callers see one error
             // category for "output exceeded the budget".
@@ -554,46 +644,90 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
         }
 
         std::string staging;
-        FILE* f = open_staging_sibling(path, staging);
-        if (!f) return JPDFIUM_ERR_IO;
+        int64_t written = 0;
+        int32_t writeRc = streamDocumentToStaging(w->core->doc, path, max_bytes, staging, written);
+        if (writeRc != JPDFIUM_OK) return writeRc;
 
-        FileWriteContext ctx;
-        ctx.version = 1;
-        ctx.WriteBlock = FileWriteContext::Write;
-        ctx.file = f;
-        ctx.max_bytes = max_bytes > 0 ? static_cast<std::uint64_t>(max_bytes) : 0;
-
-        // PDFium's own outcome and the sink's are recorded separately: a save can
-        // return true while the sink failed, or fail while everything written so
-        // far was fine. Reporting only one of them would misattribute the cause.
-        const int pdfium_ok = FPDF_SaveAsCopy(w->core->doc, &ctx, FPDF_NO_INCREMENTAL);
-        const int flushRc = std::fflush(f);
-        const int closeRc = std::fclose(f);
-        ctx.file = nullptr;
-
-        if (!pdfium_ok || ctx.failed || flushRc != 0 || closeRc != 0) {
-            // Never publish a partial destination: a truncated PDF is worse than
-            // no output, so the staging file is discarded and the stage that
-            // failed is what gets reported. The destination is never opened, so
-            // an existing file at that path survives untouched.
-            std::remove(staging.c_str());
-            if (ctx.budget_exceeded) return JPDFIUM_ERR_TOO_LARGE;
-            if (!pdfium_ok) return JPDFIUM_ERR_IO;
-            if (flushRc != 0) return JPDFIUM_ERR_IO;  // flush failure
-            if (closeRc != 0) return JPDFIUM_ERR_IO;  // close failure
-            return JPDFIUM_ERR_IO;                    // sink failure
+        // Mandatory once redaction rewrote a form: qpdf prunes the staged file into a second one, and any failure refuses the save.
+        if (needsStructureStage(*w->core)) {
+            std::string pruned;
+            FILE* prunedFile = open_staging_sibling(path, pruned);
+            if (!prunedFile) {
+                std::remove(staging.c_str());
+                return JPDFIUM_ERR_IO;
+            }
+            const StructurePrune prune = dropUnusedStructureFormsFile(staging.c_str(), prunedFile);
+            const int closeRc = std::fclose(prunedFile);
+            if (prune != StructurePrune::Rewritten) {
+                std::remove(pruned.c_str());
+                if (prune == StructurePrune::Failed) {
+                    std::remove(staging.c_str());
+                    return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
+                }
+            } else {
+                std::error_code ec;
+                const auto size = std::filesystem::file_size(pruned, ec);
+                int32_t pruneRc = JPDFIUM_OK;
+                if (closeRc != 0 || ec) {
+                    pruneRc = JPDFIUM_ERR_IO;
+                } else if (size == 0) {
+                    pruneRc = JPDFIUM_ERR_REDACT_UNVERIFIABLE;
+                } else if (max_bytes > 0 && static_cast<int64_t>(size) > max_bytes) {
+                    pruneRc = JPDFIUM_ERR_TOO_LARGE;
+                }
+                std::remove(staging.c_str());
+                if (pruneRc != JPDFIUM_OK) {
+                    std::remove(pruned.c_str());
+                    return pruneRc;
+                }
+                staging = std::move(pruned);
+                written = static_cast<int64_t>(size);
+            }
         }
-        // An empty result is not a valid PDF, so treat it as a failure rather than
-        // reporting a zero-byte success.
-        if (ctx.bytes_written == 0) {
-            std::remove(staging.c_str());
-            return JPDFIUM_ERR_IO;
+
+        // Gray compaction also streams file-to-file. The compacted file is published only when the rewrite succeeds; otherwise |staging| is.
+        if (!w->core->erasedGrayImages.empty()) {
+            std::string compacted;
+            FILE* compactedFile = open_staging_sibling(path, compacted);
+            bool useCompacted = false;
+            int64_t compactedBytes = 0;
+            if (compactedFile) {
+                useCompacted =
+                    compactErasedGrayImagesFile(*w->core, staging.c_str(), compactedFile);
+                const int closeRc = std::fclose(compactedFile);
+                if (useCompacted && closeRc == 0) {
+                    std::error_code ec;
+                    const auto size = std::filesystem::file_size(compacted, ec);
+                    // The first file already fits the budget; only prefer the compacted file when it does too and really has content.
+                    if (ec || size == 0 ||
+                        (max_bytes > 0 && static_cast<int64_t>(size) > max_bytes)) {
+                        useCompacted = false;
+                    } else {
+                        compactedBytes = static_cast<int64_t>(size);
+                    }
+                } else {
+                    useCompacted = false;
+                }
+            }
+
+            if (useCompacted) {
+                if (!publish_staged(compacted, path)) {
+                    std::remove(compacted.c_str());
+                    std::remove(staging.c_str());
+                    return JPDFIUM_ERR_IO;
+                }
+                std::remove(staging.c_str());
+                if (out_bytes) *out_bytes = compactedBytes;
+                return JPDFIUM_OK;
+            }
+            if (!compacted.empty()) std::remove(compacted.c_str());
         }
+
         if (!publish_staged(staging, path)) {
             std::remove(staging.c_str());
             return JPDFIUM_ERR_IO;
         }
-        if (out_bytes) *out_bytes = static_cast<int64_t>(ctx.bytes_written);
+        if (out_bytes) *out_bytes = written;
         return JPDFIUM_OK;
     } catch (...) {
         // Never let a C++ exception cross the FFM boundary.
@@ -606,44 +740,48 @@ int32_t jpdfium_doc_save(int64_t doc, const char* path) {
 }
 
 int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
-    DocWrapper* w = decodeDoc(doc);
-    if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
-    // Same contract as jpdfium_doc_save_to_file: a half-finished redaction is
-    // not savable, and that refusal wins over the pending-marks one.
-    if (w->core->hasIncompleteRedaction()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
-    if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
+    *data = nullptr;
+    *len = 0;
+    try {
+        DocWrapper* w = decodeDoc(doc);
+        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        // Same contract as jpdfium_doc_save_to_file: a half-finished redaction is not savable, and that refusal wins over the pending-marks one.
+        if (w->core->hasIncompleteRedaction()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
+        if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
 
-    struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t> buf;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* bw = static_cast<BufWriter*>(self);
-            try {
-                auto* src = static_cast<const uint8_t*>(data);
-                bw->buf.insert(bw->buf.end(), src, src + size);
-                return 1;
-            } catch (...) {
-                return 0;  // never let exceptions cross the C callback
+        struct BufWriter : FPDF_FILEWRITE {
+            std::vector<uint8_t> buf;
+            static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
+                auto* bw = static_cast<BufWriter*>(self);
+                try {
+                    auto* src = static_cast<const uint8_t*>(data);
+                    bw->buf.insert(bw->buf.end(), src, src + size);
+                    return 1;
+                } catch (...) {
+                    return 0;  // never let exceptions cross the C callback
+                }
             }
-        }
-    } bw;
-    bw.version = 1;
-    bw.WriteBlock = BufWriter::Write;
+        } bw;
+        bw.version = 1;
+        bw.WriteBlock = BufWriter::Write;
 
-    if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) return JPDFIUM_ERR_IO;
+        if (!FPDF_SaveAsCopy(w->core->doc, &bw, FPDF_NO_INCREMENTAL)) return JPDFIUM_ERR_IO;
 
-    int32_t sanitizeRc = applySanitizeStage(w, bw.buf);
-    if (sanitizeRc != JPDFIUM_OK) return sanitizeRc;
+        int32_t sanitizeRc = applySaveStages(w, bw.buf);
+        if (sanitizeRc != JPDFIUM_OK) return sanitizeRc;
 
-    size_t sz = bw.buf.size();
-    // malloc(0) is permitted to return NULL, which is indistinguishable from an
-    // allocation failure; an empty save result is legitimate, so allocate one
-    // byte for it.
-    uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
-    if (!out) return JPDFIUM_ERR_NATIVE;
-    if (sz) memcpy(out, bw.buf.data(), sz);
-    *data = out;
-    *len = static_cast<int64_t>(sz);
-    return JPDFIUM_OK;
+        size_t sz = bw.buf.size();
+        // malloc(0) is permitted to return NULL, which is indistinguishable from an allocation failure; an empty save result is legitimate, so allocate one byte for it.
+        uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
+        if (!out) return JPDFIUM_ERR_NATIVE;
+        if (sz) memcpy(out, bw.buf.data(), sz);
+        *data = out;
+        *len = static_cast<int64_t>(sz);
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;  // never let exceptions cross the FFI boundary
+    }
 }
 
 void jpdfium_doc_close(int64_t doc) noexcept {
@@ -662,12 +800,25 @@ int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
         DocWrapper* w = decodeDoc(doc);
         if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
 
+        if (!handle) return JPDFIUM_ERR_INVALID;
         FPDF_PAGE page = FPDF_LoadPage(w->core->doc, idx);
         if (!page) return JPDFIUM_ERR_NOT_FOUND;
 
-        auto* pw = new PageWrapper(page, w->core->doc, idx, w->core);
-        PageHandleRegistry::instance().add(pw);
-        *handle = encodeHandle(pw);
+        std::unique_ptr<PageWrapper> pw;
+        try {
+            pw = std::make_unique<PageWrapper>(page, w->core->doc, idx, w->core);
+        } catch (...) {
+            FPDF_ClosePage(page);  // wrapper never took ownership
+            throw;
+        }
+        PageWrapper* raw = pw.release();
+        try {
+            PageHandleRegistry::instance().add(raw);
+        } catch (...) {
+            delete raw;  // dtor closes the page
+            throw;
+        }
+        *handle = encodeHandle(raw);
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -678,7 +829,7 @@ int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
 int32_t jpdfium_page_width(int64_t page, float* width) {
     try {
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+        if (!pw || !pw->page || !width) return JPDFIUM_ERR_INVALID;
         *width = static_cast<float>(FPDF_GetPageWidth(pw->page));
         return JPDFIUM_OK;
 
@@ -690,7 +841,7 @@ int32_t jpdfium_page_width(int64_t page, float* width) {
 int32_t jpdfium_page_height(int64_t page, float* height) {
     try {
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+        if (!pw || !pw->page || !height) return JPDFIUM_ERR_INVALID;
         *height = static_cast<float>(FPDF_GetPageHeight(pw->page));
         return JPDFIUM_OK;
 
@@ -732,6 +883,7 @@ void jpdfium_page_close(int64_t page) noexcept {
         }
     }
     PageHandleRegistry::instance().remove(pw);
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDelete)
     delete pw;
 }
 
@@ -776,39 +928,60 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
                                       int32_t cols, int32_t rows, uint8_t** output,
                                       int64_t* outputLen) {
     if (!srcDoc || !output || !outputLen || cols < 1 || rows < 1) return JPDFIUM_ERR_INVALID;
-
-    FPDF_DOCUMENT nupDoc =
-        FPDF_ImportNPagesToOne(static_cast<FPDF_DOCUMENT>(srcDoc), outputWidth, outputHeight,
-                               static_cast<size_t>(cols), static_cast<size_t>(rows));
-
-    if (!nupDoc) return JPDFIUM_ERR_NATIVE;
-
-    struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t> buf;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* bw = static_cast<BufWriter*>(self);
-            try {
-                auto* src = static_cast<const uint8_t*>(data);
-                bw->buf.insert(bw->buf.end(), src, src + size);
-                return 1;
-            } catch (...) {
-                return 0;  // never let exceptions cross the C callback
-            }
+    *output = nullptr;
+    *outputLen = 0;
+    try {
+        // FPDF_ImportNPagesToOne dereferences malformed page dicts unchecked. Reject the document if any page cannot be loaded first.
+        auto* source = static_cast<FPDF_DOCUMENT>(srcDoc);
+        const int pageCount = FPDF_GetPageCount(source);
+        if (pageCount <= 0) return JPDFIUM_ERR_INVALID;
+        for (int i = 0; i < pageCount; ++i) {
+            FPDF_PAGE page = FPDF_LoadPage(source, i);
+            if (!page) return JPDFIUM_ERR_NATIVE;
+            FPDF_ClosePage(page);
         }
-    } bw;
-    bw.version = 1;
-    bw.WriteBlock = BufWriter::Write;
 
-    int ok = FPDF_SaveAsCopy(nupDoc, &bw, FPDF_NO_INCREMENTAL);
-    FPDF_CloseDocument(nupDoc);
+        FPDF_DOCUMENT nupDoc =
+            FPDF_ImportNPagesToOne(source, outputWidth, outputHeight, static_cast<size_t>(cols),
+                                   static_cast<size_t>(rows));
 
-    if (!ok) return JPDFIUM_ERR_IO;
+        if (!nupDoc) return JPDFIUM_ERR_NATIVE;
 
-    size_t sz = bw.buf.size();
-    uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
-    if (!out) return JPDFIUM_ERR_NATIVE;
-    if (sz) memcpy(out, bw.buf.data(), sz);
-    *output = out;
-    *outputLen = static_cast<int64_t>(sz);
-    return JPDFIUM_OK;
+        struct BufWriter : FPDF_FILEWRITE {
+            std::vector<uint8_t> buf;
+            bool overflowed = false;
+            static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
+                auto* bw = static_cast<BufWriter*>(self);
+                if (!inMemorySaveFits(bw->buf.size(), size)) {
+                    bw->overflowed = true;
+                    return 0;
+                }
+                try {
+                    auto* src = static_cast<const uint8_t*>(data);
+                    bw->buf.insert(bw->buf.end(), src, src + size);
+                    return 1;
+                } catch (...) {
+                    return 0;  // never let exceptions cross the C callback
+                }
+            }
+        } bw;
+        bw.version = 1;
+        bw.WriteBlock = BufWriter::Write;
+
+        int ok = FPDF_SaveAsCopy(nupDoc, &bw, FPDF_NO_INCREMENTAL);
+        FPDF_CloseDocument(nupDoc);
+
+        if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
+        if (!ok) return JPDFIUM_ERR_IO;
+
+        size_t sz = bw.buf.size();
+        uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
+        if (!out) return JPDFIUM_ERR_NATIVE;
+        if (sz) memcpy(out, bw.buf.data(), sz);
+        *output = out;
+        *outputLen = static_cast<int64_t>(sz);
+        return JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;  // never let exceptions cross the FFI boundary
+    }
 }

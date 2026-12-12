@@ -4,6 +4,8 @@ on:
   pull_request: {}
   push:
     branches: [main]
+  # Merge queue commits are distinct from the PR head. Run CI on the queued commit so the SHA that lands on main has its own check runs.
+  merge_group:
   # The post-release version bump dispatches this workflow on its branch, because
   # a branch pushed and a pull request opened with GITHUB_TOKEN schedule no run.
   workflow_dispatch: {}
@@ -31,29 +33,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14, windows-latest]
+        os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Validate Gradle Wrapper checksum
-        uses: gradle/actions/wrapper-validation@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+        uses: ./.github/actions/validate-gradle-wrapper
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install build deps (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config libicu-dev icu-devtools
 
       - name: Install build deps (macOS)
         if: runner.os == 'macOS'
@@ -106,6 +110,20 @@ jobs:
       - name: Compile main and test sources
         run: ./gradlew :jpdfium:compileJava :jpdfium:compileTestJava :jpdfium:processResources :jpdfium-vips:compileJava :jpdfium-vips:compileTestJava :jpdfium-vips:processResources --no-daemon --stacktrace
 
+      - name: Full JDK with jmods for ProGuard
+        if: runner.os == 'Linux'
+        # Temurin 25 is a jmod-less runtime under JEP 493. ProGuard still needs Java library class files, so use GraalVM's full JDK for this measurement only; the production build stays on Temurin.
+        uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: ProGuard jar size experiment (non-publishing)
+        if: runner.os == 'Linux'
+        # Production jars remain unmodified: ProGuard's safe shrink-only mode saves only a few percent and its optimized/obfuscated modes alter public signatures or reflection/native-image metadata. Keep the experiment visible in CI instead of letting the trade-off drift.
+        run: bash native/proguard-jars.sh
+
   # -------------------------------------------------------------------------
   # Job 1b: Validate musl native detection on a real Alpine/musl JVM
   # -------------------------------------------------------------------------
@@ -118,6 +136,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: detectPlatform() must return linux-musl-* on Alpine
         run: |
@@ -145,16 +165,21 @@ jobs:
             echo "FAIL: could not pull an Alpine JDK image from any registry"; exit 1
           fi
           echo "Using Alpine JDK image: $IMG"
-          docker run --rm -i -v "$PWD":/src -w /src "$IMG" sh -s <<'INNER'
+          XZ_VERSION=$(sed -n 's/^xz = "\(.*\)"/\1/p' gradle/libs.versions.toml | head -n1)
+          XZ_URL="https://repo1.maven.org/maven2/org/tukaani/xz/${XZ_VERSION}/xz-${XZ_VERSION}.jar"
+          curl -fsSL --retry 3 --retry-delay 3 "$XZ_URL" -o /tmp/xz.jar
+          XZ_SHA256=$(curl -fsSL --retry 3 --retry-delay 3 "$XZ_URL.sha256")
+          echo "${XZ_SHA256}  /tmp/xz.jar" | sha256sum -c -
+          docker run --rm -i -v "$PWD":/src -v /tmp/xz.jar:/tmp/xz.jar:ro -w /src "$IMG" sh -s <<'INNER'
           set -e
           mkdir -p /tmp/m
           # Compile the whole main source tree: NativeLoader calls
           # JpdfiumLib.checkAbiCompatible(), so a hand-picked file list breaks
           # the moment the loader gains another intra-module reference.
-          javac -d /tmp/m \
+          javac -cp /tmp/xz.jar --module-path /tmp/xz.jar -d /tmp/m \
             $(find jpdfium/src/main/java -name '*.java')
           OUT=$(echo 'System.out.println(stirling.software.jpdfium.panama.NativeLoader.detectPlatform());' \
-            | jshell -q --class-path /tmp/m -)
+            | jshell -q --class-path /tmp/m:/tmp/xz.jar -)
           echo "detectPlatform() on Alpine => $OUT"
           echo "$OUT" | grep -q 'linux-musl-' || { echo "FAIL: expected linux-musl-*, got: $OUT"; exit 1; }
           echo "OK: musl detection works"
@@ -168,13 +193,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -198,13 +225,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install system libvips and codec dependencies
         run: |
@@ -242,13 +271,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -294,13 +325,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -327,20 +360,22 @@ jobs:
           path: jpdfium/build/reports/tests/test/
 
   # -------------------------------------------------------------------------
-  # Job 5: JMH microbenchmarks (FFM downcall overhead gate)
+  # Job 5: JMH microbenchmarks (advisory trend report, not a gate) Shared runners cannot reproduce absolute scores closely enough to gate a PR: the same commit can measure 20-40% apart across `ubuntu-latest` instances. This job still fails if JMH itself cannot run, but a baseline regression is reported without failing the build.
   # -------------------------------------------------------------------------
   jmh-benchmarks:
-    name: JMH Benchmarks (FFM Downcall Overhead Gate)
+    name: JMH Benchmarks (advisory)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -369,7 +404,8 @@ jobs:
           key: jmh-baseline-v3-${{ github.base_ref || 'main' }}-${{ github.run_id }}
           restore-keys: jmh-baseline-v3-${{ github.base_ref || 'main' }}-
 
-      - name: Compare results against baseline (warn if regressed >15%)
+      - name: Compare results against baseline (advisory only)
+        # Advisory, never blocking. Absolute JMH scores from two different `ubuntu-latest` runner instances routinely differ by 20-40% on the same commit, so a cached cross-run baseline cannot support a regression gate. The comparison stays for trend visibility, but its exit code must not decide whether the job passes.
         run: |
           RESULTS="jpdfium/build/results/jmh/results.json"
           BASELINE="jpdfium/build/results/jmh/baseline.json"
@@ -379,21 +415,7 @@ jobs:
             cp "$RESULTS" "$BASELINE"
             exit 0
           fi
-          if python3 .github/scripts/compare-jmh.py; then
-            exit 0
-          fi
-          echo ""
-          echo "Regressions detected - re-running benchmarks once to rule out"
-          echo "transient runner noise before failing the job..."
-          # --rerun-tasks forces a fresh measurement: without it Gradle sees the
-          # first :jpdfium:jmh output as UP-TO-DATE and the retry just re-reads
-          # the same results.json, so a noisy first pass can never be recovered.
-          ./gradlew :jpdfium:jmh \
-            -Pjmh.warmupIterations=4 \
-            -Pjmh.iterations=5 \
-            --rerun-tasks \
-            --no-daemon
-          python3 .github/scripts/compare-jmh.py
+          python3 .github/scripts/compare-jmh.py --advisory
 
       - name: Update baseline cache on main push
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -418,13 +440,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -448,13 +472,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -472,7 +498,7 @@ jobs:
           find ~/.m2/repository/com/stirling -type f \
             \( -name '*.jar' -o -name '*.pom' \) | sort
           missing=0
-          for pom in $(find ~/.m2/repository/com/stirling -name '*.pom'); do
+          while IFS= read -r -d '' pom; do
             base=${pom%.pom}
             art=$(basename "$base")
             case "$art" in
@@ -484,7 +510,22 @@ jobs:
                 missing=1
               fi
             done
-          done
+          done < <(find ~/.m2/repository/com/stirling -name '*.pom' -print0)
+          # Consumers must choose their platform. The core artifact must never publish a jpdfium-natives-* dependency (that used to force Linux x64 onto every macOS/Windows/ARM user).
+          meta_count=0
+          while IFS= read -r -d '' meta; do
+            meta_count=$((meta_count + 1))
+            if grep -q 'jpdfium-natives' "$meta"; then
+              echo "ERROR: published metadata contains a native dependency: $meta"
+              grep -n 'jpdfium-natives' "$meta" || true
+              missing=1
+            fi
+          done < <(find ~/.m2/repository/com/stirling/jpdfium -maxdepth 2 \
+              \( -name 'jpdfium-*.pom' -o -name 'jpdfium-*.module' \) -print0)
+          if [ "$meta_count" -eq 0 ]; then
+            echo "ERROR: no jpdfium POM/module metadata found to inspect"
+            missing=1
+          fi
           exit $missing
 
   # -------------------------------------------------------------------------
@@ -495,15 +536,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1.6.7
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
         with:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           native-image-job-reports: 'true'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Install jextract
         run: |
@@ -530,12 +573,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@f9f39a915cd0648dca917c72880100a59df96944 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
 
       - name: Run the README example against the published artifacts
         run: ./gradlew -p examples/render-first-page run --args="sample.pdf page-1.png" --no-daemon
@@ -544,3 +587,118 @@ jobs:
         run: |
           test -s examples/render-first-page/page-1.png
           test "$(file --brief --mime-type examples/render-first-page/page-1.png)" = "image/png"
+
+  # ------------------------------------------------------------------------- Job 10: Real-native integration (Linux x64) ------------------------------------------------------------------------- The jobs above run against the stub bridge, which cannot catch native crashes, ABI drift, or real PDFium behaviour changes. This job mirrors the release.yml linux-x64 leg (apt deps -> prebuilt PDFium -> qpdf/harfbuzz -> build-real -> trimmed ICU -> stage -> bundle) and then runs the concurrency/determinism/robustness/leak suites against the REAL native. NOTE: steps are copied from the release leg at audit-fix time; keep them in sync when the release leg changes. CI-only: not verifiable offline.
+  real-native-linux:
+    name: Real Native Integration (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@1cff18a4cfab5cd8d4c49a8ccf11c1ad18bb30b9 # v6.3.0
+
+      - name: Install build deps (Linux)
+        run: |
+          sudo sed -i \
+            -e 's|http://ports\.ubuntu\.com|http://azure.ports.ubuntu.com|g' \
+            -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
+            -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y \
+              build-essential cmake ninja-build pkg-config meson \
+              libpcre2-dev libfreetype6-dev libharfbuzz-dev libicu-dev icu-devtools \
+              libqpdf-dev libpugixml-dev libunibreak-dev \
+              lld zstd patchelf && exit 0
+            echo "apt install attempt $attempt failed; retrying in 30s..." >&2
+            sleep 30
+          done
+          echo "apt install failed after 3 attempts" >&2
+          exit 1
+
+      - name: Fetch prebuilt PDFium (pinned)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_PLATFORM: linux-x64
+        run: bash native/fetch-prebuilt-pdfium.sh linux-x64
+
+      - name: Install jextract
+        run: |
+          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
+          mkdir -p "$HOME/jextract-install"
+          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
+          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
+          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
+
+      - name: Build qpdf with native crypto (Linux)
+        run: bash native/build-qpdf-native-crypto.sh
+
+      - name: Build harfbuzz without GLib (Linux)
+        run: bash native/build-harfbuzz-no-glib.sh
+
+      - name: Build native bridge (real PDFium)
+        env:
+          TARGET_PLATFORM: linux-x64
+        run: bash native/build-real.sh
+
+      - name: Build minimal ICU data (Linux)
+        env:
+          JPDFIUM_TARGET_PLATFORM: linux-x64
+        run: bash native/build-minimal-icu.sh
+
+      - name: Stage binaries
+        run: |
+          mkdir -p native/dist/linux-x64
+          find native/build-real -maxdepth 3 -type f \( \
+                -name 'libjpdfium.*' -o -name 'jpdfium.dll' \
+             \) -exec cp -v {} native/dist/linux-x64/ \;
+          if [ -d native/pdfium/lib ]; then
+            find native/pdfium/lib -maxdepth 1 -type f \( \
+                  -name '*.dll' -o -name 'lib*.so' -o -name 'lib*.so.*' -o -name 'lib*.dylib' \
+               \) \
+               ! -name 'dbghelp.dll' ! -name 'dbgcore.dll' \
+               ! -name 'msdia*.dll'   ! -name 'symsrv.dll' \
+               ! -name 'vccorlib*.dll' \
+               -exec cp -v {} native/dist/linux-x64/ \;
+          fi
+
+      - name: Bundle runtime deps + strip
+        run: |
+          SIZE_GATE_STRICT=1 bash native/bundle-runtime-deps.sh linux-x64
+          ls -la native/dist/linux-x64/
+
+      - name: Native smoke (INIT + open a PDF, real native)
+        run: ./gradlew :jpdfium:nativeSmokeTest -Pjpdfium.testNatives=linux-x64 --no-daemon --stacktrace
+        timeout-minutes: 60
+
+      - name: Real-native concurrency / determinism / robustness / leak suites
+        run: |
+          ./gradlew :jpdfium:test -Pjpdfium.testNatives=linux-x64 \
+            --tests "stirling.software.jpdfium.ConcurrencyTest" \
+            --tests "stirling.software.jpdfium.DeterminismTest" \
+            --tests "stirling.software.jpdfium.RobustnessTest" \
+            --tests "stirling.software.jpdfium.NativeMemoryLeakTest" \
+            --no-daemon --stacktrace
+
+      - name: Verify suites actually executed
+        run: |
+          check_executed() {
+            f="$1"
+            [ -f "$f" ] || { echo "ERROR: missing test result $f (suite did not run?)"; exit 1; }
+            # Executed = tests - skipped: a fully gate-disabled suite still reports tests=N with skipped=N, which must not pass.
+            n=$(grep -o 'tests="[0-9]*"' "$f" | head -1 | grep -o '[0-9]*')
+            s=$(grep -o 'skipped="[0-9]*"' "$f" | head -1 | grep -o '[0-9]*')
+            ran=$(( ${n:-0} - ${s:-0} ))
+            echo "$f: tests=$n skipped=$s executed=$ran"
+            [ "$ran" -gt 0 ] || { echo "ERROR: zero tests executed in $f"; exit 1; }
+          }
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.ConcurrencyTest.xml
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.DeterminismTest.xml
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.RobustnessTest.xml
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.NativeMemoryLeakTest.xml

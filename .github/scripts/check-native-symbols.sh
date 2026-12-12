@@ -22,6 +22,8 @@ EXPECTED=(
   jpdfium_render_page_into
   jpdfium_render_page_form_into
   jpdfium_text_get_chars
+  jpdfium_doc_flatten_annotations
+  jpdfium_doc_flatten_to_images
   jpdfium_redact_words_ex
   jpdfium_pcre2_compile
   jpdfium_flashtext_create
@@ -36,11 +38,12 @@ symbol_exported() {
   # nm intermittently returns short output on macOS runners; retry a few times
   # before declaring an export missing.
   for attempt in 1 2 3; do
-    if nm -D "$LIB" 2>/dev/null | grep -q " T $sym"; then
+    # grep without -q drains the whole symbol table: with `set -o pipefail`, grep -q can close the pipe early and turn a successful nm into SIGPIPE 141.
+    if nm -D "$LIB" 2>/dev/null | grep -E " T ${sym}\$" >/dev/null; then
       return 0
     fi
     # Also try without -D for macOS
-    if nm -g "$LIB" 2>/dev/null | grep -q " T _\?$sym"; then
+    if nm -g "$LIB" 2>/dev/null | grep -E " T _?${sym}\$" >/dev/null; then
       return 0
     fi
     if [ "$attempt" -lt 3 ]; then

@@ -33,6 +33,10 @@ public final class AnnotationBindings {
         return Symbols.downcallOptional(name, desc);
     }
 
+    private static MethodHandle downcallOptionalAudited(String name, FunctionDescriptor desc) {
+        return Symbols.downcallOptionalAudited(name, desc);
+    }
+
     /**
      * {@code unsigned long FPDFAnnot_GetAP(FPDF_ANNOTATION annot, int appearanceMode,
      * FPDF_WCHAR* buffer, unsigned long buflen)} - normal appearance stream length,
@@ -49,8 +53,9 @@ public final class AnnotationBindings {
             JAVA_FLOAT.withName("bottom")
     );
 
-    public static final MethodHandle FPDFPage_CreateAnnot = downcall("FPDFPage_CreateAnnot",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+    // Optional at lookup time: PdfAnnotationBuilder translates a missing symbol into JPDFiumException in FULL mode and keeps the stub no-op. The audited lookup still records the missing symbol for the FULL-mode audit.
+    public static final MethodHandle FPDFPage_CreateAnnot = downcallOptionalAudited(
+            "FPDFPage_CreateAnnot", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
 
     public static final MethodHandle FPDFPage_GetAnnotCount = downcallCritical("FPDFPage_GetAnnotCount",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
@@ -138,6 +143,12 @@ public final class AnnotationBindings {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     public static final MethodHandle FPDFAnnot_SetBorder = downcall("FPDFAnnot_SetBorder",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT));
+
+    public static final MethodHandle FPDFAnnot_GetObjectCount = downcallOptional("FPDFAnnot_GetObjectCount",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    public static final MethodHandle FPDFAnnot_GetObject = downcallOptional("FPDFAnnot_GetObject",
+            FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
 
     /** Layout of FS_QUADPOINTSF: { float x1,y1,x2,y2,x3,y3,x4,y4 }. */
     public static final StructLayout FS_QUADPOINTSF_LAYOUT = MemoryLayout.structLayout(

@@ -1,10 +1,14 @@
 package stirling.software.jpdfium;
 
+import java.awt.image.SinglePixelPackedSampleModel;
+
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 
 /**
  * Pixel-level image comparison for before/after redaction visual validation.
@@ -128,9 +132,143 @@ public final class VisualDiff {
         return count;
     }
 
+    /** Mean absolute RGB error per channel, in the range 0-255. */
+    public static double meanAbsoluteError(BufferedImage a, BufferedImage b) {
+        requireSameSize(a, b);
+        int[] pa = intPixels(a);
+        int[] pb = intPixels(b);
+        long sum = 0;
+        if (pa != null && pb != null) {
+            for (int i = 0; i < pa.length; i++) {
+                int x = pa[i];
+                int y = pb[i];
+                sum += Math.abs(((x >> 16) & 0xFF) - ((y >> 16) & 0xFF));
+                sum += Math.abs(((x >> 8) & 0xFF) - ((y >> 8) & 0xFF));
+                sum += Math.abs((x & 0xFF) - (y & 0xFF));
+            }
+        } else {
+            for (int y = 0; y < a.getHeight(); y++) {
+                for (int x = 0; x < a.getWidth(); x++) {
+                    int p = a.getRGB(x, y);
+                    int q = b.getRGB(x, y);
+                    sum += Math.abs(((p >> 16) & 0xFF) - ((q >> 16) & 0xFF));
+                    sum += Math.abs(((p >> 8) & 0xFF) - ((q >> 8) & 0xFF));
+                    sum += Math.abs((p & 0xFF) - (q & 0xFF));
+                }
+            }
+        }
+        long count = (long) a.getWidth() * a.getHeight() * 3;
+        return count == 0 ? 0.0d : (double) sum / count;
+    }
+
+    /* Highest mean absolute RGB error over the fully covered {@code tile} x {@code tile} blocks. Used to catch a localized visual loss that a page-wide average would hide. */
+    public static double maxTileMae(BufferedImage a, BufferedImage b, int tile) {
+        requireSameSize(a, b);
+        if (tile <= 0) throw new IllegalArgumentException("tile must be positive");
+        int[] pa = intPixels(a);
+        int[] pb = intPixels(b);
+        int width = a.getWidth();
+        double max = 0;
+        for (int y = 0; y + tile <= a.getHeight(); y += tile) {
+            for (int x = 0; x + tile <= width; x += tile) {
+                long sum = 0;
+                for (int yy = y; yy < y + tile; yy++) {
+                    int row = yy * width;
+                    for (int xx = x; xx < x + tile; xx++) {
+                        int i = row + xx;
+                        int p = pa != null ? pa[i] : a.getRGB(xx, yy);
+                        int q = pb != null ? pb[i] : b.getRGB(xx, yy);
+                        sum += Math.abs(((p >> 16) & 0xFF) - ((q >> 16) & 0xFF));
+                        sum += Math.abs(((p >> 8) & 0xFF) - ((q >> 8) & 0xFF));
+                        sum += Math.abs((p & 0xFF) - (q & 0xFF));
+                    }
+                }
+                max = Math.max(max, (double) sum / ((long) tile * tile * 3));
+            }
+        }
+        return max;
+    }
+
+    /* Share of pixels with no near match in the other image's 3x3 neighbourhood, measured in both directions and reported as the worse of the two. <p> This is the render-oracle disagreement metric used by Upstream against Poppler: a pixel counts as differing only when every pixel in the other image's 3x3 neighbourhood differs from it by more than {@code tolerance} in some RGB channel. A one-pixel shift or a differently weighted glyph edge therefore finds a near match next door and is forgiven, while a missing glyph or a region painted the wrong colour has no near match and is counted. Lower is better; this is a disagreement rate between two renderers, not a quality score for either one. Alpha is ignored, as in {@link #meanAbsoluteError}. @param a first image @param b second image, same dimensions as {@code a} @param tolerance per-channel tolerance, 0 to 255 @return worse-direction share of pixels with no near match, in [0, 1] */
+    public static double disagreementRate(BufferedImage a, BufferedImage b, int tolerance) {
+        requireSameSize(a, b);
+        if (tolerance < 0 || tolerance > 255) {
+            throw new IllegalArgumentException("tolerance must be in [0, 255]: " + tolerance);
+        }
+        long total = (long) a.getWidth() * a.getHeight();
+        if (total == 0) return 0.0d;
+        int[] pa = intPixels(a);
+        int[] pb = intPixels(b);
+        double forward = unmatchedShare(pa, pb, a, b, tolerance);
+        double backward = unmatchedShare(pb, pa, b, a, tolerance);
+        return Math.max(forward, backward);
+    }
+
+    private static double unmatchedShare(
+            int[] srcPixels, int[] dstPixels, BufferedImage src, BufferedImage dst, int tolerance) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        long unmatched = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int p = srcPixels != null ? srcPixels[y * w + x] : src.getRGB(x, y);
+                boolean nearMatch = false;
+                for (int dy = -1; dy <= 1 && !nearMatch; dy++) {
+                    int yy = y + dy;
+                    if (yy < 0 || yy >= h) continue;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int xx = x + dx;
+                        if (xx < 0 || xx >= w) continue;
+                        int q = dstPixels != null ? dstPixels[yy * w + xx] : dst.getRGB(xx, yy);
+                        if (channelDiff(p, q) <= tolerance) {
+                            nearMatch = true;
+                            break;
+                        }
+                    }
+                }
+                if (!nearMatch) unmatched++;
+            }
+        }
+        return (double) unmatched / ((long) w * h);
+    }
+
+    private static int channelDiff(int p, int q) {
+        int r = Math.abs(((p >> 16) & 0xFF) - ((q >> 16) & 0xFF));
+        int g = Math.abs(((p >> 8) & 0xFF) - ((q >> 8) & 0xFF));
+        int b = Math.abs((p & 0xFF) - (q & 0xFF));
+        return Math.max(r, Math.max(g, b));
+    }
+
+    /* Returns the backing int array for a simple {@link BufferedImage}, or null when the raster uses a layout where {@link BufferedImage#getRGB} semantics are not the raw ARGB word. TYPE_INT_RGB and TYPE_INT_ARGB both pack RGB in the low 24 bits, which is all these comparisons read. */
+    private static int[] intPixels(BufferedImage image) {
+        if (image.getType() != BufferedImage.TYPE_INT_ARGB
+                && image.getType() != BufferedImage.TYPE_INT_RGB) {
+            return null;
+        }
+        var raster = image.getRaster();
+        if (!(raster.getDataBuffer() instanceof DataBufferInt buffer)) return null;
+        if (!(raster.getSampleModel()
+                instanceof SinglePixelPackedSampleModel samples)) {
+            return null;
+        }
+        if (samples.getScanlineStride() != image.getWidth() || buffer.getOffset() != 0) return null;
+        int[] data = buffer.getData();
+        return data.length >= image.getWidth() * image.getHeight() ? data : null;
+    }
+
+    private static void requireSameSize(BufferedImage a, BufferedImage b) {
+        if (a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) {
+            throw new IllegalArgumentException("Images must have equal dimensions: "
+                    + a.getWidth() + "x" + a.getHeight() + " vs "
+                    + b.getWidth() + "x" + b.getHeight());
+        }
+    }
+
     /** Write a {@link BufferedImage} as PNG, creating parent directories as needed. */
     public static void save(BufferedImage image, Path path) throws IOException {
-        Files.createDirectories(path.getParent());
+        Path parent = Objects.requireNonNull(
+                path.toAbsolutePath().getParent(), "image path has no parent directory");
+        Files.createDirectories(parent);
         ImageIO.write(image, "PNG", path.toFile());
     }
 }
