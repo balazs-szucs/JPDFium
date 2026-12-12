@@ -7,12 +7,21 @@ import stirling.software.jpdfium.panama.QpdfLib;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
  * Rewrites the {@code /Info} dictionary through {@code QPDFWriter}. Values use
  * PDFDocEncoding when possible and UTF-16 otherwise; XMP metadata is untouched.
  * Existing digital signatures are not preserved.
+ *
+ * <p>Standard keys are canonicalized case-insensitively ({@code "title"}
+ * writes {@code /Title}); custom keys are passed through. Validation runs
+ * before the native call: null/empty/NUL keys, NUL values (they would
+ * silently truncate at the C string boundary), non-PDF-grammar
+ * {@code CreationDate}/{@code ModDate} values, and {@code /Trapped} values
+ * other than {@code True}/{@code False}/{@code Unknown} are rejected with
+ * {@link IllegalArgumentException}. A {@code null} value removes the key.
  */
 public final class PdfMetadataEditor {
 
@@ -42,12 +51,15 @@ public final class PdfMetadataEditor {
 
     /** Update or remove {@code /Info} entries; a {@code null} value removes a key. */
     public static byte[] update(byte[] input, Map<String, String> fields) {
-        return QpdfLib.setDocInfo(input, fields, null);
+        return update(input, fields, null);
     }
 
     /** Update or remove {@code /Info} entries in an encrypted document. */
     public static byte[] update(byte[] input, Map<String, String> fields, String password) {
-        return QpdfLib.setDocInfo(input, fields, password);
+        if (input == null || input.length == 0) {
+            throw new IllegalArgumentException("input PDF bytes must not be null or empty");
+        }
+        return QpdfLib.setDocInfo(input, validate(fields), password);
     }
 
     /** Update or remove {@code /Info} entries file-to-file. */
@@ -59,13 +71,14 @@ public final class PdfMetadataEditor {
     /** Update or remove {@code /Info} entries file-to-file with a password. */
     public static void update(Path input, Path output, Map<String, String> fields,
             String password) throws IOException {
+        Map<String, String> validated = validate(fields);
         if (QpdfLib.isSetDocInfoFileSupported()) {
-            if (!QpdfLib.setDocInfoToFile(input, output, fields, password)) {
+            if (!QpdfLib.setDocInfoToFile(input, output, validated, password)) {
                 throw new JPDFiumException("qpdf metadata update failed for " + input);
             }
             return;
         }
-        byte[] result = update(Files.readAllBytes(input), fields, password);
+        byte[] result = update(Files.readAllBytes(input), validated, password);
         if (result == null) {
             throw new JPDFiumException("qpdf metadata update produced no output");
         }
@@ -73,5 +86,47 @@ public final class PdfMetadataEditor {
             Files.write(tx.staging(), result);
             tx.publish(null);
         }
+    }
+
+    private static Map<String, String> validate(Map<String, String> fields) {
+        if (fields == null) {
+            throw new IllegalArgumentException("metadata fields must not be null");
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : fields.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (key == null || key.isEmpty() || key.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException(
+                        "metadata key must not be null, empty, or contain NUL");
+            }
+            if (value != null && value.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException("metadata value for " + key + " must not contain NUL");
+            }
+            String canonical = MetadataTag.canonicalKey(key);
+            String bare = canonical.startsWith("/") ? canonical.substring(1) : canonical;
+            if (value != null && MetadataTag.isDateKey(canonical) && !MetadataTag.isValidPdfDate(value)) {
+                throw new IllegalArgumentException(
+                        "invalid PDF date for " + bare + ": " + value
+                                + " (expected D:YYYYMMDDHHmmSS with optional zone, e.g. D:20240101120000+01'00')");
+            }
+            if (bare.equalsIgnoreCase("Trapped")) {
+                canonical = "Trapped";
+                if (value != null) {
+                    value = canonicalTrapped(value);
+                }
+            }
+            out.put(canonical, value);
+        }
+        return out;
+    }
+
+    private static String canonicalTrapped(String value) {
+        String bare = value.startsWith("/") ? value.substring(1) : value;
+        for (String allowed : new String[] {"True", "False", "Unknown"}) {
+            if (allowed.equalsIgnoreCase(bare)) return allowed;
+        }
+        throw new IllegalArgumentException(
+                "invalid /Trapped value: " + value + " (expected True, False, or Unknown)");
     }
 }

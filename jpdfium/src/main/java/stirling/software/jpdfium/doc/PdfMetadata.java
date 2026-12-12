@@ -61,11 +61,18 @@ public final class PdfMetadata {
      * @return the value, or empty if not present
      */
     public Optional<String> get(MetadataTag tag) {
-        if (rawDocSegment == null || rawDocSegment.equals(MemorySegment.NULL) || rawDocSegment.address() == 0) {
+        return get(tag.pdfKey());
+    }
+
+    public Optional<String> get(String tag) {
+        if (tag == null || tag.isEmpty()) return Optional.empty();
+        String key = tag.startsWith("/") ? tag.substring(1) : tag;
+        if (key.isEmpty()
+                || rawDocSegment == null || rawDocSegment.equals(MemorySegment.NULL) || rawDocSegment.address() == 0) {
             return Optional.empty();
         }
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment tagSegment = arena.allocateFrom(tag.pdfKey());
+            MemorySegment tagSegment = arena.allocateFrom(key);
 
             long needed = PdfiumRuntime.executeLong(() -> {
                 try {
