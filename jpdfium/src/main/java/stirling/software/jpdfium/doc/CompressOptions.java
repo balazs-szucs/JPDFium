@@ -28,6 +28,7 @@ public final class CompressOptions {
     private final boolean jpegProgressive;
     private final boolean ccittG4;
     private final boolean jbig2;
+    private final boolean linearize;
     private final boolean optimizeStreams;
     private final boolean removeUnusedObjects;
     private final boolean removeMetadata;
@@ -46,6 +47,7 @@ public final class CompressOptions {
         this.jpegProgressive = b.jpegProgressive;
         this.ccittG4 = b.ccittG4;
         this.jbig2 = b.jbig2;
+        this.linearize = b.linearize;
         this.optimizeStreams = b.optimizeStreams;
         this.removeUnusedObjects = b.removeUnusedObjects;
         this.removeMetadata = b.removeMetadata;
@@ -101,6 +103,20 @@ public final class CompressOptions {
      * smaller output is worth the cost.
      */
     public boolean jbig2() { return jbig2; }
+    /**
+     * Whether the qpdf structural pass should also linearize ("fast web view")
+     * the output. Linearization rearranges the file so the first pages can
+     * render before the whole file downloads; it adds a small linearization
+     * dictionary and first-page xref overhead and keeps the catalog and page
+     * dictionaries outside object streams, so it trades a little size for
+     * streaming display. A linearized result is adopted when it is still
+     * smaller than the original input (the monotonic guarantee is the outer
+     * bound), even if an intermediate serialization was smaller still; when
+     * it is not smaller than the input, or the document claims PDF/A
+     * conformance or a signature, linearization is skipped and reported as a
+     * warning. Default: {@code false}.
+     */
+    public boolean linearize() { return linearize; }
     public boolean optimizeStreams() { return optimizeStreams; }
     public boolean removeUnusedObjects() { return removeUnusedObjects; }
     public boolean removeMetadata() { return removeMetadata; }
@@ -161,6 +177,7 @@ public final class CompressOptions {
         private boolean jpegProgressive;
         private boolean ccittG4;
         private boolean jbig2;
+        private boolean linearize;
         private boolean optimizeStreams = true;
         private boolean removeUnusedObjects = true;
         private boolean removeMetadata;
@@ -226,6 +243,16 @@ public final class CompressOptions {
         /** Enable or disable JBIG2 re-encoding for bilevel images (disabled by default). */
         public Builder jbig2(boolean v) {
             this.jbig2 = v;
+            return this;
+        }
+        /**
+         * Request a linearized ("fast web view") result from the qpdf pass.
+         * See {@link CompressOptions#linearize()}: skipped with a warning for
+         * PDF/A-claimed or signed documents, and only adopted when the overall
+         * result stays smaller than the input.
+         */
+        public Builder linearize(boolean v) {
+            this.linearize = v;
             return this;
         }
         /** Generate object streams and cross-reference streams (qpdf). */
