@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.panama;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.exception.NativeLoadException;
 import stirling.software.jpdfium.exception.NativeNotFoundException;
 
@@ -35,18 +36,18 @@ public final class NativeLoader {
      */
     private static volatile ClassLoader supplementalLoader;
 
-    /** Re-entry guard for the ABI handshake; see verifyBridgeAbi(). */
-    private static boolean verifyingBridgeAbi;
     private static volatile Throwable loadError = null;
     private static volatile Boolean muslLibc = null;
 
     private NativeLoader() {}
 
     public static synchronized void ensureLoaded() {
-        if (loaded) return;
+        // loadError first: a failed ABI check must stay failed on retry.
+        // Checking loaded first let the earlier guard wedge the loader.
         if (loadError != null) {
             throw new NativeLoadException("Native library failed to load previously", loadError);
         }
+        if (loaded) return;
         try {
             tryLoadFromClasspath();
             loaded = true;
@@ -60,6 +61,7 @@ public final class NativeLoader {
                 verifyBridgeAbi();
                 loaded = true;
             } catch (UnsatisfiedLinkError e) {
+                loaded = false;
                 loadError = classpathMiss;
                 // Carry both earlier failures: classpathMiss holds the suppressed
                 // version/repository/jar-validation error from the opt-in
@@ -75,6 +77,9 @@ public final class NativeLoader {
                 throw failure;
             }
         } catch (Throwable t) {
+            // A re-entrant inner ensureLoaded() may set loaded=true mid-handshake;
+            // a failed outer load must clear it again.
+            loaded = false;
             loadError = t;
             throw (t instanceof NativeLoadException nle) ? nle
                     : new NativeLoadException("Failed to load native library", t);
@@ -97,20 +102,9 @@ public final class NativeLoader {
                     "Native bridge predates ABI handshake (missing jpdfium_abi_version); "
                             + "rebuild natives for " + detectPlatform());
         }
-        // checkAbiCompatible() initializes JpdfiumLib, whose static initializer
-        // calls back into ensureLoaded(). Without this guard that re-enters
-        // tryLoadFromClasspath() and repeats extraction and System.load. `loaded`
-        // stays false until the handshake succeeds, so an ABI mismatch still
-        // leaves the loader correctly marked as not loaded.
-        if (verifyingBridgeAbi) {
-            return;
-        }
-        verifyingBridgeAbi = true;
-        try {
-            JpdfiumLib.checkAbiCompatible();
-        } finally {
-            verifyingBridgeAbi = false;
-        }
+        // BridgeAbi probes via JpdfiumH only, so verifying the ABI cannot
+        // re-enter through JpdfiumLib's static initializer.
+        BridgeAbi.verify();
     }
 
     /**
@@ -131,8 +125,7 @@ public final class NativeLoader {
             installSupplementalLoader(jar);
             tryLoadFromClasspath();
             return true;
-        } catch (IOException | NativeNotFoundException | NativeLoadException
-                | UnsatisfiedLinkError e) {
+        } catch (IOException | JPDFiumException | UnsatisfiedLinkError e) {
             // Every failure mode of the downloaded bundle is recoverable here:
             // a missing entry, a bad checksum, an incomplete manifest, or a
             // missing transitive dependency. They must fall through to
@@ -295,7 +288,8 @@ public final class NativeLoader {
 
             Path bridge = tmpDir.resolve(bridgeName);
             if (!Files.exists(bridge)) {
-                bridge = extractLib(resourceBase + bridgeName, tmpDir, bridgeName, singleOrigin);
+                bridge = extractLib(resourceBase + bridgeName, tmpDir, bridgeName, singleOrigin,
+                        checksums.get(bridgeName));
             }
             System.load(bridge.toAbsolutePath().toString());
             verifyBridgeAbi();
@@ -550,12 +544,19 @@ public final class NativeLoader {
     }
 
     private static Path extractLib(
-            String resource, Path dir, String filename, boolean requireSupplemental)
+            String resource, Path dir, String filename, boolean requireSupplemental,
+            String expectedHash)
             throws IOException {
         try (InputStream is = openResource(resource, requireSupplemental)) {
             if (is == null) throw new NativeNotFoundException(detectPlatform());
             Path target = dir.resolve(filename);
-            Files.copy(is, target, StandardCopyOption.REPLACE_EXISTING);
+            // Verify when a manifest hash exists, so this fallback load path is
+            // held to the same standard as the primary one.
+            if (expectedHash != null) {
+                NativeCache.copyVerified(is, target, expectedHash);
+            } else {
+                Files.copy(is, target, StandardCopyOption.REPLACE_EXISTING);
+            }
             target.toFile().deleteOnExit();
             return target;
         }

@@ -123,8 +123,21 @@ public final class PdfDocument implements AutoCloseable {
 
     PdfDocument(long handle, Path ownedTempFile) {
         this.handle = handle;
-        this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         this.ownedTempFile = ownedTempFile;
+        try {
+            this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        } catch (Throwable t) {
+            // Native open already succeeded and registered the document; a
+            // failed raw query must not leak the handle (mirrors openStream).
+            if (handle != 0) {
+                try {
+                    JpdfiumLib.docClose(handle);
+                } catch (Throwable ignored) {
+                    t.addSuppressed(ignored);
+                }
+            }
+            throw t;
+        }
     }
 
     /**
@@ -151,6 +164,7 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        ensureOpen();
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
@@ -1312,7 +1326,68 @@ public final class PdfDocument implements AutoCloseable {
      */
     public byte[] saveBytes() {
         ensureOpen();
-        return JpdfiumLib.docSaveBytes(handle);
+        return normalizeDocumentId(JpdfiumLib.docSaveBytes(handle));
+    }
+
+     /**
+      * PDFium regenerates the second /ID element on every save (per-revision
+      * identifier), so repeat saves of unchanged content differ in those bytes.
+      * saveBytes() rewrites the second element to match the first, keeping the
+      * length unchanged. File and incremental saves are not normalized.
+      */
+    private static byte[] normalizeDocumentId(byte[] bytes) {
+        if (bytes == null || bytes.length < 76) return bytes;
+        byte[] needle = {'/', 'I', 'D', '[', '<'};
+        int pairStart = -1;
+        int pairFirst = -1;
+        int pairSecond = -1;
+        for (int i = bytes.length - needle.length - 68; i >= 0; i--) {
+            boolean match = true;
+            for (int k = 0; k < needle.length; k++) {
+                if (bytes[i + k] != needle[k]) { match = false; break; }
+            }
+            if (!match) continue;
+            int first = i + needle.length;
+            int sep = first + 32;
+            int second = sep + 2;
+            if (second + 32 <= bytes.length
+                    && bytes[sep] == '>' && bytes[sep + 1] == '<'
+                    && bytes[second + 32] == '>'
+                    && isHex(bytes, first, 32) && isHex(bytes, second, 32)) {
+                pairStart = i;
+                pairFirst = first;
+                pairSecond = second;
+                break;
+            }
+        }
+        if (pairStart < 0) return bytes;
+        byte[] firstHex = java.util.Arrays.copyOfRange(bytes, pairFirst, pairFirst + 32);
+        // Rewrite every occurrence of this exact pair (linearized files carry
+        // the same /ID in two trailers).
+        for (int i = 0; i + needle.length + 68 <= bytes.length; i++) {
+            if (bytes[i] != '/' || bytes[i + 1] != 'I' || bytes[i + 2] != 'D'
+                    || bytes[i + 3] != '[' || bytes[i + 4] != '<') {
+                continue;
+            }
+            int first = i + needle.length;
+            int second = first + 34;
+            if (bytes[first + 32] == '>' && bytes[first + 33] == '<'
+                    && bytes[second + 32] == '>' && bytes[second + 33] == ']'
+                    && java.util.Arrays.equals(bytes, first, first + 32, firstHex, 0, 32)
+                    && isHex(bytes, second, 32)) {
+                System.arraycopy(firstHex, 0, bytes, second, 32);
+            }
+        }
+        return bytes;
+    }
+
+    private static boolean isHex(byte[] b, int off, int len) {
+        for (int i = off; i < off + len; i++) {
+            byte c = b[i];
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     /**

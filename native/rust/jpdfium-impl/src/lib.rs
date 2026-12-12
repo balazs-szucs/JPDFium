@@ -54,6 +54,10 @@ const JPDFIUM_ERR_NATIVE: i32 = -99;
 const JPDFIUM_REPAIR_FIXED: i32 = 1;
 const JPDFIUM_REPAIR_FAILED: i32 = -1;
 
+/// Per-stream cap on decompressed bytes (256 MiB). A small crafted stream
+/// must not expand without bound and exhaust memory.
+const MAX_STREAM_DECOMPRESSED: usize = 256 * 1024 * 1024;
+
 /// Allocate a buffer with libc::malloc and copy `data` into it.
 /// Returns null if malloc fails or data is empty.
 unsafe fn malloc_copy(data: &[u8]) -> *mut u8 {
@@ -71,9 +75,12 @@ unsafe fn malloc_copy(data: &[u8]) -> *mut u8 {
 /// Decompress ZLib (FlateDecode) bytes using flate2.
 /// Returns the raw content, or None on failure.
 fn flate2_decompress_zlib(data: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(data);
+    let mut decoder = ZlibDecoder::new(data).take(MAX_STREAM_DECOMPRESSED as u64 + 1);
     let mut output = Vec::new();
     decoder.read_to_end(&mut output).ok()?;
+    if output.len() > MAX_STREAM_DECOMPRESSED {
+        return None;  // decompression bomb / oversized stream: refuse
+    }
     Some(output)
 }
 
@@ -138,8 +145,11 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
     let input_slice = slice::from_raw_parts(input, input_len as usize);
     let iterations = zopfli_iters.max(1) as u32;
 
-    match compress_pdf_impl(input_slice, iterations) {
-        Ok(bytes) => {
+    // Contain panics: unwinding across the C ABI is UB.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compress_pdf_impl(input_slice, iterations)
+    })) {
+        Ok(Ok(bytes)) => {
             let ptr = malloc_copy(&bytes);
             if ptr.is_null() {
                 return JPDFIUM_ERR_ALLOC;
@@ -148,15 +158,25 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
             *out_len = bytes.len() as i64;
             JPDFIUM_OK
         }
-        Err(_) => JPDFIUM_ERR_GENERIC,
+        _ => JPDFIUM_ERR_GENERIC,
     }
 }
 
 fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut doc = Document::load_from(Cursor::new(input))?;
+    // Bounded load: object/xref streams are decompressed eagerly by the
+    // loader, so cap per-stream inflation here too (zip-bomb defence).
+    let mut doc = Document::load_from_with_options(
+        Cursor::new(input),
+        lopdf::LoadOptions::with_max_decompressed_size(MAX_STREAM_DECOMPRESSED),
+    )?;
 
-    // lopdf's decompress() uses flate2 internally for all FlateDecode streams.
-    doc.decompress();
+    // Bounded per-stream decompress; doc.decompress() is unbounded. Errors
+    // are ignored per stream, as with doc.decompress().
+    for object in doc.objects.values_mut() {
+        if let lopdf::Object::Stream(stream) = object {
+            let _ = stream.decompress_with_limit(MAX_STREAM_DECOMPRESSED);
+        }
+    }
 
     for (_, obj) in doc.objects.iter_mut() {
         if let lopdf::Object::Stream(ref mut stream) = obj {
@@ -230,8 +250,10 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
 
     let input_slice = slice::from_raw_parts(input, input_len as usize);
 
-    match repair_lopdf_impl(input_slice) {
-        Ok(bytes) => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        repair_lopdf_impl(input_slice)
+    })) {
+        Ok(Ok(bytes)) => {
             let ptr = malloc_copy(&bytes);
             if ptr.is_null() {
                 return JPDFIUM_REPAIR_FAILED;
@@ -240,14 +262,19 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
             *out_len = bytes.len() as i64;
             JPDFIUM_REPAIR_FIXED
         }
-        Err(_) => JPDFIUM_REPAIR_FAILED,
+        _ => JPDFIUM_REPAIR_FAILED,
     }
 }
 
 fn repair_lopdf_impl(input: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     // lopdf's tolerant XRef parser handles many corruptions.
     // Immediately saving rebuilds the XRef table correctly from object offsets.
-    let mut doc = Document::load_from(Cursor::new(input))?;
+    // Bounded load: object/xref streams are decompressed eagerly by the
+    // loader, so cap per-stream inflation here too (zip-bomb defence).
+    let mut doc = Document::load_from_with_options(
+        Cursor::new(input),
+        lopdf::LoadOptions::with_max_decompressed_size(MAX_STREAM_DECOMPRESSED),
+    )?;
     let mut output = Vec::new();
     doc.save_to(&mut Cursor::new(&mut output))?;
     Ok(output)
@@ -298,15 +325,17 @@ pub unsafe extern "C" fn jpdfium_rust_resize_pixels(
         _ => return JPDFIUM_ERR_GENERIC,
     };
 
-    match resize_pixels_impl(
-        src_slice,
-        src_width as u32,
-        src_height as u32,
-        dst_width as u32,
-        dst_height as u32,
-        pixel_type,
-    ) {
-        Ok(bytes) => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resize_pixels_impl(
+            src_slice,
+            src_width as u32,
+            src_height as u32,
+            dst_width as u32,
+            dst_height as u32,
+            pixel_type,
+        )
+    })) {
+        Ok(Ok(bytes)) => {
             let ptr = malloc_copy(&bytes);
             if ptr.is_null() {
                 return JPDFIUM_ERR_ALLOC;
@@ -315,7 +344,7 @@ pub unsafe extern "C" fn jpdfium_rust_resize_pixels(
             *out_len = bytes.len() as i64;
             JPDFIUM_OK
         }
-        Err(_) => JPDFIUM_ERR_GENERIC,
+        _ => JPDFIUM_ERR_GENERIC,
     }
 }
 
@@ -387,6 +416,8 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
     let h = height as usize;
     let stride = src_stride as usize;
 
+    // Contain panics (e.g. indexing) so they cannot unwind across the C ABI.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     match format {
         1 => {
             for y in 0..h {
@@ -451,9 +482,12 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
                 }
             }
         }
-        _ => return JPDFIUM_ERR_INVALID,
+        _ => {}  // unreachable: format validated against 1..=5 above
     }
-    JPDFIUM_OK
+    })) {
+        Ok(()) => JPDFIUM_OK,
+        Err(_) => JPDFIUM_ERR_INVALID,
+    }
 }
 
 /// Optimise a standalone PNG byte stream using oxipng (lossless).
@@ -489,8 +523,10 @@ pub unsafe extern "C" fn jpdfium_rust_compress_png(
     let preset = level.clamp(0, 6) as u8;
 
     let options = oxipng::Options::from_preset(preset);
-    match oxipng::optimize_from_memory(input_slice, &options) {
-        Ok(optimized) if optimized.len() < input_slice.len() => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        oxipng::optimize_from_memory(input_slice, &options)
+    })) {
+        Ok(Ok(optimized)) if optimized.len() < input_slice.len() => {
             let ptr = malloc_copy(&optimized);
             if ptr.is_null() {
                 return JPDFIUM_ERR_ALLOC;
@@ -499,8 +535,7 @@ pub unsafe extern "C" fn jpdfium_rust_compress_png(
             *out_len = optimized.len() as i64;
             JPDFIUM_OK
         }
-        Ok(_) => JPDFIUM_ERR_GENERIC,  // already optimal
-        Err(_) => JPDFIUM_ERR_GENERIC, // not a valid PNG
+        _ => JPDFIUM_ERR_GENERIC,  // already optimal, invalid PNG, or panic contained
     }
 }
 
@@ -743,6 +778,26 @@ pub extern "C" fn jpdfium_has_rust() -> i32 {
 /// `svg` must point to `svg_len` readable bytes; the out pointers must be valid.
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
+    svg: *const u8,
+    svg_len: usize,
+    width: i32,
+    height: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+    out_w: *mut i32,
+    out_h: *mut i32,
+) -> i32 {
+    // Contain panics (unwinding across the C ABI is UB). A panic may leak
+    // the malloc'd output buffer, but out pointers publish only at the end.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        svg_to_rgba_inner(svg, svg_len, width, height, out_ptr, out_len, out_w, out_h)
+    }))
+    .unwrap_or(JPDFIUM_ERR_GENERIC)
+}
+
+/// # Safety
+/// Same contract as [`jpdfium_rust_svg_to_rgba`].
+unsafe fn svg_to_rgba_inner(
     svg: *const u8,
     svg_len: usize,
     width: i32,

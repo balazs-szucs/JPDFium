@@ -72,6 +72,66 @@ public final class PdfTextExtractor {
         return results;
     }
 
+    public static PageText extractPageIncludingActualText(PdfDocument doc, int pageIndex) {
+        PageText nativePage = extractPage(doc, pageIndex);
+        ActualTextRecovery recovery = recoveryFor(doc);
+        if (recovery == null) return nativePage;
+        try {
+            return mergeSynthetic(nativePage, recovery.syntheticChars(pageIndex));
+        } catch (RuntimeException _) {
+            return nativePage;
+        }
+    }
+
+    public static List<PageText> extractAllIncludingActualText(PdfDocument doc) {
+        ActualTextRecovery recovery = recoveryFor(doc);
+        List<PageText> results = new ArrayList<>();
+        for (int i = 0; i < doc.pageCount(); i++) {
+            PageText nativePage = extractPage(doc, i);
+            if (recovery == null) {
+                results.add(nativePage);
+                continue;
+            }
+            try {
+                results.add(mergeSynthetic(nativePage, recovery.syntheticChars(i)));
+            } catch (RuntimeException _) {
+                results.add(nativePage);
+            }
+        }
+        return results;
+    }
+
+    private static ActualTextRecovery recoveryFor(PdfDocument doc) {
+        try {
+            if (doc == null || doc.isContentModified() || doc.contentGeneration() != 0) return null;
+            byte[] bytes = doc.sourceBytes();
+            if (bytes == null && doc.sourcePath() != null) {
+                bytes = java.nio.file.Files.readAllBytes(doc.sourcePath());
+            }
+            return bytes == null ? null : ActualTextRecovery.parse(bytes);
+        } catch (Exception _) {
+            return null;
+        }
+    }
+
+    static PageText mergeSynthetic(PageText nativePage, List<TextChar> synthetic) {
+        if (synthetic == null || synthetic.isEmpty()) return nativePage;
+        List<TextChar> combined = new ArrayList<>(nativePage.chars().size() + synthetic.size());
+        combined.addAll(nativePage.chars());
+        combined.addAll(synthetic);
+        combined.sort((a, b) -> {
+            int byY = Float.compare(b.y(), a.y());
+            return byY != 0 ? byY : Float.compare(a.x(), b.x());
+        });
+        List<TextChar> reindexed = new ArrayList<>(combined.size());
+        for (int i = 0; i < combined.size(); i++) {
+            TextChar c = combined.get(i);
+            reindexed.add(new TextChar(i, c.unicode(), c.x(), c.y(), c.width(), c.height(),
+                    c.fontName(), c.fontSize()));
+        }
+        return new PageText(nativePage.pageIndex(), buildLines(reindexed), reindexed);
+    }
+
     /**
      * Extract structured text from a file path.
      *
@@ -243,41 +303,42 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            for (int i = start; i < end; i++) {
-                char c = s.charAt(i);
-                if (c == 'e' || c == 'E') {
+        // The bridge can emit scientific notation, and "-0.x" lost its sign
+        // via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
                     return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
-            }
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
-                }
-            }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            boolean negative = start < end && s.charAt(start) == '-';
-            int digitsStart = negative ? start + 1 : start;
-            int intPart = parseIntFast(s, digitsStart, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            float value = intPart + frac;
-            return negative ? -value : value;
-        } catch (NumberFormatException | IndexOutOfBoundsException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
             }
         }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
+            }
+        }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {
