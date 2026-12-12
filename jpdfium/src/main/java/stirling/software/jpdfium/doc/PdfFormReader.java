@@ -102,6 +102,27 @@ public final class PdfFormReader {
                 FormFieldType fieldType = FormFieldType.fromCode(fieldTypeCode);
                 String name = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldName, formHandle, annot);
                 String value = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
+                // PDFium leaves a widget unassociated (UNKNOWN, empty name/value)
+                // when a merged field+widget dict carries a spurious /Kids entry
+                // (LoadField first-kid heuristic). The widget dict itself then
+                // holds /FT, /T, /V; recover them via the plain annotation string
+                // API, which needs no field association. /FT alone does not
+                // distinguish Btn (checkbox/radio/pushbutton) or Ch (combo/list)
+                // subtypes without /Ff, so for those recover name/value only and
+                // leave the type UNKNOWN rather than guess.
+                if (fieldType == FormFieldType.UNKNOWN && name.isEmpty()) {
+                    String ft = getAnnotString(annot, "FT");
+                    if (!ft.isEmpty()) {
+                        String rawName = getAnnotString(annot, "T");
+                        if (!rawName.isEmpty()) name = rawName;
+                        if (value.isEmpty()) value = getAnnotString(annot, "V");
+                        fieldType = switch (ft) {
+                            case "Tx" -> FormFieldType.TEXT;
+                            case "Sig" -> FormFieldType.SIGNATURE;
+                            default -> FormFieldType.UNKNOWN;
+                        };
+                    }
+                }
                 String exportValue = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
                 String tooltip = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldAlternateName, formHandle, annot);
 
@@ -153,6 +174,23 @@ public final class PdfFormReader {
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
             long written = (long) mh.invokeExact(formHandle, annot, buf, needed);
+            return FfmHelper.fromWideString(buf, written);
+        } catch (Throwable t) { return ""; }
+    }
+
+    private static String getAnnotString(MemorySegment annot, String key) {
+        try (Arena arena = Arena.ofConfined()) {
+            byte[] kb = key.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            MemorySegment keyBuf = arena.allocate(kb.length + 1L);
+            MemorySegment.copy(kb, 0, keyBuf, ValueLayout.JAVA_BYTE, 0, kb.length);
+            keyBuf.set(ValueLayout.JAVA_BYTE, kb.length, (byte) 0);
+            long needed = (long) AnnotationBindings.FPDFAnnot_GetStringValue
+                    .invokeExact(annot, keyBuf, MemorySegment.NULL, 0L);
+            if (needed <= 2) return "";
+            MemorySegment buf = arena.allocate(needed);
+            long written = (long) AnnotationBindings.FPDFAnnot_GetStringValue
+                    .invokeExact(annot, keyBuf, buf, needed);
+            if (written <= 2) return "";
             return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) { return ""; }
     }
