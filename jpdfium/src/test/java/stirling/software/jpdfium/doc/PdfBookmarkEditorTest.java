@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfMerge;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.StorageOptions;
 import stirling.software.jpdfium.panama.NativeLoader;
 import stirling.software.jpdfium.panama.NativeRuntime;
@@ -30,6 +31,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -184,6 +186,36 @@ class PdfBookmarkEditorTest {
             assertEquals("Title A", doc.metadata("Title").orElse(null));
             assertEquals("Only", doc.bookmarks().getFirst().title());
         }
+    }
+
+    /**
+     * SG06: the bookmark appendix is written as plaintext on top of a staged
+     * full save. On an encrypted document that staged save stays encrypted,
+     * so readers decrypt the appended outline strings into garbage (bookmark
+     * titles silently empty) and the appended trailer drops /Encrypt. The
+     * editor must refuse loudly instead of publishing that output.
+     */
+    @Test
+    void setBookmarksRefusesEncryptedDocument() throws Exception {
+        assumeTrue(PdfSecurity.isSupported(), "native qpdf encrypt unavailable");
+        Path src = write("plain.pdf", bookmarkedPdf("A", 1));
+        Path encrypted = tmp.resolve("encrypted.pdf");
+        PdfEncryption.encrypt(src, encrypted, "user123", "owner456", 256);
+
+        Path out = tmp.resolve("bookmarked-encrypted.pdf");
+        byte[] sentinel = "unchanged".getBytes(StandardCharsets.UTF_8);
+        Files.write(out, sentinel);
+
+        try (PdfDocument doc = PdfDocument.open(encrypted, "user123")) {
+            assertTrue(doc.securityHandlerRevision() > 0, "fixture must open as encrypted");
+            var tree = PdfBookmarkEditor.BookmarkTree.builder().add("Chapter", 0).build();
+            JPDFiumException thrown = assertThrows(JPDFiumException.class,
+                    () -> PdfBookmarkEditor.setBookmarks(doc, tree, out));
+            assertTrue(thrown.getMessage().contains("encrypted"),
+                    "refusal must name encryption: " + thrown.getMessage());
+        }
+        assertEquals("unchanged", Files.readString(out, StandardCharsets.UTF_8),
+                "refused append must not publish over the destination");
     }
 
     private Path write(String name, byte[] bytes) throws Exception {
