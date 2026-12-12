@@ -16,6 +16,12 @@ class TextWordTest {
     }
 
     @Test
+    void boundsIsWordBoxAsRect() {
+        var word = new TextWord(List.of(ch('H')), 7, 8, 15, 10);
+        assertEquals(stirling.software.jpdfium.model.Rect.of(7, 8, 15, 10), word.bounds());
+    }
+
+    @Test
     void textAssemblesFromChars() {
         var chars = List.of(ch('H'), ch('i'), ch('!'));
         var word = new TextWord(chars, 0, 0, 15, 10);

@@ -21,6 +21,12 @@ class TextLineTest {
     }
 
     @Test
+    void boundsIsLineBoxAsRect() {
+        var line = new TextLine(List.of(word("Hello")), 7, 8, 100, 14);
+        assertEquals(stirling.software.jpdfium.model.Rect.of(7, 8, 100, 14), line.bounds());
+    }
+
+    @Test
     void textJoinsWordsWithSpaces() {
         var line = new TextLine(List.of(word("Hello"), word("World")), 0, 0, 100, 14);
         assertEquals("Hello World", line.text());

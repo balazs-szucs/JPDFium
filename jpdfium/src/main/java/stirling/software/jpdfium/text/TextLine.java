@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.text;
 
+import stirling.software.jpdfium.model.Rect;
+
 import java.util.Collections;
 import java.util.List;
 
@@ -21,6 +23,11 @@ public record TextLine(
 ) {
     public TextLine {
         words = Collections.unmodifiableList(words);
+    }
+
+    /** Line box as a {@link Rect} (same values as {@code x}/{@code y}/{@code width}/{@code height}). */
+    public Rect bounds() {
+        return Rect.of(x, y, width, height);
     }
 
     /** Returns the full line text with spaces between words. */
