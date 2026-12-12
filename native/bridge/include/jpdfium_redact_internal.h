@@ -190,7 +190,9 @@ bool outlineAwareCharBox(FPDF_TEXTPAGE textPage, int index, double* l, double* r
 bool matchCharBox(FPDF_TEXTPAGE textPage, int index, double* l, double* r, double* b, double* t);
 bool recomputeMatchBbox(FPDF_TEXTPAGE textPage, TextMatch& m);
 int32_t logicalMatchCount(const std::vector<TextMatch>& matches);
-void collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
+// Returns false when a PCRE2 match-limit error stopped the scan early.
+// Partial matches in |out| must not be acted on as a complete scan.
+bool collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
                          const std::vector<int>& idxMap, const Pcre2Pattern& pc, float padding,
                          std::vector<TextMatch>& out);
 void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wtext,
@@ -198,7 +200,7 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                       bool wholeWord, bool caseSensitive, bool useRegex, float padding,
                       std::vector<TextMatch>& matches,
                       std::vector<Pcre2Pattern>* outCompiledPatterns, int& rejectedPatterns,
-                      int& compiledCount);
+                      int& compiledCount, int& matchLimitErrors);
 void alignMatchesToGraphemes(FPDF_TEXTPAGE textPage, const std::vector<uint32_t>& unicodeSeq,
                              std::vector<TextMatch>& matches);
 void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matches);

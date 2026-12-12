@@ -562,11 +562,15 @@ jobs:
           }
 
       # ── Mandatory functional smoke gate ─────────────────────────────────────
-      # Every release platform must prove BOTH (1) the native INITs (loads into
-      # the JVM via the production NativeLoader path) and (2) it can OPEN a PDF
-      # on its own architecture without crashing, before the leg is allowed to
-      # publish. A "file exists" sanity check is not enough. Release goes RED
-      # (never green) until both pass on every platform.
+      # Each leg that executes the smoke below must prove BOTH (1) the native
+      # INITs (loads into the JVM via the production NativeLoader path) and
+      # (2) it can OPEN a PDF on its own architecture without crashing, before
+      # the leg is allowed to publish. A "file exists" sanity check is not
+      # enough. Release goes RED (never green) until both pass on every leg
+      # that runs a smoke. Known exclusions (no smoke executed - covered only
+      # by the pre-publish jar-content check, NOT runtime-verified): the
+      # freebsd-* legs and any musl leg whose prebuild was fetched and whose
+      # smoke step is skipped by its condition below.
       - name: Install jextract (for smoke build)
         # jextract only ships glibc (linux-x64/aarch64, macos, windows-x64)
         # builds. musl + windows-arm64 + the darwin-x64 Intel leg use the
@@ -670,10 +674,9 @@ jobs:
     name: Build CLI binary (${{ matrix.platform }})
     needs: build-natives
     if: always()  # build whatever platform legs succeeded; others just fail that leg
-    # CLI binaries are a release nicety, not the critical path: a failed leg
-    # must never block the Maven release publish. PR regressions are still
-    # caught hard by the dedicated cli.yml workflow.
-    continue-on-error: true
+    # Every leg runs on a matching-arch runner and CAN execute its build, so a
+    # failed/missing CLI binary fails the leg (and, via needs:, the publish)
+    # instead of being masked. PR regressions are also caught by cli.yml.
     strategy:
       fail-fast: false
       matrix:
@@ -696,13 +699,13 @@ jobs:
         if: matrix.platform == 'darwin-x64'
         run: sudo softwareupdate --install-rosetta --agree-to-license || true
 
-      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1.6.10
         with:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
         with:
           cache-disabled: true
 
@@ -715,7 +718,7 @@ jobs:
       - name: Build CLI native image (bundles everything)
         run: |
           if [ "${{ matrix.platform }}" = "darwin-x64" ]; then
-            arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || true
+            arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon
           else
             ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=${{ matrix.platform }} --no-daemon
           fi
@@ -729,7 +732,8 @@ jobs:
             mkdir -p native/dist/cli
             cp -v "$SRC" "native/dist/cli/jpdfium-${{ matrix.platform }}"
           else
-            echo "WARN: CLI binary missing for ${{ matrix.platform }}: $SRC"
+            echo "ERROR: CLI binary missing for ${{ matrix.platform }}: $SRC (build produced no executable)"
+            exit 1
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -737,7 +741,7 @@ jobs:
         with:
           name: cli-${{ matrix.platform }}
           path: native/dist/cli/jpdfium-${{ matrix.platform }}
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
 
   # ── Fan out: build and bundle libvips natives on each platform ─────────────
@@ -773,28 +777,15 @@ jobs:
         with:
           distribution: ${{ matrix.platform == 'windows-arm64' && 'microsoft' || 'temurin' }}
           java-version: '25'
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
         with:
           cache-disabled: true
 
       - name: Download core natives for ${{ matrix.platform }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
-        id: core
-        continue-on-error: true
         with:
           name: natives-${{ matrix.platform }}
           path: native/dist/${{ matrix.platform }}/
-
-      - name: Check core natives for ${{ matrix.platform }}
-        id: core_check
-        shell: bash
-        run: |
-          if compgen -G "native/dist/${{ matrix.platform }}/*" >/dev/null; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::core natives for ${{ matrix.platform }} are unavailable; skipping the vips smoke"
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Fetch prebuilt libvips (pinned)
         id: vips_fetch
@@ -996,7 +987,7 @@ jobs:
         run: ./gradlew :jpdfium-natives:jpdfium-natives-vips-${{ matrix.platform }}:jar --no-daemon
 
       - name: Vips smoke test (render PDF -> all major formats)
-        if: steps.core_check.outputs.available == 'true' && matrix.platform != 'darwin-x64'
+        if: matrix.platform != 'darwin-x64'
         run: ./gradlew :jpdfium-vips:vipsSmokeTest -Pjpdfium.testNatives=${{ matrix.platform }} -Pjpdfium.testVipsNatives=vips-${{ matrix.platform }} --no-daemon --stacktrace
         timeout-minutes: 60
 
@@ -1004,7 +995,7 @@ jobs:
       # vips smoke with an x86_64 JDK so platform detection resolves
       # darwin-x64 (same gate as the core Intel smoke).
       - name: Vips smoke test - darwin-x64 (Intel)
-        if: steps.core_check.outputs.available == 'true' && matrix.platform == 'darwin-x64'
+        if: matrix.platform == 'darwin-x64'
         shell: bash
         run: |
           curl -fL --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 \
@@ -1058,7 +1049,7 @@ jobs:
           java-version: '25'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+        uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
         with:
           cache-disabled: true
 
@@ -1092,6 +1083,24 @@ jobs:
           done
           echo "--- final layout ---"
           find native/dist -type f | sort
+
+      - name: Verify native jars carry libraries (pre-publish gate)
+        run: |
+          set -euo pipefail
+          # Build the natives jars for every platform actually staged above
+          # and refuse to publish if any ships no libraries/the wrong bridge.
+          # This is the ONLY content gate for legs that run no runtime smoke
+          # (freebsd-*, skipped musl): it proves jar contents, not execution.
+          TASKS=(); DIRS=()
+          for d in native/dist/*/; do
+            plat="$(basename "$d")"
+            ls "$d"/* >/dev/null 2>&1 || continue
+            TASKS+=(":jpdfium-natives:jpdfium-natives-$plat:jar")
+            DIRS+=("jpdfium-natives/jpdfium-natives-$plat/build/libs")
+          done
+          [ "${#TASKS[@]}" -gt 0 ] || { echo "ERROR: no staged native platforms found"; exit 1; }
+          ./gradlew "${TASKS[@]}" --no-daemon --stacktrace
+          bash .github/scripts/check-natives-jars.sh "${DIRS[@]}"
 
       - name: Resolve version
         id: v
@@ -1283,7 +1292,7 @@ jobs:
           java-version: '25'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+        uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
         with:
           cache-disabled: true
 

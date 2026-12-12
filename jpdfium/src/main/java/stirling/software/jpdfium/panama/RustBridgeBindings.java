@@ -328,10 +328,15 @@ public final class RustBridgeBindings {
             throws Throwable {
         MemorySegment ptr = outPtr.get(ADDRESS, 0);
         long len = outLen.get(JAVA_LONG, 0);
-        if (ptr.equals(MemorySegment.NULL) || len <= 0) {
+        if (ptr.equals(MemorySegment.NULL)) {
             return null;
         }
+        // Free in finally. A failed copy previously leaked the Rust buffer,
+        // and a non-NULL ptr with len<=0 leaked it unconditionally.
         try {
+            if (len <= 0) {
+                return null;
+            }
             return ptr.reinterpret(len).toArray(JAVA_BYTE);
         } finally {
             if (RUST_FREE != null) {

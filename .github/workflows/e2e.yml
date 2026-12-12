@@ -30,16 +30,39 @@ jobs:
           curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
       - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
       - run: bash native/build-stub.sh
-      - name: Corpus redaction + determinism + robustness
+      - name: Determinism + robustness (stub-safe suites)
         run: |
           ./gradlew :jpdfium:test \
-            --tests "stirling.software.jpdfium.CorpusRedactTest" \
             --tests "stirling.software.jpdfium.DeterminismTest" \
             --tests "stirling.software.jpdfium.RobustnessTest" \
             --no-daemon --stacktrace
+      - name: Corpus redaction (integration suite)
+        # CorpusRedactTest is @EnabledIfSystemProperty(jpdfium.integration):
+        # running it via :test without the property reports success with ZERO
+        # tests executed. The integrationTest task sets the property.
+        run: |
+          ./gradlew :jpdfium:integrationTest \
+            --tests "stirling.software.jpdfium.CorpusRedactTest" \
+            --no-daemon --stacktrace
+      - name: Verify suites actually executed
+        run: |
+          check_executed() {
+            f="$1"
+            [ -f "$f" ] || { echo "ERROR: missing test result $f (suite did not run?)"; exit 1; }
+            # Executed = tests - skipped: a fully gate-disabled suite still
+            # reports tests=N with skipped=N, which must not pass.
+            n=$(grep -o 'tests="[0-9]*"' "$f" | head -1 | grep -o '[0-9]*')
+            s=$(grep -o 'skipped="[0-9]*"' "$f" | head -1 | grep -o '[0-9]*')
+            ran=$(( ${n:-0} - ${s:-0} ))
+            echo "$f: tests=$n skipped=$s executed=$ran"
+            [ "$ran" -gt 0 ] || { echo "ERROR: zero tests executed in $f - gate not set?"; exit 1; }
+          }
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.DeterminismTest.xml
+          check_executed jpdfium/build/test-results/test/TEST-stirling.software.jpdfium.RobustnessTest.xml
+          check_executed jpdfium/build/test-results/integrationTest/TEST-stirling.software.jpdfium.CorpusRedactTest.xml
 
   samples-e2e:
     name: Samples E2E (88 features via RunAllSamples)
@@ -59,7 +82,7 @@ jobs:
           curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
       - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
       - run: bash native/build-stub.sh
       - run: ./gradlew runAllSamples --no-daemon
@@ -82,7 +105,7 @@ jobs:
           curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
           tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
           echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+      - uses: gradle/actions/setup-gradle@c53b7893ad867dc7e769141ceede6f8ae1e7abfc # v6.3.0
       - run: sudo apt-get update && sudo apt-get install -y build-essential cmake
       - run: bash native/build-stub.sh
       - name: Run tests 3× to surface flakes

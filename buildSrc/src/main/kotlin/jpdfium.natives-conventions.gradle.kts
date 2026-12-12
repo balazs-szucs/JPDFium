@@ -1,5 +1,7 @@
 // Resource-only JAR - ships the platform-specific native library.
+import java.io.File
 import java.security.MessageDigest
+import org.gradle.api.tasks.bundling.Jar
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.tukaani.xz.ARM64Options
 import org.tukaani.xz.LZMA2Options
@@ -10,6 +12,13 @@ plugins {
     `java-library`
     `maven-publish`
     signing
+}
+
+// Reproducible archives: identical inputs must produce byte-identical jars
+// regardless of build time or filesystem walk order.
+tasks.withType<Jar>().configureEach {
+    setPreserveFileTimestamps(false)
+    setReproducibleFileOrder(true)
 }
 
 java {
@@ -38,6 +47,14 @@ val stagedRoot = layout.buildDirectory.dir("staged-natives")           // added 
 val stagedPlatformDir = stagedRoot.map { it.dir("natives/$platform") } // real files land here
 val stagedLicensesDir = stagedRoot.map { it.dir("licenses") }
 val licensesDir = rootProject.layout.projectDirectory.dir("native/licenses")
+// CMake's POST_BUILD copy of the freshly built bridge (and PDFium libs).
+val resourcesPlatformDir = layout.projectDirectory.dir("src/main/resources/natives/$platform")
+// Provider-filtered input: platforms never built locally have no
+// resources dir, and optional() still fails validation for it.
+val cmakeResourcesInput = providers.provider {
+    val dir = resourcesPlatformDir.asFile
+    if (dir.isDirectory) listOf(dir) else emptyList()
+}
 
 // Keep the packaged NOTICE internally consistent: every notice it references
 // must travel with both native jar families. The notices are small text files,
@@ -72,16 +89,26 @@ val stageNatives = tasks.register<Copy>("stageNatives") {
         into("licenses")
     }
     into(stagedRoot)
-    // Always run so the doFirst cleanup below executes even when there are no
-    // dist binaries: the licenses source keeps the task non-empty, and a
-    // missing dist dir contributes nothing instead of failing the build (local
-    // dev, stub builds, etc.). Skipping via onlyIf would leave a previous
-    // build's staged bundle in place while writeNativeManifest regenerates
-    // manifests from those stale binaries, publishing the wrong native set.
-    // Copy never removes: without this, switching real<->stub locally leaves
-    // the previous bundle's libraries beside the new ones, and the jar ships
-    // a mixed bridge/dependency set that loads (or crashes) unpredictably.
+    // Read the CMake-copied resources here: without this input Gradle can
+    // skip stageNatives after a raw cmake rebuild and ship a stale bridge.
+    inputs.files(cmakeResourcesInput).withPropertyName("cmakeResources")
     doFirst { stagedRoot.get().asFile.deleteRecursively() }
+    // CMake also copies the bridge into src/main/resources; processResources
+    // merges both roots with the staged copy winning duplicates. If dist was
+    // not re-staged, prefer whichever source was built most recently.
+    doLast {
+        val stagedDir = stagedPlatformDir.get().asFile
+        val resourcesDir = resourcesPlatformDir.asFile
+        if (stagedDir.isDirectory && resourcesDir.isDirectory) {
+            stagedDir.listFiles()?.forEach { staged ->
+                val res = File(resourcesDir, staged.name)
+                val distFile = File(distDir.asFile, staged.name)
+                if (res.isFile && distFile.isFile && res.lastModified() > distFile.lastModified()) {
+                    res.copyTo(staged, overwrite = true)
+                }
+            }
+        }
+    }
 }
 
 val writeNativeManifest = tasks.register("writeNativeManifest") {

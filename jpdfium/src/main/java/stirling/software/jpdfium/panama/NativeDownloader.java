@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -345,8 +346,16 @@ final class NativeDownloader {
             }
             try {
                 return Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE);
+            } catch (FileAlreadyExistsException e) {
+                // Lost a concurrent first-run race: the winner's jar is at the
+                // destination. Adopt it; the caller re-validates with isUsableJar.
+                return destination;
             } catch (AtomicMoveNotSupportedException e) {
-                return Files.move(staging, destination, StandardCopyOption.REPLACE_EXISTING);
+                try {
+                    return Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE);
+                } catch (FileAlreadyExistsException lost) {
+                    return destination;
+                }
             }
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();

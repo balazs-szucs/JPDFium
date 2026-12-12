@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.RenderBindings;
@@ -28,14 +29,22 @@ public final class BlankPageDetector {
         MemorySegment textPage;
         try {
             textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-        } catch (Throwable t) { return true; }
-        if (textPage.equals(MemorySegment.NULL)) return true;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to load text page for blank detection", t);
+        }
+        if (textPage.equals(MemorySegment.NULL)) {
+            throw new JPDFiumException("Failed to load text page for blank detection");
+        }
 
         try {
             int charCount;
             try {
                 charCount = (int) TextPageBindings.FPDFText_CountChars.invokeExact(textPage);
-            } catch (Throwable t) { return true; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("Failed to count text characters", t);
+            }
             return charCount <= 0;
         } finally {
             try { TextPageBindings.FPDFText_ClosePage.invokeExact(textPage); }
@@ -61,7 +70,10 @@ public final class BlankPageDetector {
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-        } catch (Throwable t) { return true; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to count page objects", t);
+        }
         if (objCount == 0) return true;
 
         // Third: render at low DPI and check pixel uniformity
@@ -71,7 +83,9 @@ public final class BlankPageDetector {
 
         try {
             MemorySegment bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(w, h, 1);
-            if (bitmap.equals(MemorySegment.NULL)) return true;
+            if (bitmap.equals(MemorySegment.NULL)) {
+                throw new JPDFiumException("FPDFBitmap_Create failed for " + w + "x" + h);
+            }
 
             try {
                 // Fill white background
@@ -90,7 +104,12 @@ public final class BlankPageDetector {
             } finally {
                 PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
             }
-        } catch (Throwable t) { return true; }
+        } catch (JPDFiumException e) {
+            throw e;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Blank-page visual analysis failed", t);
+        }
     }
 
     /**
