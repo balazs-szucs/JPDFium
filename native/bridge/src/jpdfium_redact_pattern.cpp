@@ -152,7 +152,7 @@ bool compilePcre2(const std::u32string& pattern, bool caseless, Pcre2Pattern& ou
     pcre2_set_match_limit(mctx, kPcre2MatchLimit);
     pcre2_set_depth_limit(mctx, kPcre2DepthLimit);
     // JIT stack 32KB initial / 512KB max; freed by the Pcre2Pattern destructor.
-    pcre2_jit_stack* jst = pcre2_jit_stack_create(32 * 1024, 512 * 1024, nullptr);
+    pcre2_jit_stack* jst = pcre2_jit_stack_create(32ull * 1024, 512ull * 1024, nullptr);
     if (jst) pcre2_jit_stack_assign(mctx, nullptr, jst);
     out.code = code;
     out.md = md;
@@ -909,14 +909,14 @@ static bool buildLiteralAlternation(const char** words, int32_t wordCount, bool 
     std::u32string body;
     for (const auto& esc : escaped) {
         body += esc;
-        body += U"|";
+        body += U'|';
     }
     body.pop_back();  // trailing '|'
     pattern.clear();
     if (wholeWord) pattern += U"\\b";
     pattern += U"(?:";
     pattern += body;
-    pattern += U")";
+    pattern += U')';
     if (wholeWord) pattern += U"\\b";
     return true;
 }
