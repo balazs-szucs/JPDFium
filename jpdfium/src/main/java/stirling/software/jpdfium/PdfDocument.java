@@ -50,6 +50,7 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.ref.Cleaner;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
@@ -79,10 +80,21 @@ import java.util.function.ObjIntConsumer;
  * {@link PdfiumRuntime} execution domain.
  * That makes concurrent use safe, but PDFium work does not run in parallel - the
  * throughput ceiling is roughly one thread's worth of PDFium time.
+ *
+ * <p>Every native call enters that execution domain (via {@code JpdfiumLib}
+ * or a guarded downcall), and the {@link Cleaner} backstop that reclaims an
+ * abandoned document closes it the same way, so reclamation can never
+ * interleave with an in-flight native call. Callers who take a segment from
+ * {@link #rawHandle()} and invoke bindings themselves bypass the domain;
+ * they must keep the document strongly reachable until such calls finish.
  */
 public final class PdfDocument implements AutoCloseable {
 
+    private static final Cleaner CLEANER = Cleaner.create();
+
     private final long handle;
+    private final DocCleanup cleanupState;
+    private final Cleaner.Cleanable cleanable;
     private volatile MemorySegment rawDocSegment;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicInteger structureEpoch = new AtomicInteger(0);
@@ -99,14 +111,42 @@ public final class PdfDocument implements AutoCloseable {
     private volatile boolean contentModified;
 
     /**
-     * Temporary file this document owns, deleted on {@link #close()}.
-     *
-     * <p>Set both when a document is opened from a stream (which spools to a
-     * spool file) and when a file-backed merge or split produces one. PDFium keeps
-     * its own handle on the file for the document's lifetime, so it cannot be
-     * removed earlier. Volatile and cleared on close so the deletion happens once.
+     * Cleaner state holding the native handle and the owned temporary file
+     * (stream spool / file-backed merge or split result, deleted when the
+     * native document closes). The state references neither this document nor
+     * any page, so document and pages can become phantom-reachable together;
+     * PDFium keeps its own handle on the file for the document's lifetime, so
+     * it cannot be removed earlier.
      */
-    private volatile Path ownedTempFile;
+    private static final class DocCleanup implements Runnable {
+        private final long handle;
+        private final Path tempFile;
+        private final AtomicBoolean done = new AtomicBoolean();
+
+        DocCleanup(long handle, Path tempFile) {
+            this.handle = handle;
+            this.tempFile = tempFile;
+        }
+
+        @Override
+        public void run() {
+            if (!done.compareAndSet(false, true)) return;
+            try {
+                JpdfiumLib.docClose(handle);
+            } finally {
+                // PDFium has released its handle on the temp file, so it can go now.
+                // A still-locked file (Windows) falls back to delete-on-exit rather
+                // than leaving document content behind for an unbounded time.
+                if (tempFile != null) {
+                    try {
+                        Files.deleteIfExists(tempFile);
+                    } catch (IOException | RuntimeException ignored) {
+                        tempFile.toFile().deleteOnExit();
+                    }
+                }
+            }
+        }
+    }
 
     /**
      * Original file this document was opened from, or null for memory/stream
@@ -123,8 +163,37 @@ public final class PdfDocument implements AutoCloseable {
 
     PdfDocument(long handle, Path ownedTempFile) {
         this.handle = handle;
-        this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
-        this.ownedTempFile = ownedTempFile;
+        try {
+            this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        } catch (Throwable t) {
+            // Native open already succeeded and registered the document; a
+            // failed raw query must not leak the handle (mirrors openStream).
+            if (handle != 0) {
+                try {
+                    JpdfiumLib.docClose(handle);
+                } catch (Throwable ignored) {
+                    t.addSuppressed(ignored);
+                }
+            }
+            throw t;
+        }
+        // Register the backstop only once the handle is fully published: a
+        // document abandoned without close() is reclaimed here when it (and
+        // any pages holding it) become unreachable. The action runs exactly
+        // once, either synchronously from close() or on the Cleaner thread;
+        // both paths enter the PdfiumRuntime domain inside docClose, so an
+        // in-flight native call always finishes first.
+        this.cleanupState = new DocCleanup(handle, ownedTempFile);
+        try {
+            this.cleanable = CLEANER.register(this, cleanupState);
+        } catch (Throwable t) {
+            try {
+                cleanupState.run();
+            } catch (Throwable ignored) {
+                t.addSuppressed(ignored);
+            }
+            throw t;
+        }
     }
 
     /**
@@ -151,6 +220,7 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        ensureOpen();
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
@@ -472,7 +542,8 @@ public final class PdfDocument implements AutoCloseable {
      * lazily via {@link #sourcePath()}). A defensive copy is returned so callers
      * can rely on the retained bytes being immutable; the retained array itself
      * is the one passed to {@link #open(byte[])} and remains the caller's
-     * responsibility not to mutate while the document is open.
+     * responsibility not to mutate while the document is open. The retained
+     * array is dropped by {@link #close()}, so this returns null afterwards.
      */
     public byte[] sourceBytes() {
         byte[] s = sourceBytes;
@@ -1312,7 +1383,68 @@ public final class PdfDocument implements AutoCloseable {
      */
     public byte[] saveBytes() {
         ensureOpen();
-        return JpdfiumLib.docSaveBytes(handle);
+        return normalizeDocumentId(JpdfiumLib.docSaveBytes(handle));
+    }
+
+     /**
+      * PDFium regenerates the second /ID element on every save (per-revision
+      * identifier), so repeat saves of unchanged content differ in those bytes.
+      * saveBytes() rewrites the second element to match the first, keeping the
+      * length unchanged. File and incremental saves are not normalized.
+      */
+    private static byte[] normalizeDocumentId(byte[] bytes) {
+        if (bytes == null || bytes.length < 76) return bytes;
+        byte[] needle = {'/', 'I', 'D', '[', '<'};
+        int pairStart = -1;
+        int pairFirst = -1;
+        int pairSecond = -1;
+        for (int i = bytes.length - needle.length - 68; i >= 0; i--) {
+            boolean match = true;
+            for (int k = 0; k < needle.length; k++) {
+                if (bytes[i + k] != needle[k]) { match = false; break; }
+            }
+            if (!match) continue;
+            int first = i + needle.length;
+            int sep = first + 32;
+            int second = sep + 2;
+            if (second + 32 <= bytes.length
+                    && bytes[sep] == '>' && bytes[sep + 1] == '<'
+                    && bytes[second + 32] == '>'
+                    && isHex(bytes, first, 32) && isHex(bytes, second, 32)) {
+                pairStart = i;
+                pairFirst = first;
+                pairSecond = second;
+                break;
+            }
+        }
+        if (pairStart < 0) return bytes;
+        byte[] firstHex = java.util.Arrays.copyOfRange(bytes, pairFirst, pairFirst + 32);
+        // Rewrite every occurrence of this exact pair (linearized files carry
+        // the same /ID in two trailers).
+        for (int i = 0; i + needle.length + 68 <= bytes.length; i++) {
+            if (bytes[i] != '/' || bytes[i + 1] != 'I' || bytes[i + 2] != 'D'
+                    || bytes[i + 3] != '[' || bytes[i + 4] != '<') {
+                continue;
+            }
+            int first = i + needle.length;
+            int second = first + 34;
+            if (bytes[first + 32] == '>' && bytes[first + 33] == '<'
+                    && bytes[second + 32] == '>' && bytes[second + 33] == ']'
+                    && java.util.Arrays.equals(bytes, first, first + 32, firstHex, 0, 32)
+                    && isHex(bytes, second, 32)) {
+                System.arraycopy(firstHex, 0, bytes, second, 32);
+            }
+        }
+        return bytes;
+    }
+
+    private static boolean isHex(byte[] b, int off, int len) {
+        for (int i = off; i < off + len; i++) {
+            byte c = b[i];
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     /**
@@ -1749,6 +1881,8 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Extract specific pages by zero-based indices into a new document.
+     *
+     * @return new document; the caller must close it
      */
     public PdfDocument extractPages(Set<Integer> indices) {
         ensureOpen();
@@ -1757,6 +1891,8 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Extract specific pages by zero-based indices into a new document.
+     *
+     * @return new document; the caller must close it
      */
     public PdfDocument extractPages(int... indices) {
         ensureOpen();
@@ -1770,6 +1906,8 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Extract a contiguous range of pages into a new document.
+     *
+     * @return new document; the caller must close it
      */
     public PdfDocument extractPageRange(int fromPage, int toPage) {
         ensureOpen();
@@ -1778,6 +1916,8 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Split this document according to the given strategy.
+     *
+     * @return part documents; the caller must close every returned document
      */
     public List<PdfDocument> split(PdfSplit.SplitStrategy strategy) {
         ensureOpen();
@@ -1786,6 +1926,8 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Split this document every N pages.
+     *
+     * @return part documents; the caller must close every returned document
      */
     public List<PdfDocument> splitEveryNPages(int pagesPerSplit) {
         ensureOpen();
@@ -1814,28 +1956,23 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Close the document and release native state. Idempotent; a document backed
-     * by an owned temporary spool file deletes it here.
+     * by an owned temporary spool file deletes it here. Retained open-time
+     * source bytes are dropped even if the caller keeps this (closed) document
+     * reachable. Open pages are not retired: see {@link PdfPage} - a page
+     * stays usable after its document closes.
+     *
+     * <p>A document abandoned without this call is reclaimed by a
+     * {@link Cleaner} backstop once it and every page holding it become
+     * unreachable, but explicit close remains the deterministic path: the
+     * spool file is deleted immediately and failures are reported to the
+     * caller instead of the Cleaner thread.
      */
     @Override
     public void close() {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
-        try {
-            JpdfiumLib.docClose(handle);
-        } finally {
-            // PDFium has released its handle on the temp file, so it can go now.
-            // A still-locked file (Windows) falls back to delete-on-exit rather
-            // than leaving document content behind for an unbounded time.
-            Path tmp = ownedTempFile;
-            if (tmp != null) {
-                ownedTempFile = null;
-                try {
-                    Files.deleteIfExists(tmp);
-                } catch (IOException | RuntimeException ignored) {
-                    tmp.toFile().deleteOnExit();
-                }
-            }
-        }
+        sourceBytes = null;
+        cleanable.clean();
     }
 }

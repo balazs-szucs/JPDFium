@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -23,6 +24,8 @@ import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.nio.charset.StandardCharsets;
@@ -125,58 +128,76 @@ class MemoryBehaviorTest {
 
     @Test
     @Timeout(120)
-    void abandonedDocumentsCurrentlyPinNativeHandles() throws Exception {
-        // MEASURED DEFECT, recorded rather than asserted away: opening a
-        // document and dropping it without close() pins the native handle, and
-        // every page opened from it, for the life of the process. Measured
-        // below as a fact so a future fix is visible as a change in the number.
-        // Strong reachability via abandoned/openedPages is intentional here:
-        // this documents that unclosed handles stay pinned (no Cleaner), not
-        // that GC reclaims them. A WeakReference variant would test a
-        // reclamation path that was tried and reverted (see below).
-        //
-        // A document-level Cleaner was tried and reverted twice: without a
-        // reachabilityFence on every native call it can free a document mid-call.
-        List<PdfDocument> abandoned = new ArrayList<>();
-        List<PdfPage> openedPages = new ArrayList<>();
+    void abandonedDocumentsAreReclaimedWhenUnreachable() throws Exception {
+        // A caller that drops a document (and its pages) without close() must
+        // not pin native state for the life of the process: the Cleaner
+        // reclaims the native handles once the Java wrappers are unreachable.
+        // The wrappers are abandoned inside a helper frame so no strong
+        // reference survives into the assertion; WeakReferences are kept only
+        // so a failure can still clean up this shared JVM.
+        PdfiumRuntime.LiveResources before = PdfiumRuntime.liveResources();
+        byte[] pdf = resource("minimal.pdf");
+        List<WeakReference<PdfDocument>> docs = new ArrayList<>();
+        List<WeakReference<PdfPage>> pages = new ArrayList<>();
         try {
-            for (int i = 0; i < 20; i++) {
-                PdfDocument doc = PdfDocument.open(resource("minimal.pdf"));
-                abandoned.add(doc);
-                PdfPage page = doc.page(0);
-                openedPages.add(page);
-                assertTrue(page.size().width() > 0);
-            }
-            for (int i = 0; i < 3; i++) {
+            abandon(pdf, 20, docs, pages);
+            long deadline = System.nanoTime() + 15_000_000_000L;
+            PdfiumRuntime.LiveResources live = PdfiumRuntime.liveResources();
+            while (!before.equals(live) && System.nanoTime() < deadline) {
                 System.gc();
                 Thread.sleep(100);
+                live = PdfiumRuntime.liveResources();
             }
-            PdfiumRuntime.LiveResources live = PdfiumRuntime.liveResources();
-            System.out.printf("MEM 20 abandoned documents still pinned: %s%n", live);
-            // Recorded as a measured fact, not asserted away: a caller that
-            // drops a document without close() pins native state until JVM exit.
-            assertTrue(live.documents() > 0,
-                    "expected abandoned documents to remain pinned (measured fact)");
+            System.out.printf("MEM 20 abandoned documents after gc: %s%n", live);
+            assertEquals(before, live,
+                    "abandoned documents/pages must drain once unreachable");
         } finally {
-            // Must clean up fully: this JVM is shared, and both document AND
-            // page registrations are checked by later lifecycle tests. Closing
-            // only the documents would leave pages=20 and make every later
-            // restoreRunningForTests call fail.
-            for (PdfPage page : openedPages) {
-                try {
-                    page.close();
-                } catch (Exception ignored) {
-                    // best effort during cleanup
+            for (WeakReference<PdfPage> ref : pages) {
+                PdfPage page = ref.get();
+                if (page != null) {
+                    try {
+                        page.close();
+                    } catch (Exception ignored) {
+                        // best effort during cleanup
+                    }
                 }
             }
-            for (PdfDocument doc : abandoned) {
-                try {
-                    doc.close();
-                } catch (Exception ignored) {
-                    // best effort during cleanup
+            for (WeakReference<PdfDocument> ref : docs) {
+                PdfDocument doc = ref.get();
+                if (doc != null) {
+                    try {
+                        doc.close();
+                    } catch (Exception ignored) {
+                        // best effort during cleanup
+                    }
                 }
             }
         }
+    }
+
+    private static void abandon(
+            byte[] pdf,
+            int count,
+            List<WeakReference<PdfDocument>> docs,
+            List<WeakReference<PdfPage>> pages) {
+        for (int i = 0; i < count; i++) {
+            PdfDocument doc = PdfDocument.open(pdf);
+            PdfPage page = doc.page(0);
+            assertTrue(page.size().width() > 0);
+            docs.add(new WeakReference<>(doc));
+            pages.add(new WeakReference<>(page));
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void closedDocumentReleasesRetainedSourceBytes() throws Exception {
+        PdfDocument doc = PdfDocument.open(resource("minimal.pdf"));
+        assertNotNull(doc.sourceBytes());
+        assertTrue(doc.sourceBytes().length > 0);
+        doc.close();
+        assertNull(doc.sourceBytes(),
+                "close must drop the retained open-time bytes so a retained closed document pins no heap");
     }
 
     // Eager loading: file-backed operations must not copy the whole
