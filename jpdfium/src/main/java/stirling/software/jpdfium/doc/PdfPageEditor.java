@@ -81,6 +81,20 @@ public final class PdfPageEditor {
      * Generate (commit) content changes to a page. Must be called after
      * inserting, removing, or modifying page objects.
      *
+     * <p>Cost warning for generated documents: native content generation
+     * walks the whole document (resource-sharing checks traverse every
+     * object and page), so generating page-by-page while a new document
+     * grows is quadratic in page count. Measured on a 500-page generated
+     * document, per-page generation dominates total time and grows roughly
+     * linearly per page. For large generated documents, build pages in
+     * chunks (tens of pages per document), generate within each chunk, and
+     * combine chunks with
+     * {@code PdfMerge.mergeFilesToFile} (native qpdf merge, linear); on the
+     * same workload this was several times faster than generating all 500
+     * pages in one document. Editing a fixed existing document is
+     * unaffected in shape: cost is per call over that document, so batch all
+     * edits to a page before generating it once.</p>
+     *
      * @param rawPageSegment raw FPDF_PAGE
      * @return true if generation succeeded
      */
@@ -185,6 +199,61 @@ public final class PdfPageEditor {
                 throw new JPDFiumException("FPDFPageObj_NewTextObj returned null");
             }
             return pageObject;
+        }
+    }
+
+    /**
+     * Create a new text object using an already-loaded font.
+     *
+     * <p>Use this when the font was already loaded with {@link #loadFont}
+     * (there is no other way to create a text object from such a font), or
+     * when many text objects share one font obtained with
+     * {@link #getFont(MemorySegment)} from a prototype text object.</p>
+     *
+     * <p>The font handle is retained by the text objects created from it;
+     * do not close it with {@link #closeFont} while any such text object is
+     * still alive. When the font came from {@link #getFont}, the prototype
+     * text object retains it, so keep the prototype inserted (or otherwise
+     * alive) for as long as the shared-font objects are used.</p>
+     *
+     * @param rawDocSegment raw FPDF_DOCUMENT
+     * @param fontSegment   raw FPDF_FONT from {@link #loadFont} or {@link #getFont}
+     * @param fontSize      font size in points
+     * @return raw FPDF_PAGEOBJECT (text type)
+     */
+    public static MemorySegment createTextObject(MemorySegment rawDocSegment,
+                                                   MemorySegment fontSegment,
+                                                   float fontSize) {
+        if (PageEditBindings.FPDFPageObj_CreateTextObj == null) {
+            throw new JPDFiumException(
+                    "FPDFPageObj_CreateTextObj is not available in this native build");
+        }
+        try {
+            MemorySegment pageObject = (MemorySegment) PageEditBindings
+                    .FPDFPageObj_CreateTextObj.invokeExact(rawDocSegment, fontSegment, fontSize);
+            if (pageObject.equals(MemorySegment.NULL)) {
+                throw new JPDFiumException("FPDFPageObj_CreateTextObj returned null");
+            }
+            return pageObject;
+        } catch (Throwable t) {
+            throw new JPDFiumException("FPDFPageObj_CreateTextObj failed", t);
+        }
+    }
+
+    /**
+     * Get the font of a text object. The returned handle is retained by the
+     * text object; the caller must not close it while the text object lives.
+     *
+     * @param textObject raw FPDF_PAGEOBJECT (text type)
+     * @return raw FPDF_FONT, or null when unavailable
+     */
+    public static MemorySegment getFont(MemorySegment textObject) {
+        try {
+            MemorySegment font = (MemorySegment) PageEditBindings.FPDFTextObj_GetFont
+                    .invokeExact(textObject);
+            return font.equals(MemorySegment.NULL) ? null : font;
+        } catch (Throwable t) {
+            throw new JPDFiumException("FPDFTextObj_GetFont failed", t);
         }
     }
 
