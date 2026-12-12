@@ -9,12 +9,15 @@ import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.QpdfLib;
 import stirling.software.jpdfium.util.NativeJsonParser;
 
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -314,9 +317,27 @@ public final class PdfFontAuditor {
     public static List<FontResource> inventory(PdfDocument doc) {
         // sourceBytes() is the open-time snapshot. After an in-memory edit it no longer
         // describes the document, so inventory the serialized current state instead.
-        byte[] source = doc.sourceBytes();
-        if (doc.isContentModified() || source == null) source = doc.saveBytes();
+        // For an unmodified file-backed document, read the original file bytes instead
+        // of serializing the whole document: saveBytes() re-encodes every embedded
+        // font program only for qpdf to re-parse the result. The retained snapshot
+        // wins when present (byte-array and salvage-rebuilt documents), matching
+        // PdfCompressor's original-bytes resolution.
+        byte[] source = doc.isContentModified() ? null : originalBytes(doc);
+        if (source == null) source = doc.saveBytes();
         return source == null ? List.of() : inventoryBytes(source);
+    }
+
+    /** Open-time bytes of an unmodified document, or null when none are available. */
+    private static byte[] originalBytes(PdfDocument doc) {
+        byte[] retained = doc.sourceBytes();
+        if (retained != null) return retained;
+        Path sourcePath = doc.sourcePath();
+        if (sourcePath == null) return null;
+        try {
+            return Files.readAllBytes(sourcePath);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /**

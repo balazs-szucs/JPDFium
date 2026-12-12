@@ -52,8 +52,8 @@ public final class FlashTextLib {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
                 JpdfiumLib.check(JpdfiumH.jpdfium_flashtext_find(handle, a.allocateFrom(text), ptrSeg), "flashtextFind");
                 MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
+                String result;
+                try { result = FfmHelper.readNativeString(strPtr); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
                 return result;
             }
         });
