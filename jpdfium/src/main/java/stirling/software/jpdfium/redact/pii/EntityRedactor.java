@@ -87,7 +87,7 @@ public final class EntityRedactor implements AutoCloseable {
             if (text.isEmpty()) continue;
 
             String entityJson = FlashTextLib.find(flashtextHandle, text);
-            List<EntityMatch> pageEntities = parseEntityJson(entityJson, page.pageIndex());
+            List<EntityMatch> pageEntities = parseEntityJson(entityJson, page.pageIndex(), text);
             allEntities.addAll(pageEntities);
 
             if (patternEngine != null) {
@@ -269,12 +269,26 @@ public final class EntityRedactor implements AutoCloseable {
     private record Sentence(int start, int end) {}
 
     public static List<EntityMatch> parseEntityJson(String json, int pageIndex) {
+        return parseEntityJson(json, pageIndex, null);
+    }
+
+     /**
+      * @param sourceText searched text, or null to take native offsets as-is
+      * Native FlashText reports UTF-8 byte offsets; EntityMatch offsets are
+      * UTF-16, so convert when the source text is known.
+      */
+    public static List<EntityMatch> parseEntityJson(String json, int pageIndex, String sourceText) {
         List<EntityMatch> matches = new ArrayList<>();
+        int[] byteToUtf16 = sourceText == null ? null : PatternEngine.utf8ByteToUtf16Map(sourceText);
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
-            int start = Integer.parseInt(fields.getOrDefault("start", "0"));
-            int end = Integer.parseInt(fields.getOrDefault("end", "0"));
+            int start = NativeJsonParser.intField(fields, "start");
+            int end = NativeJsonParser.intField(fields, "end");
             String keyword = fields.getOrDefault("keyword", "");
             String label = fields.getOrDefault("label", "");
+            if (byteToUtf16 != null) {
+                start = PatternEngine.byteOffsetToUtf16(byteToUtf16, start);
+                end = PatternEngine.byteOffsetToUtf16(byteToUtf16, end);
+            }
             matches.add(new EntityMatch(pageIndex, start, end, keyword, label));
         }
         return matches;
@@ -283,8 +297,8 @@ public final class EntityRedactor implements AutoCloseable {
     private static List<Sentence> parseSentenceJson(String json) {
         List<Sentence> sentences = new ArrayList<>();
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
-            int start = Integer.parseInt(fields.getOrDefault("start", "0"));
-            int end = Integer.parseInt(fields.getOrDefault("end", "0"));
+            int start = NativeJsonParser.intField(fields, "start");
+            int end = NativeJsonParser.intField(fields, "end");
             sentences.add(new Sentence(start, end));
         }
         return sentences;

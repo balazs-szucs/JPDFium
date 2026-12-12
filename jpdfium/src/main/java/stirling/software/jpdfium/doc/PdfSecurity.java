@@ -8,6 +8,7 @@ import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.OutputTransaction;
+import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.panama.QpdfLib;
 import stirling.software.jpdfium.redact.pii.XmpRedactor;
 
@@ -19,7 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Comprehensive PDF security hardening and sanitization (builder pattern).
+ * PDF security hardening and sanitization (builder pattern).
  *
  * <p>Removes potentially dangerous or sensitive content: JavaScript, embedded files,
  * actions, metadata, links, fonts, comments, hidden text, and interactive forms.
@@ -107,7 +108,26 @@ public final class PdfSecurity {
      *         is unencrypted, the input is encrypted, or the output cannot be safely published
      */
     public static void copyEncryption(Path input, Path output, Path source, String password) {
-        if (!QpdfLib.copyEncryptionToFile(input, output, source, password)) {
+        copyEncryption(input, output, source, password, SaveOptions.fast());
+    }
+
+    /**
+     * As {@link #copyEncryption(Path, Path, Path, String)}, publishing with {@code options}:
+     * {@link SaveOptions#durable()} false is for outputs the caller reads back and deletes. It
+     * skips the file and directory flush and permission mirroring, so on POSIX the output is
+     * owner-only. Other save options do not apply.
+     *
+     * @throws IllegalArgumentException for null arguments or a password containing NUL
+     */
+    public static void copyEncryption(Path input, Path output, Path source, String password,
+                                      SaveOptions options) {
+        if (options == null) throw new IllegalArgumentException("options must not be null");
+        try {
+            PdfSignatures.assertNotSigned(input, "encryption copy");
+        } catch (IOException e) {
+            throw new JPDFiumException("encryption copy failed", e);
+        }
+        if (!QpdfLib.copyEncryptionToFile(input, output, source, password, options.durable())) {
             throw new JPDFiumException("PDF encryption copy is unavailable in this native bundle");
         }
     }
@@ -138,6 +158,7 @@ public final class PdfSecurity {
      * @throws IOException on I/O error
      */
     public static void encrypt(Path input, Path output, String userPassword, String ownerPassword, int permissions, int keyLength) throws IOException {
+        PdfSignatures.assertNotSigned(input, "encryption");
         if (QpdfLib.encryptToFile(input, output, userPassword, ownerPassword, permissions, keyLength)) {
             return;
         }
@@ -176,6 +197,7 @@ public final class PdfSecurity {
      * @return encrypted PDF bytes, or {@code null} on failure
      */
     public static byte[] encryptBytes(byte[] input, String userPassword, String ownerPassword, int permissions, int keyLength) {
+        PdfSignatures.assertNotSigned(input, "encryption");
         return QpdfLib.encrypt(input, userPassword, ownerPassword, permissions, keyLength);
     }
 
@@ -188,6 +210,7 @@ public final class PdfSecurity {
      * @throws IOException on I/O error
      */
     public static void decrypt(Path input, Path output, String password) throws IOException {
+        PdfSignatures.assertNotSigned(input, "decryption");
         if (QpdfLib.decryptToFile(input, output, password)) {
             return;
         }
@@ -210,6 +233,7 @@ public final class PdfSecurity {
      * @return decrypted PDF bytes, or {@code null} on failure
      */
     public static byte[] decryptBytes(byte[] input, String password) {
+        PdfSignatures.assertNotSigned(input, "decryption");
         return QpdfLib.decrypt(input, password);
     }
 
@@ -317,25 +341,55 @@ public final class PdfSecurity {
         private Builder() {}
 
         /** Remove JavaScript-bearing annotations (Screen, Widget). */
-        public Builder removeJavaScript(boolean v) { this.removeJavaScript = v; return this; }
+        public Builder removeJavaScript(boolean v) {
+            this.removeJavaScript = v;
+            return this;
+        }
         /** Remove embedded file attachments. */
-        public Builder removeEmbeddedFiles(boolean v) { this.removeEmbeddedFiles = v; return this; }
+        public Builder removeEmbeddedFiles(boolean v) {
+            this.removeEmbeddedFiles = v;
+            return this;
+        }
         /** Remove action annotations (Link, Screen, Widget). */
-        public Builder removeActions(boolean v) { this.removeActions = v; return this; }
+        public Builder removeActions(boolean v) {
+            this.removeActions = v;
+            return this;
+        }
         /** Remove XMP metadata stream. */
-        public Builder removeXmpMetadata(boolean v) { this.removeXmpMetadata = v; return this; }
+        public Builder removeXmpMetadata(boolean v) {
+            this.removeXmpMetadata = v;
+            return this;
+        }
         /** Remove document information metadata (Title, Author, etc.). */
-        public Builder removeDocumentMetadata(boolean v) { this.removeDocumentMetadata = v; return this; }
+        public Builder removeDocumentMetadata(boolean v) {
+            this.removeDocumentMetadata = v;
+            return this;
+        }
         /** Remove hyperlink annotations. */
-        public Builder removeLinks(boolean v) { this.removeLinks = v; return this; }
+        public Builder removeLinks(boolean v) {
+            this.removeLinks = v;
+            return this;
+        }
         /** Remove embedded fonts. */
-        public Builder removeFonts(boolean v) { this.removeFonts = v; return this; }
+        public Builder removeFonts(boolean v) {
+            this.removeFonts = v;
+            return this;
+        }
         /** Remove non-widget, non-link comment annotations (sticky notes, highlights, etc.). */
-        public Builder removeComments(boolean v) { this.removeComments = v; return this; }
+        public Builder removeComments(boolean v) {
+            this.removeComments = v;
+            return this;
+        }
         /** Remove invisible text objects (render mode 3). */
-        public Builder removeHiddenText(boolean v) { this.removeHiddenText = v; return this; }
+        public Builder removeHiddenText(boolean v) {
+            this.removeHiddenText = v;
+            return this;
+        }
         /** Flatten interactive form fields into static content. */
-        public Builder flattenForms(boolean v) { this.flattenForms = v; return this; }
+        public Builder flattenForms(boolean v) {
+            this.flattenForms = v;
+            return this;
+        }
 
         /** Enable all security hardening operations. */
         public Builder all() {
@@ -443,37 +497,56 @@ public final class PdfSecurity {
     private static int removeHiddenTextObjects(MemorySegment rawPage) {
         int count;
         try { count = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage); }
-        catch (Throwable t) { NativeRuntime.rethrowFatal(t); return 0; }
+        catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return 0;
+        }
 
         int removed = 0;
         for (int i = count - 1; i >= 0; i--) {
             MemorySegment obj;
             try { obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i); }
-            catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
+            catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (obj.equals(MemorySegment.NULL)) continue;
 
             int type;
             try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-            catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
+            catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (type != 1) continue; // TEXT only
 
             int renderMode;
             try { renderMode = (int) PageEditBindings.FPDFTextObj_GetTextRenderMode.invokeExact(obj); }
-            catch (Throwable t) { NativeRuntime.rethrowFatal(t); continue; }
+            catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (renderMode == 3) { // invisible
-                try { int ok = (int) PageEditBindings.FPDFPage_RemoveObject.invokeExact(rawPage, obj);
-            if (ok == 0) {
-                throw new JPDFiumException("FPDFPage_RemoveObject failed");
-            } removed++; }
-                catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+                try {
+                    int ok = (int) PageEditBindings.FPDFPage_RemoveObject.invokeExact(rawPage, obj);
+                    if (ok == 0) {
+                        throw new JPDFiumException("FPDFPage_RemoveObject failed");
+                    }
+                    removed++;
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                }
             }
         }
         if (removed > 0) {
-            try { int ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage);
-            if (ok == 0) {
-                throw new JPDFiumException("FPDFPage_GenerateContent failed");
-            } }
-            catch (Throwable t) { throw new JPDFiumException("FPDFPage_GenerateContent failed", t); }
+            try {
+                int ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage);
+                if (ok == 0) {
+                    throw new JPDFiumException("FPDFPage_GenerateContent failed");
+                }
+            } catch (Throwable t) {
+                throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
+            }
         }
         return removed;
     }

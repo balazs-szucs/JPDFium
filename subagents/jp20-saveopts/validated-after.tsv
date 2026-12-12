@@ -1,0 +1,57 @@
+input	option	status	qpdf	qpdfVer	mutoolPages	mutoolPagesEq	mutoolTextEq	struct	cms	size
+normal	INPUT	ok	clean	1.4	1	True	True	-		74656
+normal	full-saveBytes	ok	clean	1.4	1	True	True	-		74298
+normal	full-saveTo	ok	clean	1.4	1	True	True	-		74298
+normal	incremental	ok	clean	1.4	1	True	True	eof=1 inPrefix=True		74656
+normal	linearize	ok	clean	1.5	1	True	True	lin:L=62656/62656 N=1 O=6 E=62381 H=(1498, 133) OK		62656
+normal	objstm-generate	ok	clean	1.5	1	True	True	-		73133
+normal	compress-streams	ok	clean	1.5	1	True	True	-		59516
+normal	objstm-disable-uncompress	ok	clean	1.4	1	True	True	-		121790
+normal	encrypt-on-save-pdfium	ok	clean	1.4	?	False	True	-		78585
+normal	encrypt-qpdf-file	ok	clean	1.7	?	False	True	-		85598
+normal	version-1.4	ok	clean	1.4	1	True	True	-		74298
+normal	version-2.0	ok	clean	2.0	1	True	True	-		74298
+normal	version-force-qpdf-1.4	ok	clean	1.4	1	True	True	-		75332
+normal	incremental-x3-edited	ok	clean	1.4	1	True	True	eof=3 inPrefix=True		75639
+damaged	INPUT	ok	warnings	1.4	1	True	True	-		39512
+damaged	full-saveBytes	ok	clean	1.4	1	True	True	-		39630
+damaged	full-saveTo	ok	clean	1.4	1	True	True	-		39630
+damaged	incremental	ok	warnings	1.4	1	True	True	eof=1 inPrefix=True		39512
+damaged	linearize	ok	clean	1.5	1	True	True	lin:L=38852/38852 N=1 O=8 E=28656 H=(1047, 125) OK		38852
+damaged	objstm-generate	ok	clean	1.5	1	True	True	-		39296
+damaged	compress-streams	ok	clean	1.5	1	True	True	-		37851
+damaged	objstm-disable-uncompress	ok	clean	1.4	1	True	True	-		62050
+damaged	encrypt-on-save-pdfium	ok	clean	1.4	?	False	True	-		40502
+damaged	encrypt-qpdf-file	ok	clean	1.7	?	False	True	-		35521
+damaged	version-1.4	ok	clean	1.4	1	True	True	-		39630
+damaged	version-2.0	ok	clean	2.0	1	True	True	-		39630
+damaged	version-force-qpdf-1.4	ok	clean	1.4	1	True	True	-		39742
+damaged	incremental-x3-edited	ok	clean	1.4	1	True	True	eof=3 inPrefix=True		40931
+signed	INPUT	ok	clean	1.7	2	True	True	-	CMS-VALID	220237
+signed	full-saveBytes	ok	clean	1.7	2	True	True	-	CMS-VALID	220237
+signed	full-saveTo	ok	clean	1.7	2	True	True	-	CMS-VALID	220237
+signed	incremental	ok	clean	1.7	2	True	True	eof=3 inPrefix=True	CMS-VALID	220237
+signed	linearize	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	objstm-generate	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	compress-streams	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	objstm-disable-uncompress	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	encrypt-on-save-pdfium	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	encrypt-qpdf-file	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	version-1.4	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	version-2.0	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	version-force-qpdf-1.4	refused	n/a		n/a		n/a	n/a	n/a	0
+signed	incremental-x3-edited	ok	clean	1.7	2	True	True	eof=5 inPrefix=True	CMS-VALID	222312
+encrypted-empty-user	INPUT	ok	clean	1.7	1	True	True	-		85598
+encrypted-empty-user	full-saveBytes	ok	clean	1.7	1	True	True	-		84508
+encrypted-empty-user	full-saveTo	ok	clean	1.7	1	True	True	-		84508
+encrypted-empty-user	incremental	ok	clean	1.7	1	True	True	eof=2 inPrefix=True		86325
+encrypted-empty-user	linearize	ok	clean	1.7	1	True	True	lin:L=64396/64396 N=1 O=8 E=64121 H=(3069, 157) OK		64396
+encrypted-empty-user	objstm-generate	ok	clean	1.7	1	True	True	-		74012
+encrypted-empty-user	compress-streams	ok	clean	1.7	1	True	True	-		60528
+encrypted-empty-user	objstm-disable-uncompress	ok	clean	1.7	1	True	True	-		132084
+encrypted-empty-user	encrypt-on-save-pdfium	ok	clean	1.7	?	False	True	-		84397
+encrypted-empty-user	encrypt-qpdf-file	ok	clean	1.7	?	False	True	-		85598
+encrypted-empty-user	version-1.4	ok	clean	1.4	1	True	True	-		84508
+encrypted-empty-user	version-2.0	ok	clean	2.0	1	True	True	-		84508
+encrypted-empty-user	version-force-qpdf-1.4	ok	clean	1.4	1	True	True	-		75332
+encrypted-empty-user	incremental-x3-edited	ok	clean	1.7	1	True	True	eof=4 inPrefix=True		88781
