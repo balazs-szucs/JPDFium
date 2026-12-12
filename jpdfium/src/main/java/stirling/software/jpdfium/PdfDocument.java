@@ -108,6 +108,14 @@ public final class PdfDocument implements AutoCloseable {
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
 
+    /**
+     * Non-fatal workarounds applied while opening this document (leading bytes
+     * skipped before the {@code %PDF-} header, a synthesized header, a regenerated
+     * cross-reference table), surfaced via {@link #openWarnings()}. Empty when the
+     * document was opened exactly as supplied.
+     */
+    private volatile List<String> openWarnings = List.of();
+
     PdfDocument(long handle) {
         this(handle, null);
     }
@@ -201,12 +209,25 @@ public final class PdfDocument implements AutoCloseable {
     // whole-document heap copy; inputs above the bound keep failing exactly
     // as before. A document recovered this way is bytes-backed and retains
     // the recovered bytes actually opened.
+    //
+    // PG07 prefix boundary: accepting leading garbage is deliberate (real-world
+    // files carry it), but the amount accepted is bounded and reported.
+    // Stages 2-3 require a PDF anchor (a %PDF- marker or an indirect-object
+    // header) within the first megabyte, so a file whose first PDF structure
+    // sits beyond the window -- a 100 MiB junk/ZIP/polyglot prefix, say --
+    // fails with the original error instead of silently opening after a
+    // whole-file salvage scan. Every accepted workaround (bytes skipped
+    // before the header, synthesized header, regenerated xref, extra %PDF-
+    // markers in the leading megabyte) is recorded for openWarnings() so
+    // callers can distinguish a clean file from a polyglot one. Stage 1
+    // tries at most MAX_HEADER_CANDIDATES header offsets so a prefix full of
+    // fake %PDF- markers cannot force unbounded native-open attempts.
     // ------------------------------------------------------------------
 
     private static final int HEADER_SEARCH_BYTES = 1 << 20;
+    private static final int MAX_HEADER_CANDIDATES = 4;
     private static final long HEADER_RECOVERY_MAX_BYTES = 256L << 20;
     private static final byte[] PDF_MARKER = "%PDF-".getBytes(StandardCharsets.ISO_8859_1);
-    private static final byte[] ENDOBJ_MARKER = "endobj".getBytes(StandardCharsets.ISO_8859_1);
     private static final byte[] FRESH_HEADER =
             "%PDF-1.5\n%\u00E2\u00E3\u00CF\u00D3\n".getBytes(StandardCharsets.ISO_8859_1);
 
@@ -234,7 +255,11 @@ public final class PdfDocument implements AutoCloseable {
      */
     private static PdfDocument openBytesWithRecovery(byte[] data, String password) {
         try {
-            return openNativeBytes(data, password);
+            PdfDocument doc = openNativeBytes(data, password);
+            // PDFium itself tolerates a displaced header; surface that (and any
+            // extra %PDF- markers in the head window) instead of opening silently.
+            doc.openWarnings = leadingWarnings(data, Math.min(data.length, HEADER_SEARCH_BYTES));
+            return doc;
         } catch (JPDFiumException failure) {
             if (data.length > HEADER_RECOVERY_MAX_BYTES) throw failure;
             PdfDocument doc = tryRecoveredOpens(data, password);
@@ -253,6 +278,7 @@ public final class PdfDocument implements AutoCloseable {
                     ? JpdfiumLib.docOpen(abs.toString())
                     : JpdfiumLib.docOpenProtected(abs.toString(), password));
             doc.sourcePath = abs;
+            doc.openWarnings = leadingWarningsFromFile(abs);
             return doc;
         } catch (JPDFiumException failure) {
             byte[] data;
@@ -291,10 +317,24 @@ public final class PdfDocument implements AutoCloseable {
     private static PdfDocument tryRecoveredOpens(byte[] data, String password) {
         int headLimit = Math.min(data.length, HEADER_SEARCH_BYTES);
         int at = indexOf(data, PDF_MARKER, headLimit);
-        if (at > 0) {
-            PdfDocument doc = tryOpenNativeBytes(
-                    Arrays.copyOfRange(data, at, data.length), password);
-            if (doc != null) return doc;
+        // Stage 1: trim to a displaced %PDF- header. A garbage prefix may carry
+        // fake markers before the real header, so try each plausible candidate
+        // (bounded attempts) instead of only the first occurrence.
+        int attempts = 0;
+        int from = 0;
+        while (attempts < MAX_HEADER_CANDIDATES) {
+            int candidate = indexOf(data, PDF_MARKER, from, headLimit);
+            if (candidate <= 0) break;
+            if (hasVersionSuffix(data, candidate)) {
+                attempts++;
+                PdfDocument doc = tryOpenNativeBytes(
+                        Arrays.copyOfRange(data, candidate, data.length), password);
+                if (doc != null) {
+                    doc.openWarnings = trimmedPrefixWarnings(data, candidate, headLimit);
+                    return doc;
+                }
+            }
+            from = candidate + PDF_MARKER.length;
         }
         boolean validAtStart = at == 0
                 && data.length >= 9
@@ -302,21 +342,182 @@ public final class PdfDocument implements AutoCloseable {
                 && data[6] == '.'
                 && data[7] >= '0' && data[7] <= '9';
         if (validAtStart) return null;
-        if (at < 0 && indexOf(data, ENDOBJ_MARKER, headLimit) >= 0) {
+        // PG07 bound: stages 2-3 must not accept an arbitrarily large leading
+        // prefix. Require a PDF anchor (%PDF- marker or an object header)
+        // inside the head window; otherwise decline without the whole-file
+        // salvage scan, and the original failure stands.
+        int anchor = firstObjectAnchor(data, headLimit);
+        if (at < 0 && anchor < 0) return null;
+        if (at < 0 && anchor >= 0) {
             byte[] recovered = new byte[FRESH_HEADER.length + data.length];
             System.arraycopy(FRESH_HEADER, 0, recovered, 0, FRESH_HEADER.length);
             System.arraycopy(data, 0, recovered, FRESH_HEADER.length, data.length);
             PdfDocument doc = tryOpenNativeBytes(recovered, password);
-            if (doc != null) return doc;
+            if (doc != null) {
+                List<String> warnings = new ArrayList<>();
+                warnings.add("No usable %PDF- header in the first megabyte; a synthesized %PDF- header was prepended"
+                        + " and the parser rebuilt the cross-reference table (" + anchor
+                        + " leading byte(s) before the first object header)");
+                warnings.addAll(leadingWarnings(data, headLimit));
+                doc.openWarnings = List.copyOf(warnings);
+                return doc;
+            }
         }
         byte[] salvaged = salvageRebuild(data);
-        return salvaged == null ? null : tryOpenNativeBytes(salvaged, password);
+        if (salvaged == null) return null;
+        PdfDocument doc = tryOpenNativeBytes(salvaged, password);
+        if (doc != null) {
+            List<String> warnings = new ArrayList<>();
+            warnings.add("Cross-reference table was regenerated by scanning for object headers (salvage rebuild)");
+            if (at < 0) {
+                warnings.add("No usable %PDF- header in the first megabyte; a synthesized %PDF- header was prepended");
+            }
+            warnings.addAll(leadingWarnings(data, headLimit));
+            doc.openWarnings = List.copyOf(warnings);
+        }
+        return doc;
+    }
+
+    /** True when the bytes after a {@code %PDF-} marker look like a version ({@code d.d}). */
+    private static boolean hasVersionSuffix(byte[] data, int at) {
+        int v = at + PDF_MARKER.length;
+        return v + 2 < data.length
+                && data[v] >= '0' && data[v] <= '9'
+                && data[v + 1] == '.'
+                && data[v + 2] >= '0' && data[v + 2] <= '9';
+    }
+
+    /**
+     * Offset of the first indirect-object header ({@code <num> <gen> obj} at a line
+     * start) inside {@code data[0, limit)}, or {@code -1}. Used only to bound how
+     * much leading garbage header recovery will accept (PG07); the full salvage
+     * scan in {@link #salvageRebuild} remains responsible for the xref rebuild.
+     */
+    private static int firstObjectAnchor(byte[] data, int limit) {
+        int n = Math.min(limit, data.length);
+        for (int i = 0; i < n; i++) {
+            if (i > 0 && data[i - 1] != '\n' && data[i - 1] != '\r') continue;
+            if (data[i] < '0' || data[i] > '9') continue;
+            long num = parsePdfUnsigned(data, i, 10_000_000L);
+            if (num <= 0) continue;
+            int j = skipPdfWhitespace(data, endOfPdfUnsigned(data, i));
+            long gen = parsePdfUnsigned(data, j, 99_999L);
+            if (gen < 0) continue;
+            int k = skipPdfWhitespace(data, endOfPdfUnsigned(data, j));
+            if (k + 2 >= data.length
+                    || data[k] != 'o' || data[k + 1] != 'b' || data[k + 2] != 'j') {
+                continue;
+            }
+            int after = k + 3;
+            if (after < data.length && !isPdfWhitespace(data[after])
+                    && data[after] != '<' && data[after] != '/') {
+                continue;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Warnings for leading bytes the parser skipped to reach the first
+     * {@code %PDF-} marker in {@code data[0, limit)}, plus a note when further
+     * markers appear in the window (embedded/prepended second documents).
+     * Empty for a clean header at offset 0 with no extra markers.
+     */
+    private static List<String> leadingWarnings(byte[] data, int limit) {
+        List<String> warnings = new ArrayList<>();
+        int first = indexOf(data, PDF_MARKER, limit);
+        if (first > 0) {
+            warnings.add("Skipped " + first + " leading byte(s) before the %PDF- header at offset "
+                    + first + leadingKindNote(data));
+        }
+        if (first >= 0) {
+            int extra = countMarkers(data, first + PDF_MARKER.length, limit);
+            if (extra > 0) {
+                warnings.add("Additional %PDF- marker(s) within the first megabyte after the opened header ("
+                        + extra + " extra): the file may embed or prepend more than one document; only one was opened");
+            }
+        }
+        return List.copyOf(warnings);
+    }
+
+    /** Warnings for a stage-1 open trimmed to the header at {@code candidate}. */
+    private static List<String> trimmedPrefixWarnings(byte[] data, int candidate, int limit) {
+        List<String> warnings = new ArrayList<>();
+        warnings.add("Skipped " + candidate + " leading byte(s) before the %PDF- header at offset "
+                + candidate + leadingKindNote(data));
+        int skippedMarkers = countMarkers(data, 0, candidate);
+        if (skippedMarkers > 0) {
+            warnings.add(skippedMarkers + " additional %PDF- marker(s) in the skipped prefix were not used");
+        }
+        int extra = countMarkers(data, candidate + PDF_MARKER.length, limit);
+        if (extra > 0) {
+            warnings.add("Additional %PDF- marker(s) within the first megabyte after the opened header ("
+                    + extra + " extra): the file may embed or prepend more than one document; only one was opened");
+        }
+        return List.copyOf(warnings);
+    }
+
+    /** Counts {@code %PDF-} markers fully inside {@code data[from, limit)}. */
+    private static int countMarkers(byte[] data, int from, int limit) {
+        int count = 0;
+        int at = from;
+        while (true) {
+            int next = indexOf(data, PDF_MARKER, at, limit);
+            if (next < 0) return count;
+            count++;
+            at = next + PDF_MARKER.length;
+        }
+    }
+
+    /**
+     * Names a recognizable non-PDF signature at offset 0 of {@code data}, so a
+     * polyglot prefix (ZIP, executable, ...) is identifiable from the warning
+     * instead of being silently discarded. Empty for unrecognized bytes.
+     */
+    private static String leadingKindNote(byte[] data) {
+        if (data.length >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4) {
+            return "; leading bytes carry a ZIP signature (PK\\x03\\x04): non-PDF content was discarded";
+        }
+        if (data.length >= 4 && data[0] == 0x7F && data[1] == 'E' && data[2] == 'L' && data[3] == 'F') {
+            return "; leading bytes carry an ELF signature: non-PDF content was discarded";
+        }
+        if (data.length >= 8 && data[0] == (byte) 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
+            return "; leading bytes carry a PNG signature: non-PDF content was discarded";
+        }
+        if (data.length >= 4 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8') {
+            return "; leading bytes carry a GIF signature: non-PDF content was discarded";
+        }
+        if (data.length >= 7 && data[0] == 'R' && data[1] == 'a' && data[2] == 'r' && data[3] == '!'
+                && data[4] == 0x1A && data[5] == 7) {
+            return "; leading bytes carry a RAR signature: non-PDF content was discarded";
+        }
+        if (data.length >= 2 && data[0] == 'M' && data[1] == 'Z') {
+            return "; leading bytes carry an MZ (PE/DOS executable) signature: non-PDF content was discarded";
+        }
+        return "";
+    }
+
+    /** Best-effort {@link #leadingWarnings} from the head of a file; empty on any read failure. */
+    private static List<String> leadingWarningsFromFile(Path file) {
+        try (InputStream in = Files.newInputStream(file)) {
+            byte[] head = in.readNBytes(HEADER_SEARCH_BYTES);
+            return head.length == 0 ? List.of() : leadingWarnings(head, head.length);
+        } catch (IOException | RuntimeException ignored) {
+            // Warning analysis must never fail an otherwise successful open.
+            return List.of();
+        }
     }
 
     /** First index of {@code needle} fully inside {@code data[0, limit)}, or -1. */
     private static int indexOf(byte[] data, byte[] needle, int limit) {
+        return indexOf(data, needle, 0, limit);
+    }
+
+    /** First index of {@code needle} fully inside {@code data[from, limit)}, or -1. */
+    private static int indexOf(byte[] data, byte[] needle, int from, int limit) {
         outer:
-        for (int i = 0; i + needle.length <= limit; i++) {
+        for (int i = Math.max(from, 0); i + needle.length <= limit; i++) {
             for (int j = 0; j < needle.length; j++) {
                 if (data[i + j] != needle[j]) continue outer;
             }
@@ -604,6 +805,7 @@ public final class PdfDocument implements AutoCloseable {
                 throw failure;
             }
             PdfDocument doc = new PdfDocument(handle, spooled);
+            doc.openWarnings = leadingWarningsFromFile(spooled);
             ok = true;
             return doc;
         } finally {
@@ -703,9 +905,15 @@ public final class PdfDocument implements AutoCloseable {
             MemorySegment seg = MemorySegment.ofBuffer(buffer.duplicate());
             try {
                 long handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+                // Bounded head copy (at most the search window) for warning analysis,
+                // taken from a duplicate before the position advance below.
+                byte[] head = new byte[Math.min(remaining, HEADER_SEARCH_BYTES)];
+                buffer.duplicate().get(head);
                 // Advance position to match the heap path (buffer.get(bytes) does the same).
                 buffer.position(buffer.position() + remaining);
-                return new PdfDocument(handle);
+                PdfDocument doc = new PdfDocument(handle);
+                doc.openWarnings = leadingWarnings(head, head.length);
+                return doc;
             } catch (JPDFiumException failure) {
                 // Header-recovery fallback (see tryRecoveredOpens): materialise
                 // the remaining bytes once and retry through the recovering
@@ -777,6 +985,21 @@ public final class PdfDocument implements AutoCloseable {
     public byte[] sourceBytes() {
         byte[] s = sourceBytes;
         return s == null ? null : s.clone();
+    }
+
+    /**
+     * Non-fatal workarounds applied while opening this document: leading bytes
+     * skipped before the {@code %PDF-} header (with a note when those bytes carry
+     * a recognizable non-PDF signature such as ZIP), additional {@code %PDF-}
+     * markers in the leading megabyte, a synthesized header, or a regenerated
+     * cross-reference table. Empty when the document was opened exactly as
+     * supplied. Recovery never accepts a leading prefix beyond the first
+     * megabyte; such files fail to open instead.
+     *
+     * @return immutable list of human-readable warning strings, never null
+     */
+    public List<String> openWarnings() {
+        return openWarnings;
     }
 
     /**
