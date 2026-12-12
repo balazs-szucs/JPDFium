@@ -99,6 +99,61 @@ class PdfRepairTest {
         assertEquals("{\"error\":\"empty input\"}", PdfRepair.inspect((byte[]) null));
     }
 
+    /** Minimal PDF with one extra object 4 carrying the given body; xref computed in-test. */
+    private static byte[] pdfWithExtraObject(String extraBody) {
+        String[] bodies = {
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>",
+            extraBody,
+        };
+        StringBuilder out = new StringBuilder("%PDF-1.4\n");
+        int[] offsets = new int[bodies.length];
+        for (int i = 0; i < bodies.length; i++) {
+            offsets[i] = out.length();
+            out.append(i + 1).append(" 0 obj").append(bodies[i]).append("endobj\n");
+        }
+        int xrefAt = out.length();
+        out.append("xref\n0 ").append(bodies.length + 1).append('\n');
+        out.append("0000000000 65535 f \n");
+        for (int off : offsets) {
+            out.append(String.format("%010d 00000 n \n", off));
+        }
+        out.append("trailer<</Size ").append(bodies.length + 1).append("/Root 1 0 R>>\n");
+        out.append("startxref\n").append(xrefAt).append("\n%%EOF");
+        return out.toString().getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    @Test
+    void executeRefusesSignedDocument() {
+        byte[] signed = pdfWithExtraObject(
+                "<</Type/Sig/ByteRange[0 100 200 50]/Contents<00>>>");
+        RepairResult result = PdfRepair.builder().input(signed).all().build().execute();
+        assertEquals(RepairResult.Status.FAILED, result.status());
+        assertEquals(null, result.repairedPdf());
+        assertTrue(result.diagnosticJson().contains("digital signature"), result.diagnosticJson());
+    }
+
+    @Test
+    void repairQdfRefusesSignedDocument() {
+        byte[] signed = pdfWithExtraObject(
+                "<</Type/Sig/ByteRange[0 100 200 50]/Contents<00>>>");
+        RepairResult result = PdfRepair.repairQdf(signed);
+        assertEquals(RepairResult.Status.FAILED, result.status());
+        assertEquals(null, result.repairedPdf());
+        assertTrue(result.diagnosticJson().contains("digital signature"), result.diagnosticJson());
+    }
+
+    @Test
+    void byteRangeMentionInTextIsNotASignature() {
+        byte[] marker = pdfWithExtraObject("<</Note(the /ByteRange token)>>");
+        RepairResult result = PdfRepair.builder().input(marker).build().execute();
+        assertFalse(result.status() == RepairResult.Status.FAILED
+                && result.diagnosticJson() != null
+                && result.diagnosticJson().contains("digital signature"),
+                String.valueOf(result.diagnosticJson()));
+    }
+
     @Test
     void executeReturnsResult() {
         RepairResult result = PdfRepair.builder()

@@ -125,6 +125,9 @@ public final class PdfRepair {
             return new RepairResult(RepairResult.Status.FAILED, null,
                     "{\"error\":\"empty input\"}");
         }
+        if (carriesSignature(input)) {
+            return refusedSigned();
+        }
 
         byte[] qdf = PdfOptimizer.repair(input);
         if (qdf != null) {
@@ -145,6 +148,9 @@ public final class PdfRepair {
      * @return result containing the status, repaired bytes, and diagnostics
      */
     public RepairResult execute() {
+        if (inputBytes != null && carriesSignature(inputBytes)) {
+            return refusedSigned();
+        }
         byte[] current = inputBytes;
 
         // Pre-repair: Brotli-Flate transcoding
@@ -192,6 +198,69 @@ public final class PdfRepair {
         }
 
         return coreResult;
+    }
+
+    private static RepairResult refusedSigned() {
+        return new RepairResult(RepairResult.Status.FAILED, null,
+                "{\"error\":\"document carries a digital signature (/ByteRange); "
+                        + "repair rewrites the file and would silently invalidate it\"}");
+    }
+
+    /**
+     * Raw {@code /ByteRange} array scan (same fail-safe shape as the PDF/X guard):
+     * a signature dictionary announces itself with a numeric {@code /ByteRange}
+     * array, including garbled shapes (negative, fractional, truncated): an
+     * invalid signature must never be mistaken for no signature. A
+     * {@code /ByteRange} mention without an array (e.g. in document text) is not
+     * a signature. Blind to a signature dictionary packed inside a compressed
+     * object stream, like every byte-scan guard.
+     */
+    private static boolean carriesSignature(byte[] input) {
+        byte[] marker = "/ByteRange".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        outer:
+        for (int i = 0; i + marker.length <= input.length; i++) {
+            for (int j = 0; j < marker.length; j++) {
+                if (input[i + j] != marker[j]) continue outer;
+            }
+            if (byteRangeArrayAt(input, i + marker.length)) return true;
+        }
+        return false;
+    }
+
+    private static boolean byteRangeArrayAt(byte[] input, int pos) {
+        pos = skipPdfSpace(input, pos);
+        if (pos >= input.length || input[pos] != '[') return false;
+        pos++;
+        int tokens = 0;
+        while (pos < input.length && tokens <= 4) {
+            pos = skipPdfSpace(input, pos);
+            if (pos < input.length && input[pos] == ']') return tokens > 0;
+            if (pos < input.length && input[pos] == '-') pos++;
+            int digits = 0;
+            while (pos < input.length && input[pos] >= '0' && input[pos] <= '9') {
+                pos++;
+                digits++;
+            }
+            if (pos < input.length && input[pos] == '.') {
+                pos++;
+                while (pos < input.length && input[pos] >= '0' && input[pos] <= '9') pos++;
+            }
+            if (digits == 0) return false;
+            tokens++;
+        }
+        return false;
+    }
+
+    private static int skipPdfSpace(byte[] input, int pos) {
+        for (;;) {
+            while (pos < input.length
+                    && (input[pos] == ' ' || input[pos] == '\t' || input[pos] == '\r'
+                            || input[pos] == '\n' || input[pos] == '\f')) {
+                pos++;
+            }
+            if (pos >= input.length || input[pos] != '%') return pos;
+            while (pos < input.length && input[pos] != '\n' && input[pos] != '\r') pos++;
+        }
     }
 
     /**
