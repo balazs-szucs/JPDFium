@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import stirling.software.jpdfium.doc.RepairResult;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.internal.ImageStreamGuards;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -394,10 +395,29 @@ public final class RepairLib {
     /**
      * Validate a /JPXDecode (JPEG2000) stream.
      *
+     * <p>A pure-Java SIZ pre-screen runs first: a codestream declaring more
+     * pixels than the hard render ceiling is reported unreadable without
+     * entering the native decoder, keeping a few-hundred-byte "huge image"
+     * stream from allocating gigabytes inside OpenJPEG before Java ever sees
+     * the dimensions.
+     *
      * @param jpxData raw JPEG2000 bytes
      * @return JSON validation result, or null if OpenJPEG is unavailable
      */
     public static String validateJpxStream(byte[] jpxData) {
+        if (jpxData == null || jpxData.length == 0) return null;
+        var header = ImageStreamGuards.jpxHeader(jpxData);
+        if (header.isPresent()
+                && ImageStreamGuards.jpxExceedsPixelCap(
+                        jpxData, JpdfiumLib.HARD_MAX_RENDER_PIXELS)) {
+            var h = header.get();
+            return "{\"status\":\"unreadable\",\"width\":" + h.width()
+                    + ",\"height\":" + h.height()
+                    + ",\"components\":" + h.components()
+                    + ",\"error\":\"declared image size " + h.width() + "x" + h.height()
+                    + " exceeds the hard ceiling of " + JpdfiumLib.HARD_MAX_RENDER_PIXELS
+                    + " pixels\"}";
+        }
         return PdfiumRuntime.execute(() -> {
             if (jpxData == null || jpxData.length == 0)
                 return null;
@@ -454,10 +474,21 @@ public final class RepairLib {
     /**
      * Re-encode a partially decoded JPEG2000 as raw pixels.
      *
+     * <p>A pure-Java SIZ pre-screen runs first and refuses (null, without
+     * entering the native decoder) streams declaring more pixels than the
+     * hard render ceiling, and streams with subsampled components: the
+     * native interleave indexes every component plane as if it were full
+     * width x height, so a subsampled plane would be read out of bounds.
+     *
      * @param jpxData raw JPEG2000 bytes
      * @return raw pixel bytes (interleaved RGB/Gray/CMYK), or null on failure
      */
     public static byte[] jpxToRaw(byte[] jpxData) {
+        if (jpxData == null || jpxData.length == 0) return null;
+        if (ImageStreamGuards.jpxExceedsPixelCap(jpxData, JpdfiumLib.HARD_MAX_RENDER_PIXELS)
+                || ImageStreamGuards.jpxSubsampled(jpxData)) {
+            return null;
+        }
         return PdfiumRuntime.execute(() -> {
             if (jpxData == null || jpxData.length == 0)
                 return null;
