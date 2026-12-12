@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +22,7 @@
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFNumberTreeObjectHelper.hh>
 #include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/Pipeline.hh>
 #include <qpdf/QPDFTokenizer.hh>
 #include <qpdf/QPDFWriter.hh>
 
@@ -70,15 +72,16 @@ std::string asciiLower(const std::string& in) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return out;
 }
-bool containsAsciiIgnoreCase(const std::string& hay, const std::string& needle) {
-    if (needle.empty()) return false;
-    std::string h = asciiLower(hay);
-    std::string n = asciiLower(needle);
-    return h.find(n) != std::string::npos;
-}
 bool containsAnyLiteral(const std::string& hay, const std::vector<std::string>& lits) {
-    for (const auto& l : lits)
-        if (containsAsciiIgnoreCase(hay, l)) return true;
+    // Lowercase the haystack once, not once per literal: with many redaction
+    // literals and a multi-megabyte XMP text node the per-literal copy made
+    // this O(literals * haystack) in both time and allocations.
+    if (hay.empty() || lits.empty()) return false;
+    const std::string h = asciiLower(hay);
+    for (const auto& l : lits) {
+        if (l.empty()) continue;
+        if (h.find(asciiLower(l)) != std::string::npos) return true;
+    }
     return false;
 }
 
@@ -369,6 +372,36 @@ void walkFormFields(QPDFObjectHandle field, const std::vector<std::string>& lits
 }
 
 #ifdef JPDFIUM_HAS_PUGIXML
+// Bound decoded /Metadata while qpdf streams it, mirroring the XMP-redaction
+// pipeline (jpdfium_advanced.cpp): getStreamData materializes the whole
+// packet first, so a small Flate stream could expand without bound (heap,
+// then an unbounded pugixml parse) before any size check could run.
+constexpr size_t kMaxSanitizeXmpBytes = 8ull * 1024 * 1024;
+
+class LimitedMetaPipeline final : public Pipeline {
+   public:
+    LimitedMetaPipeline(std::string& out, size_t limit)
+        : Pipeline("jpdfium-sanitize-xmp-limit", nullptr), out_(out), limit_(limit) {}
+
+    void write(unsigned char const* data, size_t len) override {
+        if (overflow_) return;
+        if (len > limit_ - out_.size()) {
+            overflow_ = true;
+            out_.clear();
+            throw std::length_error("XMP metadata exceeds limit");
+        }
+        out_.append(reinterpret_cast<char const*>(data), len);
+    }
+
+    void finish() override {}
+    bool overflow() const { return overflow_; }
+
+   private:
+    std::string& out_;
+    size_t limit_;
+    bool overflow_ = false;
+};
+
 // Blank every XML text node and attribute whose value contains a redacted
 // literal (surgical XMP surgery); always replace the Producer claim
 // (carrying the source Producer into a redacted file is a forensic lie).
@@ -538,16 +571,33 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             QPDFObjectHandle meta = trailer.hasKey("/Metadata")
                                         ? trailer.getKey("/Metadata")
                                         : trailer.getKey("/Root").getKey("/Metadata");
-            auto buf = streamData(meta);
-            if (buf) {
-                std::string xml(reinterpret_cast<const char*>(buf->getBuffer()), buf->getSize());
+            std::string xml;
+            bool decoded = false;
+            try {
+                LimitedMetaPipeline pipeline(xml, kMaxSanitizeXmpBytes);
+                decoded = meta.pipeStreamData(&pipeline, nullptr, 0, qpdf_dl_all, true, false) &&
+                          !pipeline.overflow();
+            } catch (...) {
+                decoded = false;  // over the cap or undecodable: drop wholesale below
+            }
+            if (decoded) {
                 scrubXmpXml(xml, lits);
                 auto newBuf = std::make_shared<Buffer>(xml.size());
                 memcpy(newBuf->getBuffer(), xml.data(), xml.size());
                 meta.replaceStreamData(newBuf, QPDFObjectHandle::newNull(),
                                        QPDFObjectHandle::newNull());
-                st.xmpScrubbed = true;
+            } else {
+                // Cannot bound or decode the packet within the cap: removing
+                // /Metadata wholesale is the safe direction for a redactor
+                // (same fallback as the no-pugixml build below).
+                if (trailer.hasKey("/Metadata")) {
+                    trailer.removeKey("/Metadata");
+                } else if (trailer.hasKey("/Root") &&
+                           trailer.getKey("/Root").isDictionary()) {
+                    trailer.getKey("/Root").removeKey("/Metadata");
+                }
             }
+            st.xmpScrubbed = true;
 #else
             trailer.removeKey("/Metadata");
             st.xmpScrubbed = true;  // wholesale
