@@ -3,6 +3,7 @@ package stirling.software.jpdfium.vips;
 import app.photofox.vipsffm.VBlob;
 import app.photofox.vipsffm.VImage;
 import app.photofox.vipsffm.Vips;
+import app.photofox.vipsffm.VipsError;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -106,7 +107,7 @@ public final class VipsImageConverter {
         // Hold on to the semaphore that granted the slot: the bound can be
         // swapped while this encode runs, and releasing to the new semaphore
         // would inflate its limit while waiters stayed parked on the old one.
-        Semaphore held = null;
+        Semaphore held;
         try {
             held = IMAGE_PERMITS;
             if (held != null) held.acquire();
@@ -208,7 +209,6 @@ public final class VipsImageConverter {
      */
     public static byte[] thumbnail(PdfDocument doc, int pageIndex, int maxDimPx, VipsFormat format) {
         PageSize size = doc.page(pageIndex).size();
-        @SuppressWarnings("PMD.UnnecessaryCast") // PageSize.width/height() return float; cast is required
         int longer = (int) Math.max(size.width(), size.height());
         int dpi = (int) Math.max(72.0, Math.round(72.0 * maxDimPx / longer));
         try (PdfPage page = doc.page(pageIndex);
@@ -223,10 +223,14 @@ public final class VipsImageConverter {
     public static byte[] thumbnailImage(Path imagePath, int maxDimPx, VipsFormat format, int quality) {
         VipsAvailability.require(format);
         byte[][] result = new byte[1][];
-        Vips.run(arena -> {
-            VImage thumb = VImage.thumbnail(arena, imagePath.toAbsolutePath().toString(), maxDimPx);
-            result[0] = VipsEncoder.encodeToBlob(thumb, VipsEncodeOptions.builder(format).quality(quality).build()).getBytes();
-        });
+        try {
+            Vips.run(arena -> {
+                VImage thumb = VImage.thumbnail(arena, imagePath.toAbsolutePath().toString(), maxDimPx);
+                result[0] = VipsEncoder.encodeToBlob(thumb, VipsEncodeOptions.builder(format).quality(quality).build()).getBytes();
+            });
+        } catch (VipsError e) {
+            throw new JPDFiumException("libvips failed to thumbnail image: " + e.getMessage(), e);
+        }
         return result[0];
     }
 
@@ -236,11 +240,15 @@ public final class VipsImageConverter {
     public static byte[] thumbnailImage(byte[] imageBytes, int maxDimPx, VipsFormat format, int quality) {
         VipsAvailability.require(format);
         byte[][] result = new byte[1][];
-        Vips.run(arena -> {
-            VBlob blob = VBlob.newFromBytes(arena, imageBytes);
-            VImage thumb = VImage.thumbnailBuffer(arena, blob, maxDimPx);
-            result[0] = VipsEncoder.encodeToBlob(thumb, VipsEncodeOptions.builder(format).quality(quality).build()).getBytes();
-        });
+        try {
+            Vips.run(arena -> {
+                VBlob blob = VBlob.newFromBytes(arena, imageBytes);
+                VImage thumb = VImage.thumbnailBuffer(arena, blob, maxDimPx);
+                result[0] = VipsEncoder.encodeToBlob(thumb, VipsEncodeOptions.builder(format).quality(quality).build()).getBytes();
+            });
+        } catch (VipsError e) {
+            throw new JPDFiumException("libvips failed to thumbnail image: " + e.getMessage(), e);
+        }
         return result[0];
     }
 

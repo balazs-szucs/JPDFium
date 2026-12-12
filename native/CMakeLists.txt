@@ -179,6 +179,10 @@ if(JPDFIUM_USE_PDFIUM)
         set(PDFIUM_LINK_MODE "static")
         set(PDFIUM_LIB "${PDFIUM_STATIC_LIB}")
         message(STATUS "PDFium link mode: static (${PDFIUM_LIB})")
+        file(STRINGS "${PDFIUM_LIB}" _jpdfium_pdfium_icu_init REGEX "u_init_[0-9]+" LIMIT_COUNT 1)
+        string(REGEX MATCH "u_init_([0-9]+)" _jpdfium_pdfium_icu_init "${_jpdfium_pdfium_icu_init}")
+        set(PDFIUM_ICU_MAJOR "${CMAKE_MATCH_1}")
+        unset(_jpdfium_pdfium_icu_init)
     else()
         find_library(PDFIUM_LIB
             NAMES pdfium embedpdf
@@ -195,6 +199,65 @@ if(JPDFIUM_USE_PDFIUM)
         message(STATUS "PDFium link mode: component (${PDFIUM_LIB})")
     endif()
 
+    if(PDFIUM_LINK_MODE STREQUAL "static")
+        set(_jpdfium_single_default ON)
+    else()
+        set(_jpdfium_single_default OFF)
+    endif()
+    option(JPDFIUM_SINGLE_LIBRARY
+        "Link PDFium and every third-party dependency into one bridge library"
+        ${_jpdfium_single_default})
+    if(JPDFIUM_SINGLE_LIBRARY AND NOT PDFIUM_LINK_MODE STREQUAL "static")
+        message(FATAL_ERROR "JPDFIUM_SINGLE_LIBRARY needs the static PDFium prebuild (JPDFIUM_BUILD_MODE=static)")
+    endif()
+    if(DEFINED JPDFIUM_SINGLE_LIBRARY_LAST AND
+       NOT "${JPDFIUM_SINGLE_LIBRARY_LAST}" STREQUAL "${JPDFIUM_SINGLE_LIBRARY}")
+        # pkg-config and find_library cache paths from the previous mode. They
+        # point at shared libraries that a single-library build must not link.
+        get_cmake_property(_jpdfium_cache_vars CACHE_VARIABLES)
+        foreach(_jpdfium_var IN LISTS _jpdfium_cache_vars)
+            if(_jpdfium_var MATCHES "^pkgcfg_" OR _jpdfium_var MATCHES "^JPDFIUM_QPDF_DEP_")
+                unset(${_jpdfium_var} CACHE)
+            endif()
+        endforeach()
+        unset(TURBOJPEG_LIB CACHE)
+        unset(JPDFIUM_TURBOJPEG_STATIC CACHE)
+        unset(JPEG_LIBRARY CACHE)
+        unset(JPEG_LIBRARIES CACHE)
+        unset(JPEG_LIBRARY_RELEASE CACHE)
+        unset(JPEG_LIBRARY_DEBUG CACHE)
+    endif()
+    set(JPDFIUM_SINGLE_LIBRARY_LAST "${JPDFIUM_SINGLE_LIBRARY}" CACHE INTERNAL
+        "Linkage mode used for the cached dependency paths")
+    if(JPDFIUM_SINGLE_LIBRARY)
+        if(NOT PDFIUM_ICU_MAJOR)
+            message(FATAL_ERROR "Could not read the ICU major version from ${PDFIUM_LIB}")
+        endif()
+        set(_jpdfium_icu_data_default
+            "${CMAKE_SOURCE_DIR}/dist/icu-data/icudt${PDFIUM_ICU_MAJOR}l.dat")
+        set(JPDFIUM_ICU_DATA "${_jpdfium_icu_data_default}"
+            CACHE FILEPATH "Trimmed ICU common data embedded into the single bridge library")
+        get_filename_component(_jpdfium_icu_data_name "${JPDFIUM_ICU_DATA}" NAME)
+        if(NOT _jpdfium_icu_data_name STREQUAL "icudt${PDFIUM_ICU_MAJOR}l.dat")
+            # A previous PDFium ICU major leaves a stale cache entry. The data
+            # must match the library we link, so replace it with this major's
+            # default instead of embedding incompatible tables.
+            set(JPDFIUM_ICU_DATA "${_jpdfium_icu_data_default}"
+                CACHE FILEPATH "Trimmed ICU common data embedded into the single bridge library"
+                FORCE)
+        endif()
+        if(NOT EXISTS "${JPDFIUM_ICU_DATA}")
+            message(FATAL_ERROR "Trimmed ICU ${PDFIUM_ICU_MAJOR} data not found at ${JPDFIUM_ICU_DATA}")
+        endif()
+        if(MSVC)
+            set(CMAKE_FIND_LIBRARY_SUFFIXES .lib)
+            set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+        else()
+            set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
+        endif()
+        message(STATUS "Single library: PDFium ICU ${PDFIUM_ICU_MAJOR}, data ${JPDFIUM_ICU_DATA}")
+    endif()
+
     add_library(jpdfium SHARED
         bridge/src/jpdfium_document.cpp
         bridge/src/jpdfium_render.cpp
@@ -202,6 +265,8 @@ if(JPDFIUM_USE_PDFIUM)
         bridge/src/jpdfium_redact.cpp bridge/src/jpdfium_redact_audit.cpp bridge/src/jpdfium_redact_fission.cpp bridge/src/jpdfium_redact_fonts.cpp bridge/src/jpdfium_redact_image.cpp bridge/src/jpdfium_redact_pattern.cpp bridge/src/jpdfium_redact_text.cpp
         bridge/src/jpdfium_advanced.cpp
         bridge/src/jpdfium_image.cpp
+        bridge/src/jpdfium_color.cpp
+        bridge/src/jpdfium_pdfx.cpp
         bridge/src/jpdfium_repair.cpp
         bridge/src/jpdfium_qpdf.cpp
         bridge/src/jpdfium_qpdf_sanitize.cpp
@@ -222,6 +287,16 @@ if(JPDFIUM_USE_PDFIUM)
     else()
         target_compile_options(jpdfium PRIVATE -Wall -Wextra -Wpedantic -Werror
                                -Wno-ignored-qualifiers)
+        # Reproducible builds: strip absolute source paths from __FILE__/
+        # debug info so identical inputs produce identical binaries anywhere.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(jpdfium PRIVATE
+                "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+                "-ffile-prefix-map=${CMAKE_BINARY_DIR}=.")
+        endif()
+    endif()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT APPLE)
+        target_compile_options(jpdfium PRIVATE -fno-gnu-unique)
     endif()
 
     # Size/perf: only JPDFIUM_EXPORT symbols leave the bridge, and the linker
@@ -252,7 +327,9 @@ if(JPDFIUM_USE_PDFIUM)
         # any pdfium-internal symbol not directly referenced by the bridge,
         # including FPDF_* exports the JVM resolves via dlsym at runtime.
         if(APPLE)
-            target_link_options(jpdfium PRIVATE "-Wl,-force_load,${PDFIUM_LIB}")
+            target_link_options(jpdfium PRIVATE "-Wl,-force_load,${PDFIUM_LIB}"
+                "-Wl,-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/bridge/jpdfium.exports")
+            set_property(TARGET jpdfium APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bridge/jpdfium.exports")
         elseif(MSVC)
             target_link_options(jpdfium PRIVATE "/WHOLEARCHIVE:${PDFIUM_LIB}")
             target_link_libraries(jpdfium PRIVATE "${PDFIUM_LIB}")
@@ -276,6 +353,16 @@ if(JPDFIUM_USE_PDFIUM)
         # get transitively via libpdfium.so's NEEDED entries.
         if(UNIX AND NOT APPLE)
             target_link_libraries(jpdfium PRIVATE pthread ${CMAKE_DL_LIBS} m)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                execute_process(
+                    COMMAND ${CMAKE_CXX_COMPILER} --rtlib=compiler-rt --print-libgcc-file-name
+                    OUTPUT_VARIABLE _jpdfium_clang_builtins
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET)
+                if(_jpdfium_clang_builtins AND EXISTS "${_jpdfium_clang_builtins}")
+                    target_link_options(jpdfium PRIVATE "--rtlib=compiler-rt" "--unwindlib=libgcc")
+                endif()
+            endif()
         endif()
         if(APPLE)
             target_link_libraries(jpdfium PRIVATE "-framework CoreFoundation"
@@ -285,6 +372,30 @@ if(JPDFIUM_USE_PDFIUM)
         endif()
     else()
         target_link_libraries(jpdfium PRIVATE "${PDFIUM_LIB}")
+    endif()
+
+    # Optional TurboJPEG: powers the FULL flatten DCT embed. Without it the
+    # bridge falls back to the raw bitmap embed.
+    find_path(TURBOJPEG_INCLUDE turbojpeg.h HINTS /opt/homebrew/include /usr/local/include)
+    find_library(TURBOJPEG_LIB NAMES turbojpeg libturbojpeg)
+    set(_jpdfium_turbojpeg_archive "${TURBOJPEG_LIB}")
+    if(JPDFIUM_SINGLE_LIBRARY)
+        # Reuse of a component build directory leaves TURBOJPEG_LIB pointing
+        # at the shared library. Discover the static archive under a separate
+        # cache key so this configuration links only static code.
+        find_library(JPDFIUM_TURBOJPEG_STATIC NAMES turbojpeg libturbojpeg)
+        set(_jpdfium_turbojpeg_archive "${JPDFIUM_TURBOJPEG_STATIC}")
+    endif()
+    if(TURBOJPEG_INCLUDE AND _jpdfium_turbojpeg_archive)
+        target_include_directories(jpdfium PRIVATE "${TURBOJPEG_INCLUDE}")
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_TURBOJPEG=1)
+        if(NOT JPDFIUM_SINGLE_LIBRARY)
+            target_link_libraries(jpdfium PRIVATE "${_jpdfium_turbojpeg_archive}")
+        endif()
+        if(WIN32 AND VCPKG_TARGET_TRIPLET MATCHES "-jpdfium$")
+            find_library(SPNG_LIB NAMES spng_static spng libspng REQUIRED)
+            target_link_libraries(jpdfium PRIVATE "${SPNG_LIB}")
+        endif()
     endif()
 
     find_program(CARGO_CMD cargo)
@@ -306,9 +417,13 @@ if(JPDFIUM_USE_PDFIUM)
     endif()
     if(NOT EXISTS "${RUST_LIB}")
         message(STATUS "Building Rust static library...")
+        # Use the project wrapper, not the bare cargo found above. The wrapper
+        # validates cargo (OSS-Fuzz images ship a broken /usr/local/bin/cargo
+        # shim), installs the pinned toolchain if needed, and handles cross
+        # targets. Calling cargo directly made the ClusterFuzzLite build fail
+        # before it could recover.
         execute_process(
-            COMMAND ${CARGO_CMD} build --release
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/rust"
+            COMMAND bash "${CMAKE_SOURCE_DIR}/build-rust.sh"
             RESULT_VARIABLE RUST_BUILD_RESULT)
         if(NOT RUST_BUILD_RESULT EQUAL 0)
             message(FATAL_ERROR
@@ -367,10 +482,21 @@ if(JPDFIUM_USE_PDFIUM)
     elseif(WIN32)
         # Rust crates link these via #[link] / #pragma comment, but staticlibs
         # need them at the consumer level. ws2_32 (sockets), userenv (env vars),
-        # bcrypt + ncrypt (crypto), advapi32 (registry), ntdll (low-level).
+        # bcrypt + ncrypt (crypto), advapi32 (registry), ntdll (low-level),
+        # synchronization (WaitOnAddress/WakeByAddress* used by Rust's futex).
         target_link_libraries(jpdfium PRIVATE
             ws2_32 userenv bcrypt ncrypt advapi32 ntdll)
+        # Rust's futex uses WaitOnAddress/WakeByAddress*, which live in the
+        # synchronization import library on MSVC.
+        if(MSVC)
+            target_link_libraries(jpdfium PRIVATE synchronization)
+        endif()
     endif()
+    # The Rust archive is linked via -force_load/--whole-archive or
+    # /WHOLEARCHIVE, which CMake does not treat as a file dependency. Without
+    # this, changing the Rust code can leave a stale libjpdfium that still has
+    # the previous staticlib baked in.
+    set_property(TARGET jpdfium APPEND PROPERTY LINK_DEPENDS "${RUST_LIB}")
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_RUST)
     message(STATUS "Rust integration: lopdf + zopfli + oxipng + fast_image_resize")
     message(STATUS "  Rust lib: ${RUST_LIB}")
@@ -387,6 +513,9 @@ if(JPDFIUM_USE_PDFIUM)
                 "C:/ProgramData/chocolatey/bin"
         )
     endif()
+    if(WIN32 AND VCPKG_TARGET_TRIPLET MATCHES "-jpdfium$")
+        set(PKG_CONFIG_ARGN "--static" CACHE STRING "" FORCE)
+    endif()
     find_package(PkgConfig REQUIRED)
 
     # PCRE2 - JIT-compiled regex for pattern matching. The redaction engine
@@ -397,16 +526,39 @@ if(JPDFIUM_USE_PDFIUM)
     pkg_check_modules(PCRE2_32 REQUIRED IMPORTED_TARGET libpcre2-32)
     target_link_libraries(jpdfium PRIVATE PkgConfig::PCRE2_32)
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_PCRE2)
+    if(JPDFIUM_SINGLE_LIBRARY AND WIN32)
+        target_compile_definitions(jpdfium PRIVATE PCRE2_STATIC)
+    endif()
 
     # FreeType - font extraction, classification, width repair
-    find_package(Freetype REQUIRED)
-    target_link_libraries(jpdfium PRIVATE Freetype::Freetype)
+    if(JPDFIUM_SINGLE_LIBRARY)
+        pkg_check_modules(FREETYPE_HEADERS REQUIRED freetype2)
+        target_include_directories(jpdfium PRIVATE ${FREETYPE_HEADERS_INCLUDE_DIRS})
+    else()
+        find_package(Freetype REQUIRED)
+        target_link_libraries(jpdfium PRIVATE Freetype::Freetype)
+    endif()
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_FREETYPE)
 
-    # HarfBuzz - text shaping + hb-subset for font subsetting
-    pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz harfbuzz-subset)
-    target_link_libraries(jpdfium PRIVATE PkgConfig::HARFBUZZ)
-    target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
+    # HarfBuzz - text shaping + hb-subset for font subsetting.
+    # `rust` swaps those calls for harfrust (shaping) and skera (subsetting),
+    # both pure Rust, dropping the static libharfbuzz/libharfbuzz-subset link
+    # on macOS/Linux and the two DLLs on Windows. Kept selectable for A/B.
+    set(JPDFIUM_HARFBUZZ_BACKEND "system" CACHE STRING
+        "HarfBuzz backend: system (libharfbuzz) or rust (harfrust + skera)")
+    set_property(CACHE JPDFIUM_HARFBUZZ_BACKEND PROPERTY STRINGS system rust)
+    if(JPDFIUM_HARFBUZZ_BACKEND STREQUAL "rust")
+        target_compile_definitions(jpdfium PRIVATE
+            JPDFIUM_HAS_HARFBUZZ JPDFIUM_HAS_RUST_HARFBUZZ)
+    elseif(JPDFIUM_SINGLE_LIBRARY)
+        pkg_check_modules(HARFBUZZ REQUIRED harfbuzz harfbuzz-subset)
+        target_include_directories(jpdfium PRIVATE ${HARFBUZZ_INCLUDE_DIRS})
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
+    else()
+        pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz harfbuzz-subset)
+        target_link_libraries(jpdfium PRIVATE PkgConfig::HARFBUZZ)
+        target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_HARFBUZZ)
+    endif()
 
     # ICU4C - Unicode normalization, BiDi, sentence segmentation. All of those
     # live in libicuuc: the bridge references u_init, u_setDataDirectory and the
@@ -415,8 +567,31 @@ if(JPDFIUM_USE_PDFIUM)
     # dylibs) and the bundler then copied - about 2.6 MB per darwin bundle for
     # no symbols. Linux and Windows already dropped it; with lld and MSVC the
     # unused library never reaches the load commands.
-    pkg_check_modules(ICU REQUIRED IMPORTED_TARGET icu-uc)
-    target_link_libraries(jpdfium PRIVATE PkgConfig::ICU)
+    if(JPDFIUM_SINGLE_LIBRARY)
+        pkg_check_modules(ICU REQUIRED icu-uc)
+        string(REGEX MATCH "^[0-9]+" _jpdfium_icu_header_major "${ICU_VERSION}")
+        if(NOT _jpdfium_icu_header_major STREQUAL PDFIUM_ICU_MAJOR)
+            message(FATAL_ERROR
+                "ICU headers are version ${ICU_VERSION} but PDFium bundles ICU ${PDFIUM_ICU_MAJOR}; "
+                "point PKG_CONFIG_PATH at ICU ${PDFIUM_ICU_MAJOR} headers")
+        endif()
+        target_include_directories(jpdfium PRIVATE ${ICU_INCLUDE_DIRS})
+        target_compile_definitions(jpdfium PRIVATE U_STATIC_IMPLEMENTATION JPDFIUM_EMBEDDED_ICU_DATA)
+        set(_jpdfium_icu_data_cpp "${CMAKE_CURRENT_BINARY_DIR}/jpdfium_icu_data.cpp")
+        add_custom_command(
+            OUTPUT "${_jpdfium_icu_data_cpp}"
+            COMMAND ${CMAKE_COMMAND}
+                -DINPUT=${JPDFIUM_ICU_DATA}
+                -DOUTPUT=${_jpdfium_icu_data_cpp}
+                -P ${CMAKE_SOURCE_DIR}/cmake/embed-icu-data.cmake
+            DEPENDS "${JPDFIUM_ICU_DATA}" "${CMAKE_SOURCE_DIR}/cmake/embed-icu-data.cmake"
+            COMMENT "Embedding ICU data ${JPDFIUM_ICU_DATA}"
+            VERBATIM)
+        target_sources(jpdfium PRIVATE "${_jpdfium_icu_data_cpp}")
+    else()
+        pkg_check_modules(ICU REQUIRED IMPORTED_TARGET icu-uc)
+        target_link_libraries(jpdfium PRIVATE PkgConfig::ICU)
+    endif()
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_ICU)
 
     # qpdf - PDF structure manipulation, stream replacement
@@ -426,10 +601,108 @@ if(JPDFIUM_USE_PDFIUM)
     # target to C++20 (last -std= wins). Strip it and keep gnu++23.
     string(REGEX REPLACE "-std=[^ ;]+" "" QPDF_CFLAGS_OTHER "${QPDF_CFLAGS_OTHER}")
     target_include_directories(jpdfium PRIVATE ${QPDF_INCLUDE_DIRS})
-    target_link_directories(jpdfium PRIVATE ${QPDF_LIBRARY_DIRS})
-    target_link_libraries(jpdfium PRIVATE ${QPDF_LIBRARIES})
+    if(JPDFIUM_SINGLE_LIBRARY)
+        if(APPLE)
+            set(_jpdfium_system_libs c c++ m z iconv pthread)
+        elseif(WIN32)
+            set(_jpdfium_system_libs advapi32 bcrypt crypt32 kernel32 user32 ws2_32)
+        else()
+            set(_jpdfium_system_libs c m dl rt pthread stdc++ gcc_s)
+        endif()
+        foreach(_jpdfium_qpdf_dep IN LISTS QPDF_STATIC_LIBRARIES)
+            if(_jpdfium_qpdf_dep STREQUAL "jpeg")
+                continue()
+            endif()
+            if(_jpdfium_qpdf_dep IN_LIST _jpdfium_system_libs)
+                target_link_libraries(jpdfium PRIVATE ${_jpdfium_qpdf_dep})
+                continue()
+            endif()
+            find_library(JPDFIUM_QPDF_DEP_${_jpdfium_qpdf_dep}
+                NAMES ${_jpdfium_qpdf_dep} lib${_jpdfium_qpdf_dep}
+                HINTS ${QPDF_STATIC_LIBRARY_DIRS})
+            if(JPDFIUM_QPDF_DEP_${_jpdfium_qpdf_dep})
+                target_link_libraries(jpdfium PRIVATE "${JPDFIUM_QPDF_DEP_${_jpdfium_qpdf_dep}}")
+            else()
+                message(FATAL_ERROR
+                    "JPDFIUM_SINGLE_LIBRARY needs the static archive for qpdf dependency "
+                    "'${_jpdfium_qpdf_dep}', but find_library found none")
+            endif()
+        endforeach()
+    else()
+        target_link_directories(jpdfium PRIVATE ${QPDF_LIBRARY_DIRS})
+        target_link_libraries(jpdfium PRIVATE ${QPDF_LIBRARIES})
+    endif()
     target_compile_options(jpdfium PRIVATE ${QPDF_CFLAGS_OTHER})
     target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_QPDF)
+
+    # Pl_DCT's jpeg_set_quality callback needs libjpeg symbols directly.
+    find_package(JPEG REQUIRED)
+    if(JPDFIUM_SINGLE_LIBRARY)
+        if(TURBOJPEG_INCLUDE AND _jpdfium_turbojpeg_archive)
+            set(_jpdfium_jpeg_archive "${_jpdfium_turbojpeg_archive}")
+        elseif(CMAKE_BUILD_TYPE MATCHES "Debug" AND JPEG_LIBRARY_DEBUG)
+            set(_jpdfium_jpeg_archive "${JPEG_LIBRARY_DEBUG}")
+        elseif(JPEG_LIBRARY_RELEASE)
+            set(_jpdfium_jpeg_archive "${JPEG_LIBRARY_RELEASE}")
+        else()
+            list(GET JPEG_LIBRARIES 0 _jpdfium_jpeg_archive)
+        endif()
+        if(NOT _jpdfium_jpeg_archive OR
+           _jpdfium_jpeg_archive STREQUAL "optimized" OR _jpdfium_jpeg_archive STREQUAL "debug")
+            message(FATAL_ERROR
+                "JPDFIUM_SINGLE_LIBRARY could not determine a static JPEG archive; "
+                "JPEG_LIBRARIES=${JPEG_LIBRARIES}")
+        endif()
+        if(CMAKE_OSX_ARCHITECTURES)
+            set(_jpdfium_partial_link_flags "")
+            foreach(_jpdfium_arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+                list(APPEND _jpdfium_partial_link_flags -arch "${_jpdfium_arch}")
+            endforeach()
+        elseif(CMAKE_CXX_COMPILER_TARGET)
+            set(_jpdfium_partial_link_flags "--target=${CMAKE_CXX_COMPILER_TARGET}")
+        else()
+            set(_jpdfium_partial_link_flags "")
+        endif()
+        if(MSVC)
+            find_program(JPDFIUM_LLVM_NM NAMES llvm-nm HINTS "$ENV{ProgramFiles}/LLVM/bin" REQUIRED)
+            find_program(JPDFIUM_LLVM_OBJCOPY NAMES llvm-objcopy HINTS "$ENV{ProgramFiles}/LLVM/bin" REQUIRED)
+            set(_jpdfium_nm "${JPDFIUM_LLVM_NM}")
+            set(_jpdfium_objcopy "${JPDFIUM_LLVM_OBJCOPY}")
+            set(_jpdfium_jpeg_object "${CMAKE_CURRENT_BINARY_DIR}/jpdfium_jpeg.lib")
+        else()
+            set(_jpdfium_nm "${CMAKE_NM}")
+            set(_jpdfium_objcopy "${CMAKE_OBJCOPY}")
+            set(_jpdfium_jpeg_object "${CMAKE_CURRENT_BINARY_DIR}/jpdfium_jpeg${CMAKE_CXX_OUTPUT_EXTENSION}")
+        endif()
+        add_custom_command(
+            OUTPUT "${_jpdfium_jpeg_object}"
+            COMMAND ${CMAKE_COMMAND}
+                -DARCHIVE=${_jpdfium_jpeg_archive}
+                -DOUTPUT=${_jpdfium_jpeg_object}
+                -DCXX=${CMAKE_CXX_COMPILER}
+                "-DFLAGS=${_jpdfium_partial_link_flags}"
+                -DNM=${_jpdfium_nm}
+                -DOBJCOPY=${_jpdfium_objcopy}
+                -DAPPLE=${APPLE}
+                -DMSVC=${MSVC}
+                "-DKEEP_REGEX=^_?(jpeg_|tj)"
+                "-DDROP_REGEX=^_?jpeg_(simd_|idct_|fdct_)"
+                -P ${CMAKE_SOURCE_DIR}/cmake/localize-static-archive.cmake
+            DEPENDS "${_jpdfium_jpeg_archive}" "${CMAKE_SOURCE_DIR}/cmake/localize-static-archive.cmake"
+            COMMENT "Localizing libjpeg internals from ${_jpdfium_jpeg_archive}"
+            VERBATIM)
+        if(MSVC)
+            add_custom_target(jpdfium_jpeg DEPENDS "${_jpdfium_jpeg_object}")
+            add_dependencies(jpdfium jpdfium_jpeg)
+            target_link_libraries(jpdfium PRIVATE "${_jpdfium_jpeg_object}")
+        else()
+            set_source_files_properties("${_jpdfium_jpeg_object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+            target_sources(jpdfium PRIVATE "${_jpdfium_jpeg_object}")
+        endif()
+        target_include_directories(jpdfium PRIVATE ${JPEG_INCLUDE_DIRS})
+    else()
+        target_link_libraries(jpdfium PRIVATE JPEG::JPEG)
+    endif()
     # Silence qpdf's PointerHolder transition #warning (treated as error by
     # CMAKE_COMPILE_WARNING_AS_ERROR). The bridge uses the modern
     # std::shared_ptr qpdf API (e.g. QPDFWriter::getBufferSharedPointer) and
@@ -604,6 +877,74 @@ if(JPDFIUM_USE_PDFIUM)
         # The bridge sources gate Skia paths on #ifdef JPDFIUM_HAS_SKIA.
         target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAS_SKIA=1)
     endif()
+
+    # DeviceCMYK support is probed from the PDFium header, not with
+    # check_symbol_exists: that macro links a test executable, and the PDFium
+    # library is not linked at configure time. The prebuilt tarball ships the
+    # header and the library together, so a declaration in fpdf_edit.h means
+    # the symbol is available. jpdfium_color.cpp gates those paths on the
+    # definitions below and reports the outcome through
+    # jpdfium_color_capabilities().
+    set(JPDFIUM_FPDF_EDIT_HEADER "${PDFIUM_INCLUDE_DIR}/fpdf_edit.h")
+    set(JPDFIUM_EPDF_EDIT_HEADER "${PDFIUM_INCLUDE_DIR}/epdf_edit.h")
+    if(EXISTS "${JPDFIUM_FPDF_EDIT_HEADER}")
+        file(READ "${JPDFIUM_FPDF_EDIT_HEADER}" JPDFIUM_EDIT_CONTENT)
+        # EmbedPDF keeps its additions in epdf_edit.h on newer revisions and
+        # folds them into fpdf_edit.h in older/prebuilt headers. Read both.
+        if(EXISTS "${JPDFIUM_EPDF_EDIT_HEADER}")
+            file(READ "${JPDFIUM_EPDF_EDIT_HEADER}" JPDFIUM_EPDF_CONTENT)
+            string(APPEND JPDFIUM_EDIT_CONTENT "\n${JPDFIUM_EPDF_CONTENT}")
+            unset(JPDFIUM_EPDF_CONTENT)
+        endif()
+
+        # The CMYK setters alone are not enough: without the colour-space probe
+        # the converter cannot tell DeviceCMYK from ICC/spot/pattern colours,
+        # and without FPDFFormObj_MarkDirty edits inside form XObjects are
+        # silently discarded by FPDFPage_GenerateContent().
+        foreach(cmyk_symbol
+                FPDFPageObj_SetFillColorCMYK
+                FPDFPageObj_GetFillColorCMYK
+                FPDFPageObj_SetStrokeColorCMYK
+                FPDFPageObj_GetStrokeColorCMYK
+                FPDFPageObj_GetFillColorSpace
+                FPDFPageObj_GetStrokeColorSpace
+                FPDFFormObj_MarkDirty
+                FPDFFormObj_GetObjectNumber
+                FPDFImageObj_HasTransparency
+                FPDFPageObj_GetFillColorComponents
+                FPDFPageObj_GetStrokeColorComponents
+                FPDFPageObj_GetFillColorIccProfile
+                FPDFPageObj_GetStrokeColorIccProfile)
+            string(FIND "${JPDFIUM_EDIT_CONTENT}" "${cmyk_symbol}" JPDFIUM_CMYK_VECTOR_POS)
+            if(JPDFIUM_CMYK_VECTOR_POS LESS 0)
+                set(JPDFIUM_CMYK_VECTOR_MISSING "${JPDFIUM_CMYK_VECTOR_MISSING} ${cmyk_symbol}")
+            endif()
+        endforeach()
+
+        if(NOT JPDFIUM_CMYK_VECTOR_MISSING)
+            message(STATUS "CMYK check: page-object accessors, colour-space probe and form dirty marker found (vector CMYK enabled)")
+            target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAVE_CMYK_API=1)
+        else()
+            message(STATUS "CMYK check: missing${JPDFIUM_CMYK_VECTOR_MISSING} (vector CMYK unavailable)")
+        endif()
+        unset(JPDFIUM_CMYK_VECTOR_MISSING)
+        unset(JPDFIUM_CMYK_VECTOR_POS)
+
+        # EPDFImageObj_SetJpeg (EmbedPDF fork extension) embeds a raw JPEG
+        # buffer as a page-object image; it is the only public route to a
+        # 4-component DeviceCMYK image XObject.
+        string(FIND "${JPDFIUM_EDIT_CONTENT}" "EPDFImageObj_SetJpeg" JPDFIUM_CMYK_IMAGE_POS)
+        if(JPDFIUM_CMYK_IMAGE_POS GREATER -1)
+            message(STATUS "CMYK check: EPDFImageObj_SetJpeg found (CMYK image conversion enabled)")
+            target_compile_definitions(jpdfium PRIVATE JPDFIUM_HAVE_EPDF_JPEG=1)
+        else()
+            message(STATUS "CMYK check: EPDFImageObj_SetJpeg not found (CMYK image conversion unavailable)")
+        endif()
+
+        unset(JPDFIUM_EDIT_CONTENT)
+    endif()
+    unset(JPDFIUM_FPDF_EDIT_HEADER)
+    unset(JPDFIUM_EPDF_EDIT_HEADER)
 endif()
 
 if(JPDFIUM_BUILD_TESTS)
@@ -659,6 +1000,12 @@ if(JPDFIUM_BUILD_TESTS)
         target_compile_options(registry_cost PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME registry_cost COMMAND registry_cost)
+    add_executable(staging_publish bridge/tests/staging_publish.cpp)
+    target_include_directories(staging_publish PRIVATE bridge/include bridge/src)
+    if(NOT MSVC)
+        target_compile_options(staging_publish PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME staging_publish COMMAND staging_publish)
     # Test environment. ENVIRONMENT is a whole-property value, so every
     # contributor has to append here: setting it twice silently drops the first
     # assignment, which previously cost the component-build library path as soon
@@ -702,11 +1049,33 @@ if(JPDFIUM_BUILD_FUZZERS)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "JPDFIUM_BUILD_FUZZERS requires Clang (-fsanitize=fuzzer)")
     endif()
+    # Match the fuzzer sanitizer set to the build's configured sanitizers.
+    # ClusterFuzzLite builds ASan only and its bad-build check rejects a binary
+    # that also contains UBSan; the GitHub job still requests both.
+    set(JPDFIUM_FUZZ_SANITIZE "${JPDFIUM_SANITIZE}")
+    if(NOT JPDFIUM_FUZZ_SANITIZE)
+        set(JPDFIUM_FUZZ_SANITIZE "address")
+    endif()
+
+    # The libFuzzer convention for fuzz-only limits; the bridge uses it to
+    # shrink kMaxInMemorySaveBytes under the fuzzer's RSS limit.
+    if(JPDFIUM_USE_PDFIUM)
+        target_compile_definitions(jpdfium PRIVATE FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
+        # Instrument the bridge itself, not only the tiny harness. Without
+        # this, libFuzzer sees almost no coverage from the PDF parser and
+        # mutation is effectively blind. Do not add fuzzer-no-link when the
+        # ordinary native tests are enabled: they link the same objects without
+        # the libFuzzer runtime and would fail with unresolved coverage hooks.
+        if(NOT JPDFIUM_BUILD_TESTS)
+            target_compile_options(jpdfium PRIVATE -fsanitize=fuzzer-no-link
+                                   -fno-omit-frame-pointer)
+        endif()
+    endif()
     add_executable(jpdfium_fuzz bridge/fuzz/jpdfium_fuzz.cpp)
     target_include_directories(jpdfium_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_fuzz PRIVATE -fsanitize=fuzzer,address,undefined
+    target_compile_options(jpdfium_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
                            -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(jpdfium_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
     if(JPDFIUM_USE_PDFIUM)
         target_link_libraries(jpdfium_fuzz PRIVATE jpdfium)
         if(PDFIUM_LINK_MODE STREQUAL "component")
@@ -718,9 +1087,9 @@ if(JPDFIUM_BUILD_FUZZERS)
 
     add_executable(jpdfium_lifecycle_fuzz bridge/fuzz/jpdfium_lifecycle_fuzz.cpp)
     target_include_directories(jpdfium_lifecycle_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_lifecycle_fuzz PRIVATE -fsanitize=fuzzer,address,undefined
+    target_compile_options(jpdfium_lifecycle_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
                            -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_lifecycle_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(jpdfium_lifecycle_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
     if(JPDFIUM_USE_PDFIUM)
         target_link_libraries(jpdfium_lifecycle_fuzz PRIVATE jpdfium)
         if(PDFIUM_LINK_MODE STREQUAL "component")
@@ -729,6 +1098,81 @@ if(JPDFIUM_BUILD_FUZZERS)
     else()
         target_link_libraries(jpdfium_lifecycle_fuzz PRIVATE jpdfium_stub)
     endif()
+
+    add_executable(jpdfium_codec_fuzz bridge/fuzz/jpdfium_codec_fuzz.cpp)
+    target_include_directories(jpdfium_codec_fuzz PRIVATE bridge/include)
+    target_compile_options(jpdfium_codec_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_codec_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(jpdfium_codec_fuzz PRIVATE jpdfium)
+        if(PDFIUM_LINK_MODE STREQUAL "component")
+            target_link_options(jpdfium_codec_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+        endif()
+    else()
+        target_link_libraries(jpdfium_codec_fuzz PRIVATE jpdfium_stub)
+    endif()
+
+    add_executable(jpdfium_font_fuzz bridge/fuzz/jpdfium_font_fuzz.cpp)
+    target_include_directories(jpdfium_font_fuzz PRIVATE bridge/include)
+    target_compile_options(jpdfium_font_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_font_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(jpdfium_font_fuzz PRIVATE jpdfium)
+        if(PDFIUM_LINK_MODE STREQUAL "component")
+            target_link_options(jpdfium_font_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+        endif()
+    else()
+        target_link_libraries(jpdfium_font_fuzz PRIVATE jpdfium_stub)
+    endif()
+
+    add_executable(jpdfium_stream_fuzz bridge/fuzz/jpdfium_stream_fuzz.cpp)
+    target_include_directories(jpdfium_stream_fuzz PRIVATE bridge/include)
+    target_compile_options(jpdfium_stream_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_stream_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(jpdfium_stream_fuzz PRIVATE jpdfium)
+        if(PDFIUM_LINK_MODE STREQUAL "component")
+            target_link_options(jpdfium_stream_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+        endif()
+    else()
+        target_link_libraries(jpdfium_stream_fuzz PRIVATE jpdfium_stub)
+    endif()
+
+    add_executable(jpdfium_filter_fuzz bridge/fuzz/jpdfium_filter_fuzz.cpp)
+    target_include_directories(jpdfium_filter_fuzz PRIVATE bridge/include)
+    target_compile_options(jpdfium_filter_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_filter_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(jpdfium_filter_fuzz PRIVATE jpdfium)
+        if(PDFIUM_LINK_MODE STREQUAL "component")
+            target_link_options(jpdfium_filter_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+        endif()
+    else()
+        target_link_libraries(jpdfium_filter_fuzz PRIVATE jpdfium_stub)
+    endif()
+
+    # Feature-level targets keep document mutation and redaction paths out of
+    # the parser target: split/merge/crop/sanitize and redaction/metadata each
+    # get a dedicated corpus and crash artifact.
+    foreach(feature_target IN ITEMS jpdfium_document_ops_fuzz jpdfium_redact_fuzz)
+        add_executable(${feature_target} bridge/fuzz/${feature_target}.cpp)
+        target_include_directories(${feature_target} PRIVATE bridge/include)
+        target_compile_options(${feature_target} PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+                               -fno-omit-frame-pointer -g)
+        target_link_options(${feature_target} PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
+        if(JPDFIUM_USE_PDFIUM)
+            target_link_libraries(${feature_target} PRIVATE jpdfium)
+            if(PDFIUM_LINK_MODE STREQUAL "component")
+                target_link_options(${feature_target} PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+            endif()
+        else()
+            target_link_libraries(${feature_target} PRIVATE jpdfium_stub)
+        endif()
+    endforeach()
 endif()
 
 # Install target

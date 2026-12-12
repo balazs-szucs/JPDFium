@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.text;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.TextPageBindings;
@@ -32,8 +33,13 @@ public final class PdfBoundedText {
         MemorySegment textPage;
         try {
             textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-        } catch (Throwable t) { return ""; }
-        if (textPage.equals(MemorySegment.NULL)) return "";
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to load text page", t);
+        }
+        if (textPage.equals(MemorySegment.NULL)) {
+            throw new JPDFiumException("Failed to load text page");
+        }
 
         try {
             return extractFromTextPage(textPage, left, top, right, bottom);
@@ -60,7 +66,10 @@ public final class PdfBoundedText {
                     textPage, left, top, right, bottom, buf, charCount + 1);
             if (written <= 0) return "";
             return FfmHelper.fromWideString(buf, (long) written * 2);
-        } catch (Throwable t) { return ""; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to extract bounded text", t);
+        }
     }
 
     /**
@@ -70,14 +79,22 @@ public final class PdfBoundedText {
         MemorySegment textPage;
         try {
             textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-        } catch (Throwable t) { return ""; }
-        if (textPage.equals(MemorySegment.NULL)) return "";
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to load text page", t);
+        }
+        if (textPage.equals(MemorySegment.NULL)) {
+            throw new JPDFiumException("Failed to load text page");
+        }
 
         try (Arena arena = Arena.ofConfined()) {
             int charCount;
             try {
                 charCount = (int) TextPageBindings.FPDFText_CountChars.invokeExact(textPage);
-            } catch (Throwable t) { return ""; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("Failed to count text characters", t);
+            }
             if (charCount <= 0) return "";
 
             MemorySegment buf = arena.allocate((long) (charCount + 1) * 2);
@@ -85,7 +102,10 @@ public final class PdfBoundedText {
             try {
                 written = (int) TextPageBindings.FPDFText_GetText.invokeExact(
                         textPage, 0, charCount, buf);
-            } catch (Throwable t) { return ""; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("Failed to extract page text", t);
+            }
             if (written <= 0) return "";
             return FfmHelper.fromWideString(buf, (long) written * 2);
         } finally {

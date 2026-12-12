@@ -3,6 +3,7 @@ package stirling.software.jpdfium.vips;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.internal.ImageCodecs;
 import stirling.software.jpdfium.internal.PixelFormat;
 import stirling.software.jpdfium.internal.RenderedPageView;
@@ -122,6 +123,17 @@ class VipsDecoderTest {
         byte[] thumbFromBytes = VipsImageConverter.thumbnailImage(png, 32, VipsFormat.PNG, 85);
         assertNotNull(thumbFromBytes);
         assertTrue(thumbFromBytes.length > 0);
+    }
+
+    @Test
+    void corruptImageThrowsTypedJpdfiumException() {
+        assumeVips();
+        byte[] garbage = "not an image at all".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        JPDFiumException error = assertThrows(JPDFiumException.class, () -> VipsDecoder.decodeToRgba(garbage));
+        assertTrue(error.getCause() instanceof app.photofox.vipsffm.VipsError,
+                "native cause must be preserved, got: " + error.getCause());
+        assertThrows(JPDFiumException.class,
+                () -> VipsImageConverter.thumbnailImage(garbage, 32, VipsFormat.PNG, 85));
     }
 
     @Test

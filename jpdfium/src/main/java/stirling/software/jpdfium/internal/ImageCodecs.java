@@ -7,9 +7,11 @@ import java.awt.image.DataBufferInt;
 import java.awt.image.SinglePixelPackedSampleModel;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -40,6 +42,15 @@ public final class ImageCodecs {
         static final ImageCodec CODEC = load();
     }
 
+    /** A configured image guard rejected the input; never fall back past it. */
+    private static final class ImageLimitException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        ImageLimitException(String message) {
+            super(message);
+        }
+    }
+
     private ImageCodecs() {}
 
     private static ImageCodec load() {
@@ -65,6 +76,9 @@ public final class ImageCodecs {
 
     /** Decode every frame of an image file (multi-page TIFF/GIF support, codec, ImageIO fallback). */
     public static List<byte[]> decodeFrames(Path path) throws IOException {
+        if (limitsActive() && path.getFileSystem() == FileSystems.getDefault()) {
+            checkPathImageLimits(path);
+        }
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
@@ -86,6 +100,8 @@ public final class ImageCodecs {
                 }
                 return frames;
             }
+        } catch (ImageLimitException limit) {
+            throw limit;
         } catch (Exception ignored) {
             // fall through
         }
@@ -104,6 +120,7 @@ public final class ImageCodecs {
         if (data == null || data.length == 0) {
             throw new IllegalArgumentException("data must not be null or empty");
         }
+        checkFirstImageDimensions(data);
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
@@ -125,10 +142,13 @@ public final class ImageCodecs {
                 }
                 return frames;
             }
+        } catch (ImageLimitException limit) {
+            throw limit;
         } catch (Exception ignored) {
             // fall through
         }
 
+        checkFirstImageDimensions(data);
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
@@ -154,6 +174,7 @@ public final class ImageCodecs {
                 // Unsupported by the codec: fall through to ImageIO.
             }
         }
+        checkFirstImageDimensions(data);
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
         if (image == null) {
             throw new IOException("Unsupported or corrupt image data");
@@ -164,6 +185,89 @@ public final class ImageCodecs {
     /** Decode image bytes to a {@link BufferedImage} for the AWT-based API surface. */
     public static BufferedImage decodeImage(byte[] data) throws IOException {
         return imageFromFrame(decodeFrame(data));
+    }
+
+    /**
+     * Checks the declared frame count and dimensions with a throwaway reader
+     * before a codec or ImageIO allocates any decoded raster. The actual decode
+     * still uses the codec or ImageIO.read so its multi-reader behavior is
+     * preserved.
+     */
+    private static void checkFirstImageDimensions(byte[] data) throws IOException {
+        if (!limitsActive()) {
+            return;
+        }
+        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
+            if (iis == null) {
+                return;
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                return;
+            }
+            ImageReader reader = readers.next();
+            try {
+                // getNumImages(true) requires seekable input; forward-only
+                // mode would throw and silently skip the frame-count guard.
+                reader.setInput(iis, false, true);
+                checkImageDimensions(reader, 0);
+                int count = MAX_FRAMES > 0 ? checkedFrameCount(reader) : 1;
+                for (int i = 1; i < count; i++) {
+                    checkImageDimensions(reader, i);
+                }
+            } finally {
+                reader.dispose();
+            }
+        } catch (ImageLimitException limit) {
+            throw limit;
+        } catch (IOException | RuntimeException ignored) {
+            // An unreadable header is left to the decoder, as before the guard.
+        }
+    }
+
+    /** Returns the frame count, rejecting images over the configured limit. */
+    private static int checkedFrameCount(ImageReader reader) throws IOException {
+        int count = reader.getNumImages(true);
+        if (MAX_FRAMES > 0 && count > MAX_FRAMES) {
+            throw new ImageLimitException("Image frame count " + count
+                    + " exceeds jpdfium.image.max_frames=" + MAX_FRAMES);
+        }
+        return count;
+    }
+
+    /**
+     * Checks frame count and first-frame dimensions from a path before a codec
+     * or fallback decode, so a file-backed decode cannot bypass the guards by
+     * reading the whole file into memory first.
+     */
+    private static void checkPathImageLimits(Path path) throws IOException {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(path.toFile())) {
+            if (iis == null) {
+                return;
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                return;
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis);
+                checkImageDimensions(reader, 0);
+                if (MAX_FRAMES > 0) {
+                    checkedFrameCount(reader);
+                }
+            } finally {
+                reader.dispose();
+            }
+        } catch (ImageLimitException limit) {
+            throw limit;
+        } catch (IOException | RuntimeException ignored) {
+            // An unreadable header is left to the decoder, as before the guard.
+        }
+    }
+
+    private static boolean limitsActive() {
+        return MAX_FRAMES > 0 || MAX_IMAGE_DIMENSION > 0 || MAX_IMAGE_PIXELS > 0;
     }
 
     /** Reads all frames/images from an input stream using standard ImageIO readers. */
@@ -179,9 +283,10 @@ public final class ImageCodecs {
             ImageReader reader = readers.next();
             try {
                 reader.setInput(iis);
-                int count = reader.getNumImages(true);
+                int count = checkedFrameCount(reader);
                 List<BufferedImage> images = new ArrayList<>(Math.max(1, count));
                 for (int i = 0; i < count; i++) {
+                    checkImageDimensions(reader, i);
                     images.add(reader.read(i));
                 }
                 return images;
@@ -191,10 +296,72 @@ public final class ImageCodecs {
         }
     }
 
+    /**
+     * Rejects a reader frame whose declared dimensions exceed the configured
+     * limits before ImageIO allocates the decoded raster.
+     */
+    private static void checkImageDimensions(ImageReader reader, int frame) throws IOException {
+        int w;
+        int h;
+        try {
+            w = reader.getWidth(frame);
+            h = reader.getHeight(frame);
+        } catch (IndexOutOfBoundsException e) {
+            throw new IOException("Invalid image frame " + frame, e);
+        }
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        if (MAX_IMAGE_DIMENSION > 0 && (w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION)) {
+            throw new ImageLimitException("Image dimensions " + w + "x" + h
+                    + " exceed jpdfium.image.max_dimension=" + MAX_IMAGE_DIMENSION);
+        }
+        if (MAX_IMAGE_PIXELS > 0 && (long) w * h > MAX_IMAGE_PIXELS) {
+            throw new ImageLimitException("Image pixels " + ((long) w * h)
+                    + " exceed jpdfium.image.max_pixels=" + MAX_IMAGE_PIXELS);
+        }
+    }
+
     /** Writes multiple images as a sequence of frames to a TIFF output stream. */
     public static void writeMultiPageTiff(List<BufferedImage> images, OutputStream output, float quality)
             throws IOException {
         if (images == null || images.isEmpty()) {
+            throw new IllegalArgumentException("At least one image is required for multi-page TIFF");
+        }
+        ImageCodec codec = Holder.CODEC;
+        if (codec != null && codec.canEncodeMultiPageTiff()) {
+            TrackingOutputStream tracked = new TrackingOutputStream(output);
+            try {
+                codec.encodeMultiPageTiff(images, tracked, quality);
+                return;
+            } catch (RuntimeException e) {
+                if (tracked.written) {
+                    // The stream already saw bytes; retrying ImageIO on the
+                    // same stream could append a second partial TIFF.
+                    throw e;
+                }
+                // Codec declined or failed before touching the stream: fall
+                // through to ImageIO.
+            }
+        }
+        writeTiffSequence(images.iterator(), output, quality);
+    }
+
+     /**
+      * Streaming variant: frames are written as the iterator produces them.
+      * The vips codec SPI is list-based, so this path uses ImageIO.
+      */
+    public static void writeMultiPageTiffStreaming(Iterator<BufferedImage> images, OutputStream output,
+                                                   float quality) throws IOException {
+        if (images == null) {
+            throw new IllegalArgumentException("At least one image is required for multi-page TIFF");
+        }
+        writeTiffSequence(images, output, quality);
+    }
+
+    private static void writeTiffSequence(Iterator<BufferedImage> images, OutputStream output,
+                                          float quality) throws IOException {
+        if (!images.hasNext()) {
             throw new IllegalArgumentException("At least one image is required for multi-page TIFF");
         }
         Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("tiff");
@@ -202,7 +369,7 @@ public final class ImageCodecs {
             writers = ImageIO.getImageWritersByFormatName("TIFF");
         }
         if (!writers.hasNext()) {
-            throw new IOException("No TIFF ImageWriter found. A TIFF ImageIO plugin is required.");
+            throw new IOException("No TIFF encoder available. Add com.stirling:jpdfium-vips or a TIFF ImageIO plugin.");
         }
         ImageWriter writer = writers.next();
         try (ImageOutputStream ios = ImageIO.createImageOutputStream(output)) {
@@ -233,8 +400,8 @@ public final class ImageCodecs {
                 }
             }
             writer.prepareWriteSequence(null);
-            for (BufferedImage image : images) {
-                writer.writeToSequence(new IIOImage(image, null, null), param);
+            while (images.hasNext()) {
+                writer.writeToSequence(new IIOImage(images.next(), null, null), param);
             }
             writer.endWriteSequence();
         } finally {
@@ -435,6 +602,8 @@ public final class ImageCodecs {
     /** Image guards, unlimited by default; restart the JVM to change them. */
     public static final long MAX_IMAGE_PIXELS = validatedLong("jpdfium.image.max_pixels", 0L);
     public static final int MAX_IMAGE_DIMENSION = validatedInt("jpdfium.image.max_dimension", 0);
+    /** Maximum number of ImageIO frames; 0 means unlimited. */
+    public static final int MAX_FRAMES = validatedInt("jpdfium.image.max_frames", 0);
 
     private static long validatedLong(String key, long def) {
         long v = Long.getLong(key, def);
@@ -531,5 +700,27 @@ public final class ImageCodecs {
     private static int readLeInt32(byte[] buf, int off) {
         return (buf[off] & 0xFF) | ((buf[off + 1] & 0xFF) << 8)
                 | ((buf[off + 2] & 0xFF) << 16) | ((buf[off + 3] & 0xFF) << 24);
+    }
+
+    private static final class TrackingOutputStream extends FilterOutputStream {
+        private boolean written;
+
+        TrackingOutputStream(OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            written = true;
+            super.write(b);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            written = true;
+            // FilterOutputStream.write(byte[], int, int) writes one byte at a
+            // time; preserve the caller's bulk write on the underlying stream.
+            out.write(b, off, len);
+        }
     }
 }
