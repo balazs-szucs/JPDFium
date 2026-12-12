@@ -85,6 +85,54 @@ public final class PdfTextExtractor {
     }
 
     /**
+     * Extract structured text from a half-open page range
+     * {@code [fromPageInclusive, toPageExclusive)}: e.g.
+     * {@code extractRange(doc, 1, 3)} extracts pages 2 and 3 (1-based).
+     * Pages outside the range are not touched, unlike {@link #extractAll}
+     * followed by a manual sub-list.
+     *
+     * @param doc               open PDF document
+     * @param fromPageInclusive zero-based first page to extract
+     * @param toPageExclusive   zero-based page one past the last page to extract
+     * @return one {@link PageText} per page in the range, in page order;
+     *         empty when {@code fromPageInclusive == toPageExclusive}
+     * @throws IllegalArgumentException if the range is negative, inverted,
+     *                                  or extends past the last page
+     */
+    public static List<PageText> extractRange(PdfDocument doc, int fromPageInclusive, int toPageExclusive) {
+        if (doc == null) {
+            throw new IllegalArgumentException("doc must not be null");
+        }
+        int pageCount = doc.pageCount();
+        if (fromPageInclusive < 0 || toPageExclusive < fromPageInclusive || toPageExclusive > pageCount) {
+            throw new IllegalArgumentException("page range [" + fromPageInclusive + ", " + toPageExclusive
+                    + ") is outside a " + pageCount + "-page document");
+        }
+        List<PageText> results = new ArrayList<>(toPageExclusive - fromPageInclusive);
+        for (int i = fromPageInclusive; i < toPageExclusive; i++) {
+            results.add(extractPage(doc, i));
+        }
+        return results;
+    }
+
+    /**
+     * Extract structured text from a half-open page range of a file
+     * (see {@link #extractRange(PdfDocument, int, int)}); the internally
+     * opened document is closed before returning.
+     *
+     * @param path              path to the PDF file
+     * @param fromPageInclusive zero-based first page to extract
+     * @param toPageExclusive   zero-based page one past the last page to extract
+     * @return list of page text results in page order
+     * @throws IllegalArgumentException if the range is outside the document
+     */
+    public static List<PageText> extractRange(Path path, int fromPageInclusive, int toPageExclusive) {
+        try (PdfDocument doc = PdfDocument.open(path)) {
+            return extractRange(doc, fromPageInclusive, toPageExclusive);
+        }
+    }
+
+    /**
      * Parses the compact JSON character array returned by the C bridge.
      * Format: [{"i":0,"u":65,"x":10.1,"y":20.2,"w":8.3,"h":12.4,"font":"Arial","size":12.0}, ...]
      *
