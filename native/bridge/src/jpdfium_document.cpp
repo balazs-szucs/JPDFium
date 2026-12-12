@@ -503,27 +503,19 @@ int32_t applySanitizeStage(DocWrapper* w, std::vector<uint8_t>& bytes) {
     return JPDFIUM_OK;
 }
 
-// Every post-serialization stage, in order: the structure tree of redacted
-// content (mandatory; it reads PDFium's object numbers, so it runs before
-// gray compaction renumbers them), erased gray images back to /DeviceGray
-// (best effort: PDFium's bytes are already complete), then the opt-in
-// sanitize pass. Only the buffered save path uses this; a gray-only file save
-// streams through the file-backed compaction instead.
-bool needsStructureStage(const DocCore& core) {
-    return core.formContentRedacted;
-}
-
+// Every post-serialization stage, in order: erased gray images back to
+// /DeviceGray (best effort: PDFium's bytes are already complete), then the
+// opt-in sanitize pass. Only the buffered save path uses this; a gray-only
+// file save streams through the file-backed compaction instead.
 int32_t applySaveStages(DocWrapper* w, std::vector<uint8_t>& bytes) {
-    if (!rewriteRedactedStructure(*w->core, bytes)) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
     compactErasedGrayImages(*w->core, bytes);
     return applySanitizeStage(w, bytes);
 }
 
-// True when a save needs the whole serialization for an in-memory stage.
-// Structure pruning and gray compaction are not reasons: both run file-to-file.
+// True when a save needs the whole serialization for the in-memory sanitize
+// stage. Gray compaction is not a reason: it has a file-to-file path.
 bool needsBufferedSaveStages(const DocCore& core) {
-    return (core.contentRedacted && core.sanitizeOnSave) || !core.redactedMcids.empty() ||
-           !core.coverTags.empty();
+    return core.contentRedacted && core.sanitizeOnSave;
 }
 
 }  // namespace
@@ -635,52 +627,18 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
             return JPDFIUM_OK;
         }
 
-        std::string staging;
-        int64_t written = 0;
-        int32_t writeRc = streamDocumentToStaging(w->core->doc, path, max_bytes, staging, written);
-        if (writeRc != JPDFIUM_OK) return writeRc;
-
-        // Mandatory once redaction rewrote a form: qpdf prunes the staged file
-        // into a second one, and any failure refuses the save.
-        if (needsStructureStage(*w->core)) {
-            std::string pruned;
-            FILE* prunedFile = open_staging_sibling(path, pruned);
-            if (!prunedFile) {
-                std::remove(staging.c_str());
-                return JPDFIUM_ERR_IO;
-            }
-            const StructurePrune prune = dropUnusedStructureFormsFile(staging.c_str(), prunedFile);
-            const int closeRc = std::fclose(prunedFile);
-            if (prune != StructurePrune::Rewritten) {
-                std::remove(pruned.c_str());
-                if (prune == StructurePrune::Failed) {
-                    std::remove(staging.c_str());
-                    return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
-                }
-            } else {
-                std::error_code ec;
-                const auto size = std::filesystem::file_size(pruned, ec);
-                int32_t pruneRc = JPDFIUM_OK;
-                if (closeRc != 0 || ec) {
-                    pruneRc = JPDFIUM_ERR_IO;
-                } else if (size == 0) {
-                    pruneRc = JPDFIUM_ERR_REDACT_UNVERIFIABLE;
-                } else if (max_bytes > 0 && static_cast<int64_t>(size) > max_bytes) {
-                    pruneRc = JPDFIUM_ERR_TOO_LARGE;
-                }
-                std::remove(staging.c_str());
-                if (pruneRc != JPDFIUM_OK) {
-                    std::remove(pruned.c_str());
-                    return pruneRc;
-                }
-                staging = std::move(pruned);
-                written = static_cast<int64_t>(size);
-            }
-        }
-
-        // Gray compaction also streams file-to-file. The compacted file is
-        // published only when the rewrite succeeds; otherwise |staging| is.
+        // Gray compaction rewrites the serialized PDF, but it does not need a
+        // buffer: PDFium streams to one staging file and qpdf compacts that
+        // file into a second. The compacted file is published only when the
+        // rewrite succeeds; otherwise the first file (already a complete
+        // redaction) is published. Two byte buffers never coexist.
         if (!w->core->erasedGrayImages.empty()) {
+            std::string staging;
+            int64_t written = 0;
+            int32_t writeRc =
+                streamDocumentToStaging(w->core->doc, path, max_bytes, staging, written);
+            if (writeRc != JPDFIUM_OK) return writeRc;
+
             std::string compacted;
             FILE* compactedFile = open_staging_sibling(path, compacted);
             bool useCompacted = false;
@@ -716,8 +674,18 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
                 return JPDFIUM_OK;
             }
             if (!compacted.empty()) std::remove(compacted.c_str());
+            if (!publish_staged(staging, path)) {
+                std::remove(staging.c_str());
+                return JPDFIUM_ERR_IO;
+            }
+            if (out_bytes) *out_bytes = written;
+            return JPDFIUM_OK;
         }
 
+        std::string staging;
+        int64_t written = 0;
+        int32_t writeRc = streamDocumentToStaging(w->core->doc, path, max_bytes, staging, written);
+        if (writeRc != JPDFIUM_OK) return writeRc;
         if (!publish_staged(staging, path)) {
             std::remove(staging.c_str());
             return JPDFIUM_ERR_IO;
@@ -906,33 +874,24 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
                                       int64_t* outputLen) {
     if (!srcDoc || !output || !outputLen || cols < 1 || rows < 1) return JPDFIUM_ERR_INVALID;
 
-    // FPDF_ImportNPagesToOne constructs every source page internally and
-    // dereferences a malformed page dictionary without checking it. Reject a
-    // document if any page cannot be loaded; this is the same fail-closed
-    // posture as the other page mutators.
-    auto* source = static_cast<FPDF_DOCUMENT>(srcDoc);
-    const int pageCount = FPDF_GetPageCount(source);
+    auto doc = static_cast<FPDF_DOCUMENT>(srcDoc);
+    int pageCount = FPDF_GetPageCount(doc);
     if (pageCount <= 0) return JPDFIUM_ERR_INVALID;
     for (int i = 0; i < pageCount; ++i) {
-        FPDF_PAGE page = FPDF_LoadPage(source, i);
+        FPDF_PAGE page = FPDF_LoadPage(doc, i);
         if (!page) return JPDFIUM_ERR_NATIVE;
         FPDF_ClosePage(page);
     }
 
     FPDF_DOCUMENT nupDoc = FPDF_ImportNPagesToOne(
-        source, outputWidth, outputHeight, static_cast<size_t>(cols), static_cast<size_t>(rows));
+        doc, outputWidth, outputHeight, static_cast<size_t>(cols), static_cast<size_t>(rows));
 
     if (!nupDoc) return JPDFIUM_ERR_NATIVE;
 
     struct BufWriter : FPDF_FILEWRITE {
         std::vector<uint8_t> buf;
-        bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
-            if (!inMemorySaveFits(bw->buf.size(), size)) {
-                bw->overflowed = true;
-                return 0;
-            }
             try {
                 auto* src = static_cast<const uint8_t*>(data);
                 bw->buf.insert(bw->buf.end(), src, src + size);
@@ -948,7 +907,6 @@ int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float out
     int ok = FPDF_SaveAsCopy(nupDoc, &bw, FPDF_NO_INCREMENTAL);
     FPDF_CloseDocument(nupDoc);
 
-    if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
     if (!ok) return JPDFIUM_ERR_IO;
 
     size_t sz = bw.buf.size();

@@ -1,14 +1,12 @@
 // jpdfium_sanitize.cpp - Post-redaction document sanitization.
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <set>
 #include <sstream>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "jpdfium_internal.h"
@@ -19,7 +17,6 @@
 #include <qpdf/BufferInputSource.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFExc.hh>
-#include <qpdf/QPDFNumberTreeObjectHelper.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFTokenizer.hh>
 #include <qpdf/QPDFWriter.hh>
@@ -29,7 +26,7 @@
 #ifdef JPDFIUM_HAS_PUGIXML
 #include <pugixml.hpp>
 #endif
-#if defined(JPDFIUM_HAS_HARFBUZZ) && !defined(JPDFIUM_HAS_RUST_HARFBUZZ)
+#ifdef JPDFIUM_HAS_HARFBUZZ
 #include <hb.h>
 #endif
 
@@ -275,7 +272,7 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
                 flushBfRange();
                 section = CmapSection::None;
             } else if (w.starts_with("begin")) {
-                // unrelated section: flush pending entries and ignore it
+                // unrelated section: flush what we have and ignore it
                 flushBfChar();
                 flushBfRange();
                 section = CmapSection::None;
@@ -720,7 +717,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
                             (c >= 32 && c <= 126) ? (char)c : '?');
             }
 
-            // ToUnicode filtering: only with positive evidence of
+            // ToUnicode filtering: only when we have positive evidence of
             // usage (an empty used set cannot prove the font is unused).
             if (font.hasKey("/ToUnicode") && !usedCodes.empty()) {
                 if (haveMapping) {
@@ -762,262 +759,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
     }
 }
 
-namespace {
-
-void dropReplacementTextFromBranch(QPDFObjectHandle element, std::set<QPDFObjGen>& visited) {
-    for (int depth = 0; depth < 512 && element.isDictionary(); ++depth) {
-        if (element.isIndirect() && !visited.insert(element.getObjGen()).second) return;
-        if (!element.hasKey("/S")) return;
-        for (const char* key : {"/ActualText", "/Alt", "/E"}) element.removeKey(key);
-        element = element.getKey("/P");
-    }
-}
-
-bool refersToMcid(QPDFObjectHandle kid, int mcid) {
-    if (kid.isInteger()) return kid.getIntValue() == mcid;
-    return kid.isDictionary() && kid.getKey("/MCID").isInteger() &&
-           kid.getKey("/MCID").getIntValue() == mcid && !kid.hasKey("/Stm");
-}
-
-// False when a cover MCID cannot get its own ParentTree slot. The content
-// stream already carries that MCID, so the caller must refuse the save.
-bool addCoverFigures(QPDF& q, QPDFObjectHandle page, QPDFObjectHandle owners,
-                     std::vector<RedactionCoverTag> tags) {
-    std::stable_sort(
-        tags.begin(), tags.end(),
-        [](const RedactionCoverTag& a, const RedactionCoverTag& b) { return a.top > b.top; });
-    std::vector<std::pair<size_t, RedactionCoverTag>> rows;
-    rows.reserve(tags.size());
-    for (size_t i = 0; i < tags.size(); ++i) {
-        const bool newRow = i > 0 && tags[i - 1].top - tags[i].top > 2.0f;
-        rows.emplace_back(i == 0 ? 0 : rows.back().first + (newRow ? 1 : 0), tags[i]);
-    }
-    std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-        if (a.first != b.first) return a.first < b.first;
-        return a.second.left < b.second.left;
-    });
-    for (size_t i = 0; i < rows.size(); ++i) tags[i] = rows[i].second;
-    std::map<int, int> insertedAfter;
-    for (const RedactionCoverTag& tag : tags) {
-        if (tag.mcid < 0 || tag.mcid > kMaxRedactionCoverMcid) return false;
-        if (tag.mcid < owners.getArrayNItems() && !owners.getArrayItem(tag.mcid).isNull())
-            return false;
-        if (tag.anchorMcid >= owners.getArrayNItems()) continue;
-        QPDFObjectHandle owner = owners.getArrayItem(tag.anchorMcid);
-        if (!owner.isDictionary() || !owner.hasKey("/S")) continue;
-
-        QPDFObjectHandle kids = owner.getKey("/K");
-        if (!kids.isArray()) {
-            QPDFObjectHandle wrapped = QPDFObjectHandle::newArray();
-            if (!kids.isNull()) wrapped.appendItem(kids);
-            owner.replaceKey("/K", wrapped);
-            kids = wrapped;
-        }
-        int at = kids.getArrayNItems();
-        for (int i = 0; i < kids.getArrayNItems(); ++i) {
-            if (refersToMcid(kids.getArrayItem(i), tag.anchorMcid)) {
-                at = i + 1;
-                break;
-            }
-        }
-        at += insertedAfter[tag.anchorMcid]++;
-        at = std::min(at, kids.getArrayNItems());
-
-        QPDFObjectHandle figure = q.makeIndirectObject(QPDFObjectHandle::newDictionary());
-        figure.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
-        figure.replaceKey("/S", QPDFObjectHandle::newName("/Figure"));
-        figure.replaceKey("/P", owner);
-        figure.replaceKey("/Pg", page);
-        figure.replaceKey("/K", QPDFObjectHandle::newInteger(tag.mcid));
-        figure.replaceKey("/Alt", QPDFObjectHandle::newUnicodeString("Redacted"));
-        kids.insertItem(at, figure);
-
-        while (owners.getArrayNItems() <= tag.mcid) owners.appendItem(QPDFObjectHandle::newNull());
-        owners.setArrayItem(tag.mcid, figure);
-    }
-    return true;
-}
-
-void markReachable(QPDFObjectHandle root, std::set<QPDFObjGen>& reached) {
-    std::vector<QPDFObjectHandle> pending{std::move(root)};
-    while (!pending.empty()) {
-        QPDFObjectHandle obj = std::move(pending.back());
-        pending.pop_back();
-        if (obj.isIndirect() && !reached.insert(obj.getObjGen()).second) continue;
-        if (obj.isArray()) {
-            for (const QPDFObjectHandle& item : obj.getArrayAsVector()) pending.push_back(item);
-            continue;
-        }
-        QPDFObjectHandle dict = obj.isStream() ? obj.getDict() : obj;
-        if (!dict.isDictionary()) continue;
-        for (const std::string& key : dict.getKeys()) pending.push_back(dict.getKey(key));
-    }
-}
-
-bool kidHoldsUnusedForm(const QPDFObjectHandle& kid, const std::set<QPDFObjGen>& used) {
-    if (!kid.isDictionary() || kid.hasKey("/S")) return false;
-    for (const char* key : {"/Stm", "/Obj"}) {
-        QPDFObjectHandle target = kid.getKey(key);
-        if (target.isStream() && target.isIndirect() &&
-            target.getDict().getKey("/Subtype").isNameAndEquals("/Form") &&
-            !used.count(target.getObjGen())) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool dropUnusedFormKids(QPDFObjectHandle treeRoot, const std::set<QPDFObjGen>& used) {
-    bool changed = false;
-    std::set<QPDFObjGen> seen;
-    std::vector<QPDFObjectHandle> pending{std::move(treeRoot)};
-    while (!pending.empty()) {
-        QPDFObjectHandle node = std::move(pending.back());
-        pending.pop_back();
-        if (!node.isDictionary()) continue;
-        if (node.isIndirect() && !seen.insert(node.getObjGen()).second) continue;
-        QPDFObjectHandle kids = node.getKey("/K");
-        if (kids.isArray()) {
-            for (int i = kids.getArrayNItems() - 1; i >= 0; --i) {
-                QPDFObjectHandle kid = kids.getArrayItem(i);
-                if (kidHoldsUnusedForm(kid, used)) {
-                    kids.eraseItem(i);
-                    changed = true;
-                } else if (kid.isDictionary() && kid.hasKey("/S")) {
-                    pending.push_back(kid);
-                }
-            }
-        } else if (kidHoldsUnusedForm(kids, used)) {
-            node.removeKey("/K");
-            changed = true;
-        } else if (kids.isDictionary()) {
-            pending.push_back(kids);
-        }
-    }
-    return changed;
-}
-
-// Marks the tree root and its elements so outside links into the tree (an
-// outline /SE, say) stop there instead of making every /Stm look used.
-void markStructureNodes(QPDFObjectHandle treeRoot, std::set<QPDFObjGen>& reached) {
-    std::vector<QPDFObjectHandle> pending{std::move(treeRoot)};
-    while (!pending.empty()) {
-        QPDFObjectHandle node = std::move(pending.back());
-        pending.pop_back();
-        if (!node.isDictionary()) continue;
-        if (node.isIndirect() && !reached.insert(node.getObjGen()).second) continue;
-        QPDFObjectHandle kids = node.getKey("/K");
-        std::vector<QPDFObjectHandle> items =
-            kids.isArray() ? kids.getArrayAsVector() : std::vector<QPDFObjectHandle>{kids};
-        for (const QPDFObjectHandle& kid : items) {
-            if (kid.isDictionary() && kid.hasKey("/S")) pending.push_back(kid);
-        }
-    }
-}
-
-bool dropUnusedStructureForms(QPDF& q) {
-    QPDFObjectHandle root = q.getRoot();
-    QPDFObjectHandle treeRoot = root.getKey("/StructTreeRoot");
-    if (!treeRoot.isDictionary()) return false;
-    std::set<QPDFObjGen> used;
-    used.insert(root.getObjGen());
-    markStructureNodes(treeRoot, used);
-    for (const std::string& key : root.getKeys()) {
-        if (key != "/StructTreeRoot") markReachable(root.getKey(key), used);
-    }
-    QPDFObjectHandle trailer = q.getTrailer();
-    for (const std::string& key : trailer.getKeys()) {
-        if (key != "/Root") markReachable(trailer.getKey(key), used);
-    }
-    return dropUnusedFormKids(treeRoot, used);
-}
-
-}  // namespace
-
-bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes) {
-    if (core.redactedMcids.empty() && core.coverTags.empty() && !core.formContentRedacted)
-        return true;
-    try {
-        QPDF q;
-        q.processMemoryFile("redacted-structure.pdf", reinterpret_cast<const char*>(bytes.data()),
-                            bytes.size());
-        // Corrupt content streams can survive qpdf's reader and then make PDFium
-        // dereference a malformed object on reopen. This stage rewrites a
-        // security-sensitive structure tree, so fail closed instead of writing
-        // bytes that the next parser cannot safely consume.
-        if (q.anyWarnings()) return false;
-        bool changed = false;
-        QPDFObjectHandle treeRoot = q.getRoot().getKey("/StructTreeRoot");
-        if ((!core.redactedMcids.empty() || !core.coverTags.empty()) && treeRoot.isDictionary() &&
-            treeRoot.getKey("/ParentTree").isDictionary()) {
-            changed = true;
-            QPDFNumberTreeObjectHelper parentTree(treeRoot.getKey("/ParentTree"), q);
-            std::set<QPDFObjGen> visited;
-            for (QPDFObjectHandle page : q.getAllPages()) {
-                const unsigned int pageObjNum = static_cast<unsigned int>(page.getObjectID());
-                auto stripped = core.redactedMcids.find(pageObjNum);
-                auto covers = core.coverTags.find(pageObjNum);
-                if (stripped == core.redactedMcids.end() && covers == core.coverTags.end())
-                    continue;
-                QPDFObjectHandle key = page.getKey("/StructParents");
-                if (!key.isInteger()) continue;
-                QPDFObjectHandle owners;
-                if (!parentTree.findObject(key.getIntValue(), owners) || !owners.isArray())
-                    continue;
-                if (stripped != core.redactedMcids.end()) {
-                    for (int mcid : stripped->second) {
-                        if (mcid < owners.getArrayNItems())
-                            dropReplacementTextFromBranch(owners.getArrayItem(mcid), visited);
-                    }
-                }
-                if (covers != core.coverTags.end() &&
-                    !addCoverFigures(q, page, owners, covers->second)) {
-                    return false;
-                }
-            }
-        }
-        if (core.formContentRedacted && dropUnusedStructureForms(q)) changed = true;
-        if (!changed) return true;  // nothing to rewrite; keep PDFium's bytes
-        QPDFWriter writer(q);
-        writer.setOutputMemory();
-        {
-            jpdfium_qpdf_internal::WriterLock lock{-1};
-            writer.write();
-        }
-        // Warnings can be raised while serializing, after the input check.
-        // Never publish a rewritten tree that qpdf itself flagged.
-        if (q.anyWarnings()) return false;
-        std::shared_ptr<Buffer> out = writer.getBufferSharedPointer();
-        if (!out || out->getSize() == 0) return false;
-        bytes.assign(out->getBuffer(), out->getBuffer() + out->getSize());
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-StructurePrune dropUnusedStructureFormsFile(const char* inputPath, std::FILE* output) {
-    if (!inputPath || !*inputPath || !output) return StructurePrune::Failed;
-    try {
-        // processFile keeps stream data file-backed; no document-sized buffer.
-        QPDF q;
-        q.processFile(inputPath);
-        if (!dropUnusedStructureForms(q)) return StructurePrune::Unchanged;
-        QPDFWriter writer(q);
-        writer.setOutputFile("redacted-structure-out", output, false);
-        jpdfium_qpdf_internal::WriterLock lock{-1};
-        writer.write();
-        return StructurePrune::Rewritten;
-    } catch (...) {
-        return StructurePrune::Failed;
-    }
-}
-
 #else  // !JPDFIUM_HAS_QPDF
-
-bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>&) {
-    return core.redactedMcids.empty() && core.coverTags.empty() && !core.formContentRedacted;
-}
 
 int sanitizeRedactedPdf(const uint8_t*, size_t, const DocCore&, std::vector<uint8_t>&,
                         std::string& reportJson) {
@@ -1025,10 +767,6 @@ int sanitizeRedactedPdf(const uint8_t*, size_t, const DocCore&, std::vector<uint
     // silent skip of a mandated security stage.
     reportJson = "{\"error\":\"sanitize stage unavailable (qpdf not linked)\"}";
     return -1;
-}
-
-StructurePrune dropUnusedStructureFormsFile(const char*, std::FILE*) {
-    return StructurePrune::Failed;
 }
 
 #endif  // JPDFIUM_HAS_QPDF

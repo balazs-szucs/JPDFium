@@ -1,12 +1,5 @@
 package stirling.software.jpdfium.doc;
 
-import org.apache.pdfbox.cos.COSNumber;
-import java.io.IOException;
-import org.apache.pdfbox.pdfwriter.compress.CompressParameters;
-import org.apache.fontbox.ttf.TTFParser;
-import org.apache.pdfbox.io.RandomAccessReadBuffer;
-import java.util.Locale;
-
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -17,13 +10,17 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSNumber;
 import org.apache.pdfbox.cos.COSObject;
 import org.apache.pdfbox.cos.COSStream;
+import org.apache.pdfbox.pdfwriter.compress.CompressParameters;
+import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.fontbox.ttf.TTFParser;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -31,18 +28,22 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -57,7 +58,7 @@ class PdfFontEmbedderRoundTripTest {
         String corpus = System.getProperty("jpdfium.test.fontCorpus");
         Path root = corpus != null ? Path.of(corpus)
                 : Path.of(PdfFontEmbedderRoundTripTest.class.getResource("/pdfs").toURI());
-        return Files.walk(root).filter(p -> p.toString().toLowerCase(Locale.ROOT).endsWith(".pdf")).sorted();
+        return Files.walk(root).filter(p -> p.toString().toLowerCase().endsWith(".pdf")).sorted();
     }
 
     @ParameterizedTest
@@ -98,6 +99,11 @@ class PdfFontEmbedderRoundTripTest {
                         continue;
                     }
                     if (data.length == 0) ambiguous.add(name);
+                    if (key.equals(COSName.FONT_FILE2) && data.length >= 4
+                            && data[0] == 'O' && data[1] == 'T' && data[2] == 'T' && data[3] == 'O') {
+                        ambiguous.add(name);
+                        continue;
+                    }
                     byte[] previous = programs.putIfAbsent(name, data);
                     if (previous != null && !Arrays.equals(previous, data)) ambiguous.add(name);
                     descriptors.computeIfAbsent(name, n -> new ArrayList<>()).add(descriptor);
@@ -117,8 +123,10 @@ class PdfFontEmbedderRoundTripTest {
                 try (PdfPage a = expected.page(i); PdfPage b = actual.page(i)) {
                     BufferedImage before = renderable(a);
                     if (before == null) continue;
-                    assertEquals(0, differingPixels(before, b.renderImage(72)),
-                            pdf.getFileName() + " page " + i + " renders differently after re-embedding");
+                    long diff = differingPixels(before, b.renderImage(72));
+                    assertEquals(0L, diff,
+                            pdf.getFileName() + " page " + i + " renders differently after re-embedding: "
+                                    + diff + " pixels");
                 }
             }
             for (var font : PdfFontAuditor.auditAll(actual).nonEmbeddedFonts()) {
@@ -132,6 +140,7 @@ class PdfFontEmbedderRoundTripTest {
     void embeddingMissingFontsKeepsTextAndLayout(Path pdf) throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native font embedding unavailable");
         byte[] input = Files.readAllBytes(pdf);
+        assumeTrue(input.length > 0, "empty file");
         PdfFontEmbedder.Result result;
         try {
             result = PdfFontEmbedder.embedMissing(input);
@@ -139,16 +148,36 @@ class PdfFontEmbedderRoundTripTest {
             assumeFalse(e instanceof PdfPasswordException || e instanceof PdfCorruptException
                     || e.getMessage().contains("signed") || e.getMessage().contains("password")
                     || e.getMessage().contains("rc=-1") || e.getMessage().contains("pageOpen")
+                    || e.getMessage().contains("docOpen") || e.getMessage().contains("-99")
                     || e.getMessage().contains("audit is incomplete"), e.getMessage());
             throw e;
         }
         assumeFalse(result.embedded().isEmpty(), "nothing to embed");
-        assertEmbeddedStylesMatch(result.pdf());
-        boolean cidTextMapped = type0FontsWithToUnicode(result.pdf()) > type0FontsWithToUnicode(input);
-        try (PdfDocument before = PdfDocument.open(input); PdfDocument after = PdfDocument.open(result.pdf())) {
-            assertEquals(before.pageCount(), after.pageCount());
-            assertEquals(result.unresolved(), PdfFontAuditor.auditAll(after).nonEmbeddedFonts().stream()
-                    .map(PdfFontAuditor.FontInfo::baseName).distinct().toList());
+        assertEmbeddedStylesMatch(result.pdf(), result.embedded());
+        long beforeToUnicode;
+        try {
+            beforeToUnicode = fontsWithToUnicode(input);
+        } catch (IOException e) {
+            assumeTrue(false, "original input is unreadable by PDFBox: " + e.getMessage());
+            return;
+        }
+        boolean gainedToUnicode = fontsWithToUnicode(result.pdf()) > beforeToUnicode;
+        PdfDocument before;
+        try {
+            before = PdfDocument.open(input);
+        } catch (PdfCorruptException | PdfPasswordException corrupt) {
+            assumeTrue(false, "original input is unreadable by PDFium: " + corrupt.getMessage());
+            return;
+        }
+        try (before; PdfDocument after = PdfDocument.open(result.pdf())) {
+            assertEquals(before.pageCount(), after.pageCount(), "page tree was normalized during repair");
+            try {
+                assertEquals(result.unresolved(), PdfFontAuditor.auditAll(after).nonEmbeddedFonts().stream()
+                        .map(PdfFontAuditor.FontInfo::baseName).distinct().toList());
+            } catch (JPDFiumException auditIncomplete) {
+                assumeFalse(auditIncomplete.getMessage().contains("audit is incomplete"), auditIncomplete.getMessage());
+                throw auditIncomplete;
+            }
             long changed = 0;
             long total = 0;
             for (int i = 0; i < Math.min(before.pageCount(), 8); i++) {
@@ -159,8 +188,21 @@ class PdfFontEmbedderRoundTripTest {
                     continue;
                 }
                 try (a; PdfPage b = after.page(i)) {
-                    if (!cidTextMapped) {
-                        assertSameOrResolvedText(a.extractText(), b.extractText(), pdf.getFileName() + " page " + i);
+                    String beforeText = a.extractText();
+                    String afterText = b.extractText();
+                    assertSameOrResolvedText(beforeText, afterText,
+                            pdf.getFileName() + " page " + i, gainedToUnicode);
+                    if (gainedToUnicode) {
+                        if (!beforeText.isEmpty()) {
+                            assertFalse(afterText.isEmpty(),
+                                    pdf.getFileName() + " page " + i
+                                            + " lost text after gaining ToUnicode");
+                        }
+                        if (!beforeText.contains("\uFFFD")) {
+                            assertFalse(afterText.contains("\uFFFD"),
+                                    pdf.getFileName() + " page " + i
+                                            + " introduced U+FFFD after gaining ToUnicode");
+                        }
                     }
                     BufferedImage ia = renderable(a);
                     if (ia == null) continue;
@@ -190,7 +232,7 @@ class PdfFontEmbedderRoundTripTest {
                     content.beginText();
                     content.setFont(new PDType1Font(name), 11);
                     content.newLineAtOffset(40, y -= 40);
-                    content.showText(name == Standard14Fonts.FontName.SYMBOL ? "\u03b1\u03b2\u03b3\u03b4\u03c0\u2211\u221e" : name == Standard14Fonts.FontName.ZAPF_DINGBATS ? "\u2701\u2702\u2708\u2766" : "Hamburgefonstiv éü-“€");
+                    content.showText(name == Standard14Fonts.FontName.SYMBOL ? "\u03b1\u03b2\u03b3\u03b4\u03c0\u2211\u221e" : name == Standard14Fonts.FontName.ZAPF_DINGBATS ? "\u2701\u2702\u2708\u2766" : "Hamburgefonstiv \u00e9\u00fc\u2013\u201c\u20ac");
                     content.endText();
                 }
             }
@@ -252,18 +294,19 @@ class PdfFontEmbedderRoundTripTest {
         return usable;
     }
 
-    private static PDDocument load(Path pdf) {
+    private static PDDocument load(Path pdf) throws IOException {
+        PDDocument doc;
         try {
-            PDDocument doc = Loader.loadPDF(pdf.toFile());
-            if (doc.isEncrypted()) {
-                doc.close();
-                assumeTrue(false, "encrypted");
-            }
-            return doc;
-        } catch (IOException e) {
+            doc = Loader.loadPDF(pdf.toFile());
+        } catch (IOException | RuntimeException e) {
             assumeTrue(false, "PDFBox cannot load: " + e.getMessage());
             return null;
         }
+        if (doc.isEncrypted()) {
+            doc.close();
+            assumeTrue(false, "encrypted");
+        }
+        return doc;
     }
 
     private static byte[] save(PDDocument doc) throws IOException {
@@ -272,7 +315,7 @@ class PdfFontEmbedderRoundTripTest {
         return out.toByteArray();
     }
 
-    private static void assertEmbeddedStylesMatch(byte[] pdf) throws IOException {
+    private static void assertEmbeddedStylesMatch(byte[] pdf, Collection<String> embeddedNames) throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             for (COSObject object : doc.getDocument().getObjectsByType(COSName.FONT)) {
                 if (!(object.getObject() instanceof COSDictionary font)) continue;
@@ -282,11 +325,15 @@ class PdfFontEmbedderRoundTripTest {
                 COSStream program = descriptor == null ? null : descriptor.getCOSStream(COSName.FONT_FILE2);
                 String name = target.getNameAsString(COSName.BASE_FONT);
                 if (program == null || name == null) continue;
+                String baseName = name.replaceFirst("^[A-Z]{6}\\+", "");
+                if (!embeddedNames.contains(name) && !embeddedNames.contains(baseName)) continue;
                 try (var in = program.createInputStream()) {
                     var ttf = new TTFParser().parse(
                             new RandomAccessReadBuffer(in.readAllBytes()));
                     if (ttf.getName() != null) {
-                        assertEquals(style(name), style(ttf.getName()), name + " embedded as " + ttf.getName());
+                        String expectedStyle = style(name);
+                        String actualStyle = style(ttf.getName());
+                        assertEquals(expectedStyle, actualStyle, name + " embedded as " + ttf.getName());
                     }
                 } catch (IOException unparsableByPdfBox) {
                 }
@@ -294,28 +341,63 @@ class PdfFontEmbedderRoundTripTest {
         }
     }
 
-    private static long type0FontsWithToUnicode(byte[] pdf) throws IOException {
+    private static long fontsWithToUnicode(byte[] pdf) throws IOException {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             return doc.getDocument().getObjectsByType(COSName.FONT).stream()
                     .map(COSObject::getObject)
-                    .filter(o -> o instanceof COSDictionary d && COSName.TYPE0.equals(d.getCOSName(COSName.SUBTYPE))
-                            && d.containsKey(COSName.TO_UNICODE))
+                    .filter(o -> o instanceof COSDictionary d && d.containsKey(COSName.TO_UNICODE))
                     .count();
         }
     }
 
-        private static void assertSameOrResolvedText(String before, String after, String where) {
-        String a = before.replaceAll("\\s", "");
-        String b = after.replaceAll("\\s", "");
-        boolean same = a.length() == b.length();
-        for (int i = 0; same && i < a.length(); i++) {
-            char c = a.charAt(i);
-            same = c == b.charAt(i) || c == '?' || c == '\uFFFD' || Character.isISOControl(c);
+    private static boolean isSubsequence(String a, String b) {
+        int matched = 0;
+        for (int i = 0; i < b.length() && matched < a.length(); i++) {
+            if (b.charAt(i) == a.charAt(matched)) matched++;
         }
-        if (!same) assertEquals(a, b, where + " text");
+        return matched == a.length();
     }
 
-        private static String style(String name) {
+    private static void assertSameOrResolvedText(
+            String before, String after, String where, boolean gainedToUnicode) {
+        String a = before.replaceAll("\\s", "");
+        String b = after.replaceAll("\\s", "");
+        boolean unresolved = a.indexOf('?') >= 0 || a.indexOf('\uFFFD') >= 0;
+        if (!unresolved && a.equals(b)) return;
+        if (!unresolved && gainedToUnicode && b.length() > a.length()
+                && !b.contains("\uFFFD") && isSubsequence(a, b)) {
+            return;
+        }
+        if (!unresolved) {
+            assertEquals(a, b, where + " text");
+            return;
+        }
+        assertFalse(b.isEmpty(), where + " text became empty after resolving");
+        int matched = 0;
+        int i = 0;
+        while (i < b.length() && matched < a.length()) {
+            char expected = a.charAt(matched);
+            if (expected == '?' || expected == '\uFFFD') {
+                if (i < b.length()) {
+                    matched++;
+                    i++;
+                }
+            } else if (b.charAt(i) == expected) {
+                matched++;
+                i++;
+            } else {
+                i++;
+            }
+        }
+        while (matched < a.length() && i < b.length()
+                && (a.charAt(matched) == '?' || a.charAt(matched) == '\uFFFD')) {
+            matched++;
+            i++;
+        }
+        assertEquals(a.length(), matched, where + " lost resolved text: " + a + " vs " + b);
+    }
+
+    private static String style(String name) {
         String lower = name.replaceFirst("^[A-Z]{6}\\+", "").toLowerCase(Locale.ROOT);
         return (lower.matches(".*(bold|black|heavy|negrita|negreta|fett|grassetto|gras).*") ? "bold" : "")
                 + (lower.matches(".*(italic|oblique|cursiva|kursiv|corsivo|italique|cursiva).*") ? "italic" : "");

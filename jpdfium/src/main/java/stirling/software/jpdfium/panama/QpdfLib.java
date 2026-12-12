@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * FFM bindings for the in-process qpdf structural operations.
  * These drive the bundled qpdf library directly (no CLI subprocess).
  *
- * <strong>Concurrency:</strong> none of these methods enters the PDFium
+ * <p><strong>Concurrency:</strong> none of these methods enters the PDFium
  * domain. Every call owns a private {@link QpdfCall} confined
  * arena for all FFM argument/output storage, and the native bridge creates
  * independent {@code QPDF}/{@code QPDFWriter} instances per invocation, so
@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * to the domain. A single input/output path must still not be used
  * concurrently by the caller.
  *
- * File-backed variants ({@link #mergeFiles}, {@link #extractPagesToFile})
+ * <p>File-backed variants ({@link #mergeFiles}, {@link #extractPagesToFile})
  * never publish a partial destination: the native writer targets a sibling
  * staging file and the result is moved into place only after the bridge
  * reports success and the staging file validates non-empty.
@@ -113,6 +113,13 @@ public final class QpdfLib {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, ADDRESS, ADDRESS, ADDRESS,
                     JAVA_INT, ADDRESS, ADDRESS));
 
+    private static final MethodHandle REPLACE_FONT_STREAM_HANDLE =
+            Symbols.downcallOptionalUnguarded(
+                    "jpdfium_qpdf_replace_font_stream",
+                    FunctionDescriptor.of(
+                            JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS,
+                            ADDRESS));
+
     private static final MethodHandle EMBED_FONTS_FILE_HANDLE =
             Symbols.downcallOptionalUnguarded(
                     "jpdfium_qpdf_embed_fonts_file",
@@ -124,21 +131,65 @@ public final class QpdfLib {
             "jpdfium_qpdf_inspect_fonts",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
 
+    private static final MethodHandle INSPECT_FONTS_FILE_HANDLE =
+            Symbols.downcallOptionalUnguarded(
+                    "jpdfium_qpdf_inspect_fonts_file",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+
+    private static final MethodHandle SUBSET_FONTS_HANDLE = Symbols.downcallOptionalUnguarded(
+            "jpdfium_qpdf_subset_fonts",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+
+    /** Result of an in-place embedded-font subsetting pass */
+    public record FontSubsetResult(byte[] pdf, int fontsSubset) {}
+
+    /** True when this native build can subset already-embedded fonts */
+    public static boolean isSubsetFontsSupported() {
+        return SUBSET_FONTS_HANDLE != null && isFontReplacementSupported();
+    }
+
+    /** Subset already-embedded TrueType/OpenType fonts in-place */
+    public static FontSubsetResult subsetFonts(byte[] input) {
+        return subsetFonts(input, false);
+    }
+
+    /** Subset already-embedded TrueType/OpenType fonts in-place */
+    public static FontSubsetResult subsetFonts(byte[] input, boolean subsetTagged) {
+        if (SUBSET_FONTS_HANDLE == null || input == null || input.length == 0) {
+            return new FontSubsetResult(null, 0);
+        }
+        Semaphore held = acquireSlotOrThrow("font subsetting");
+        try (QpdfCall call = new QpdfCall()) {
+            MemorySegment count = call.arena.allocate(JAVA_INT);
+            int rc = (int) SUBSET_FONTS_HANDLE.invokeExact(call.copyBytes(input),
+                    (long) input.length, subsetTagged ? 1 : 0, call.outPtr, call.outLen, count);
+            int fonts = count.get(JAVA_INT, 0);
+            if (rc == 1) return new FontSubsetResult(null, 0);
+            if (rc == 0) return new FontSubsetResult(call.copyAndFree("qpdfSubsetFonts"), fonts);
+            throw new JPDFiumException("qpdf font subsetting failed (rc=" + rc + ")");
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            if (t instanceof JPDFiumException jpe) throw jpe;
+            throw new JPDFiumException("qpdf font subsetting failed", t);
+        } finally {
+            releaseSlot(held);
+        }
+    }
+
     /** True when this native build can embed font programs. */
     public static boolean isFontReplacementSupported() {
         return EMBED_FONTS_HANDLE != null;
     }
 
-    /** True when this native build can inventory every font resource. */
+    /** True when this native build can inventory every font resource */
     public static boolean isFontInventorySupported() {
         return INSPECT_FONTS_HANDLE != null;
     }
 
-    /**
-     * Every font dictionary in the document as a JSON array, including fonts that only appear
-     * in unused resource dictionaries or AcroForm {@code /DR}. Returns {@code null} when the
-     * native build cannot inventory fonts or the document cannot be parsed.
-     */
+    public static boolean isFileFontInventorySupported() {
+        return INSPECT_FONTS_FILE_HANDLE != null;
+    }
+
     public static String inspectFonts(byte[] input) {
         if (INSPECT_FONTS_HANDLE == null || input == null || input.length == 0) return null;
         Semaphore held = acquireSlotOrThrow("font inspection");
@@ -162,22 +213,67 @@ public final class QpdfLib {
         }
     }
 
-    /** Single-font form of {@link #embedFonts}, replacing the embedded program of every font named {@code baseFont}. */
+    public static String inspectFonts(Path input) {
+        if (INSPECT_FONTS_FILE_HANDLE == null || input == null) return null;
+        Semaphore held = acquireSlotOrThrow("font inspection");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment jsonPtr = arena.allocate(ADDRESS);
+            int rc = (int) INSPECT_FONTS_FILE_HANDLE.invokeExact(
+                    arena.allocateFrom(input.toAbsolutePath().toString()), jsonPtr);
+            if (rc != 0) return null;
+            MemorySegment json = jsonPtr.get(ADDRESS, 0);
+            if (json.equals(MemorySegment.NULL)) return null;
+            try {
+                return FfmHelper.readNativeString(json);
+            } finally {
+                JpdfiumH.jpdfium_free_string(json);
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("qpdf font inspection failed", t);
+        } finally {
+            releaseSlot(held);
+        }
+    }
+
     public static byte[] replaceFontStream(byte[] input, String baseFont, byte[] fontData) {
         if (input == null || input.length == 0 || baseFont == null || baseFont.isBlank()
                 || fontData == null || fontData.length == 0) {
             return null;
         }
-        byte[] out = embedFonts(input, Map.of(baseFont, fontData), -1);
-        if (out == null) throw new JPDFiumException("no font matching /BaseFont " + baseFont);
-        return out;
+        if (REPLACE_FONT_STREAM_HANDLE == null) {
+            byte[] out = embedFonts(input, Map.of(baseFont, fontData), false);
+            if (out == null) throw new JPDFiumException("no font matching /BaseFont " + baseFont);
+            return out;
+        }
+        Semaphore held = acquireSlotOrThrow("font replacement");
+        try (QpdfCall call = new QpdfCall()) {
+            int rc = (int) REPLACE_FONT_STREAM_HANDLE.invokeExact(call.copyBytes(input),
+                    (long) input.length, call.cString(baseFont), call.copyBytes(fontData),
+                    (long) fontData.length, call.outPtr, call.outLen);
+            if (rc == 0) return call.copyAndFree("qpdfReplaceFontStream");
+            if (rc == 1) throw new JPDFiumException("no font matching /BaseFont " + baseFont);
+            throw new JPDFiumException(switch (rc) {
+                case -2 -> "cannot replace fonts in a password-protected document";
+                case -3 -> "cannot replace fonts in a signed document (/ByteRange present)";
+                case -4 -> "unusable font program for " + baseFont;
+                default -> "qpdf font replacement failed (rc=" + rc + ")";
+            });
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            if (t instanceof JPDFiumException jpe) throw jpe;
+            throw new JPDFiumException("qpdf font replacement failed", t);
+        } finally {
+            releaseSlot(held);
+        }
     }
 
     public static byte[] embedFonts(byte[] input, Map<String, byte[]> fonts, boolean onlyMissing) {
-        return embedFonts(input, fonts, onlyMissing ? 1 : 0);
+        return embedFonts(input, fonts, onlyMissing, false);
     }
 
-    private static byte[] embedFonts(byte[] input, Map<String, byte[]> fonts, int mode) {
+    public static byte[] embedFonts(
+            byte[] input, Map<String, byte[]> fonts, boolean onlyMissing, boolean stripSignatures) {
         if (EMBED_FONTS_HANDLE == null) throw new JPDFiumException("font embedding requires native qpdf support");
         Semaphore held = acquireSlotOrThrow("font embedding");
         try (QpdfCall call = new QpdfCall()) {
@@ -189,8 +285,9 @@ public final class QpdfLib {
                 data.setAtIndex(ADDRESS, i, call.copyBytes(e.getValue()));
                 lens.setAtIndex(JAVA_LONG, i++, e.getValue().length);
             }
+            int flags = (onlyMissing ? 1 : 0) | (stripSignatures ? 2 : 0);
             int rc = (int) EMBED_FONTS_HANDLE.invokeExact(call.copyBytes(input), (long) input.length, n,
-                    names, data, lens, mode, call.outPtr, call.outLen);
+                    names, data, lens, flags, call.outPtr, call.outLen);
             if (rc == 0) return call.copyAndFree("qpdfEmbedFonts");
             if (rc == 1) return null;
             throw new JPDFiumException(switch (rc) {
@@ -217,6 +314,12 @@ public final class QpdfLib {
     public static boolean embedFontsToFile(
             Path input, Path output, Map<String, byte[]> fonts, boolean onlyMissing)
             throws IOException {
+        return embedFontsToFile(input, output, fonts, onlyMissing, false);
+    }
+
+    public static boolean embedFontsToFile(
+            Path input, Path output, Map<String, byte[]> fonts, boolean onlyMissing, boolean stripSignatures)
+            throws IOException {
         if (EMBED_FONTS_FILE_HANDLE == null) {
             throw new JPDFiumException("font embedding requires native qpdf support");
         }
@@ -236,6 +339,7 @@ public final class QpdfLib {
                 lens.setAtIndex(JAVA_LONG, i++, e.getValue().length);
             }
             staging = tx.staging();
+            int flags = (onlyMissing ? 1 : 0) | (stripSignatures ? 2 : 0);
             int rc =
                     (int)
                             EMBED_FONTS_FILE_HANDLE.invokeExact(
@@ -245,7 +349,7 @@ public final class QpdfLib {
                                     names,
                                     data,
                                     lens,
-                                    onlyMissing ? 1 : 0);
+                                    flags);
             if (rc == 1) return false;
             if (rc != 0) {
                 throw new JPDFiumException(
@@ -273,7 +377,7 @@ public final class QpdfLib {
     /**
      * Acquire a slot when bounded; no-op when unlimited.
      *
-     * The returned semaphore is the one that granted the slot. Pass it back
+     * <p>The returned semaphore is the one that granted the slot. Pass it back
      * to {@link #releaseSlot}: the bound can be swapped while a job runs, and
      * releasing to the new semaphore would inflate its limit while waiters
      * stayed parked on the old one.
@@ -913,7 +1017,7 @@ public final class QpdfLib {
      * input from disk and writing the result straight to disk. No document
      * bytes cross the FFI boundary, so this stays flat in Java heap.
      *
-     * The native writer targets a sibling staging file; {@code output} is
+     * <p>The native writer targets a sibling staging file; {@code output} is
      * replaced only after success plus a non-empty staging check, so a failed
      * optimize never leaves a partial destination behind.
      *
@@ -1041,7 +1145,7 @@ public final class QpdfLib {
      * writing the result straight to disk. No document bytes cross the
      * FFI boundary, so this stays flat in Java heap regardless of size.
      *
-     * The native writer targets a sibling staging file; {@code output} is
+     * <p>The native writer targets a sibling staging file; {@code output} is
      * replaced only after success plus a non-empty staging check, so a failed
      * merge never leaves a partial destination behind.
      *
@@ -1111,7 +1215,7 @@ public final class QpdfLib {
      * Extract specific pages (by zero-based index) from a file on disk,
      * writing the result straight to disk without heap copies.
      *
-     * Same staging/publish contract as {@link #mergeFiles}: {@code output}
+     * <p>Same staging/publish contract as {@link #mergeFiles}: {@code output}
      * is replaced only after a successful native write plus validation.
      *
      * @param input       input PDF file path
@@ -1418,7 +1522,7 @@ public final class QpdfLib {
     /**
      * Refuse to publish an output that is still password protected.
      *
-     * Decryption that reports success while leaving {@code /Encrypt} in place
+     * <p>Decryption that reports success while leaving {@code /Encrypt} in place
      * is the worst possible outcome here: the caller believes the protection is
      * gone. Opening the staged file with no password is the only check that
      * proves it, and it costs one parse against a full qpdf rewrite.
@@ -1500,6 +1604,10 @@ public final class QpdfLib {
         }
     }
 
+    private static void publish(Path staging, Path output) throws IOException {
+        publish(staging, output, 0);
+    }
+
     private static void publish(Path staging, Path output, boolean durable) throws IOException {
         publish(staging, output, 0, new PublishCommit(), durable);
     }
@@ -1534,6 +1642,11 @@ public final class QpdfLib {
         }
         publishCommitted(staging, output, maxBytes, false, durable);
         if (commit != null) commit.committed();
+    }
+
+    private static void publishCommitted(Path staging, Path output, long maxBytes, boolean noClobber)
+            throws IOException {
+        publishCommitted(staging, output, maxBytes, noClobber, true);
     }
 
     private static void publishCommitted(Path staging, Path output, long maxBytes, boolean noClobber,

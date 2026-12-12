@@ -345,7 +345,7 @@ public final class PdfBookmarkEditor {
         int nextObjNum = -1;
         int firstChildObjNum = -1;
         int lastChildObjNum = -1;
-        int count;
+        int count = 0;
         final ActionType actionType;
         final String uri;
 

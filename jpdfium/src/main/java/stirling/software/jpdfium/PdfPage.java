@@ -114,11 +114,6 @@ public final class PdfPage implements AutoCloseable {
      * @param dpi render resolution in DPI; must be positive
      * @return rendered pixels and the resulting dimensions
      */
-    RenderResult renderAtFlags(int dpi, int flags) {
-        ensureOpen();
-        return JpdfiumLib.renderPage(handle, dpi, false, flags);
-    }
-
     public RenderResult renderAt(int dpi) {
         return renderAt(dpi, false, null);
     }
@@ -715,7 +710,7 @@ public final class PdfPage implements AutoCloseable {
          *                      the native abandon backstop
          */
         private void retireAll(Retirement retirement, boolean ownerClosing) {
-            try {  // NOPMD - custom native teardown order
+            try {
                 // A stale owner already had its native page freed by the
                 // structural operation that invalidated it, so there is
                 // nothing left to close; every other case (session open,
@@ -727,10 +722,10 @@ public final class PdfPage implements AutoCloseable {
                     JpdfiumLib.renderPageProgressiveClose(rawPage);
                 }
             } finally {
-                try {  // NOPMD - custom native teardown order
+                try {
                     JpdfiumLib.releaseProgressiveSession();
                 } finally {
-                    try {  // NOPMD - lease release order matters
+                    try {
                         if (bufferLease != null) {
                             bufferLease.close();
                         }
@@ -741,7 +736,7 @@ public final class PdfPage implements AutoCloseable {
                             try {
                                 owner.releaseProgressive();
                             } finally {
-                                owner.clearSession(this);
+                                owner.clearSession(ProgressiveSession.this);
                             }
                         }
                     }
@@ -784,7 +779,7 @@ public final class PdfPage implements AutoCloseable {
                         if (written > 1) {
                             return FfmHelper.fromWideString(buf, written * 2L);
                         }
-                    } else {
+                    } else if (req <= 1) {
                         return "";
                     }
                 } catch (Throwable t) {
@@ -1171,7 +1166,7 @@ public final class PdfPage implements AutoCloseable {
     /**
      * Get the embedded thumbnail for this page as a {@link BufferedImage}.
      *
-     * <p>Preferred over {@link #thumbnail()} when a viewable image is needed -
+     * <p>Preferred over {@link #thumbnail()} when you need a viewable image -
      * dimensions are resolved via {@code FPDFPage_GetThumbnailAsBitmap} so the
      * result can be written directly to a PNG/JPEG file.
      *
@@ -1227,14 +1222,8 @@ public final class PdfPage implements AutoCloseable {
             case ANNOTATIONS -> flatten();
             case FULL -> {
                 if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
-                var sz = size();
-                float wPt = sz.width();
-                float hPt = sz.height();
-                byte[] jpegBytes = PdfDocument.encodeJpeg(renderAt(dpi).toBufferedImage(), 0.85f);
                 close();
-                ownerDoc.replacePageWithJpeg(pageIndex, jpegBytes, wPt, hPt);
-                ownerDoc.invalidateOpenPages();
-                ownerDoc.markContentModified();
+                ownerDoc.convertPageToImage(pageIndex, dpi);
             }
         }
     }
@@ -1562,7 +1551,7 @@ public final class PdfPage implements AutoCloseable {
             // depending on the abandon backstop. A session failure is
             // aggregated, never silently dropped, but native page retirement
             // still proceeds.
-            ProgressiveSession session = activeSession.getAndSet(null);  // NOPMD - closed by closeForOwnerTeardown below
+            ProgressiveSession session = activeSession.getAndSet(null);
             Throwable sessionFailure = null;
             if (session != null) {
                 try {

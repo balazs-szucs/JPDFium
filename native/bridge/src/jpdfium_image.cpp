@@ -335,7 +335,7 @@ JPDFIUM_EXPORT int32_t jpdfium_embed_jpeg_direct(int64_t doc_handle, const uint8
         return JPDFIUM_ERR_INVALID;
     }
 
-    // Direct JPEG embedding uses FPDFImageObj_LoadJpegFileInline
+    // For direct JPEG embedding, we would use FPDFImageObj_LoadJpegFileInline
     // This requires setting up a FPDF_FILEACCESS structure
     // Implementation deferred - use decoded bitmap path for now
     (void)page_width;

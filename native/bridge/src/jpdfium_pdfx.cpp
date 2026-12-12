@@ -241,6 +241,26 @@ std::string Name(QPDFObjectHandle h) {
     return h.isName() ? h.getName() : std::string();
 }
 
+void ClampPatternSteps(QPDFObjectHandle pattern) {
+    if (!pattern.isDictionary() && !pattern.isStream()) return;
+    QPDFObjectHandle dict = pattern.isStream() ? pattern.getDict() : pattern;
+    QPDFObjectHandle type = dict.getKey("/PatternType");
+    if (!type.isInteger() || type.getIntValueAsInt() != 1) return;
+    for (const char* key : {"/XStep", "/YStep"}) {
+        QPDFObjectHandle value = dict.getKey(key);
+        double step = value.isNumber() ? value.getNumericValue() : 1.0;
+        if (!std::isfinite(step) || std::fabs(step) < 1e-12) {
+            step = 1.0;
+        } else if (std::fabs(step) < 1.0) {
+            step = std::copysign(1.0, step);
+        } else if (std::fabs(step) > 32767.0) {
+            step = std::copysign(32767.0, step);
+        }
+        if (!value.isNumber() || std::fabs(value.getNumericValue() - step) > 1e-9)
+            dict.replaceKey(key, QPDFObjectHandle::newReal(step, 4));
+    }
+}
+
 ColourSpaceInfo Replaced(Kind kind, const char* device) {
     ColourSpaceInfo info;
     info.kind = kind;
@@ -1293,6 +1313,7 @@ void Converter::ProcessResources(Resources& res, int depth) {
     if (patterns.isDictionary()) {
         for (const std::string& key : patterns.getKeys()) {
             QPDFObjectHandle pat = patterns.getKey(key);
+            ClampPatternSteps(pat);
             if (pat.isStream()) ProcessContentHolder(pat, res.dict, depth + 1);
         }
     }

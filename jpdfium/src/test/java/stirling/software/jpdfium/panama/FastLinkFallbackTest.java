@@ -2,7 +2,6 @@ package stirling.software.jpdfium.panama;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import stirling.software.jpdfium.TestResources;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -38,7 +37,8 @@ class FastLinkFallbackTest {
     }
 
     private static byte[] pdf() throws Exception {
-        return TestResources.read(FastLinkFallbackTest.class, "/pdfs/general/minimal.pdf");
+        return Objects.requireNonNull(FastLinkFallbackTest.class.getResourceAsStream(
+                "/pdfs/general/minimal.pdf")).readAllBytes();
     }
 
     @Test
@@ -116,9 +116,13 @@ class FastLinkFallbackTest {
 
     @Test
     void neverIssuedHandlesAreRejectedSilently() {
-        // A never-issued handle has no native object, so close is a silent no-op.
-        // Raw JpdfiumH calls bypass the JpdfiumLib counters, proving the native
-        // registry rejects the handle independently.
+        // A handle this bridge never issued is refused by the native registry,
+        // so close is a silent no-op: it destroys nothing and reports nothing,
+        // because there is no native object corresponding to it.
+        //
+        // These are raw JpdfiumH calls on purpose. The runtime's live-resource
+        // counters live in the JpdfiumLib wrappers, so driving the raw symbols
+        // is what proves the native layer alone refuses the handle.
         PdfiumRuntime.LiveResources before = PdfiumRuntime.liveResources();
         JpdfiumH.jpdfium_page_close(0L);
         JpdfiumH.jpdfium_page_close(999999L);
