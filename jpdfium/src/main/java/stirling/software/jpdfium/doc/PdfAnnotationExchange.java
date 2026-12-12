@@ -21,6 +21,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -131,7 +132,11 @@ public final class PdfAnnotationExchange {
     public static byte[] exportFdf(PdfDocument doc) {
         StringBuilder sb = new StringBuilder(2048);
         sb.append("%FDF-1.2\n");
-        sb.append("1 0 obj\n<< /FDF << /Annots [\n");
+        sb.append("1 0 obj\n<< /FDF << /Fields [\n");
+        for (ExportField field : exportableFields(doc)) {
+            appendFieldFdf(sb, field);
+        }
+        sb.append("] /Annots [\n");
 
         for (int p = 0; p < doc.pageCount(); p++) {
             try (PdfPage page = doc.page(p)) {
@@ -262,13 +267,22 @@ public final class PdfAnnotationExchange {
         int annotationsImported = 0;
         List<String> warnings = new ArrayList<>();
 
+        // Form field values come first so a fields-only FDF still imports.
+        int fieldsImported = importFdfFields(doc, fdfStr, warnings);
+
         // Find /Annots array
         int annotsIdx = fdfStr.indexOf("/Annots");
-        if (annotsIdx < 0) return new ImportResult(0, 0, List.of("No /Annots array in FDF"));
+        if (annotsIdx < 0) {
+            if (fieldsImported == 0) warnings.add("No /Annots array in FDF");
+            return new ImportResult(0, fieldsImported, warnings);
+        }
 
         int arrayStart = fdfStr.indexOf('[', annotsIdx);
         int arrayEnd = fdfStr.indexOf(']', arrayStart);
-        if (arrayStart < 0 || arrayEnd < 0) return new ImportResult(0, 0, List.of("Malformed /Annots array"));
+        if (arrayStart < 0 || arrayEnd < 0) {
+            warnings.add("Malformed /Annots array");
+            return new ImportResult(0, fieldsImported, warnings);
+        }
 
         String annotsStr = fdfStr.substring(arrayStart + 1, arrayEnd);
 
@@ -306,7 +320,7 @@ public final class PdfAnnotationExchange {
             }
         }
 
-        return new ImportResult(annotationsImported, 0, warnings);
+        return new ImportResult(annotationsImported, fieldsImported, warnings);
     }
 
     /**
@@ -460,49 +474,139 @@ public final class PdfAnnotationExchange {
         }
     }
 
+    // One exportable form field: widgets sharing a name collapse to one entry.
+    private record ExportField(String name, List<String> values, List<Integer> indices, boolean button) {}
+
     private static void appendFormFields(StringBuilder sb, PdfDocument doc) {
-        // Form field values are exported from widget annotations
-        for (int p = 0; p < doc.pageCount(); p++) {
-            try (PdfPage page = doc.page(p)) {
-                MemorySegment rawPage = page.rawHandle();
-                int count;
-                try {
-                    count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
-                } catch (Throwable t) { continue; }
+        for (ExportField field : exportableFields(doc)) {
+            sb.append("    <field name=\"").append(escapeXml(field.name())).append("\">\n");
+            for (String value : field.values()) {
+                sb.append("      <value>").append(escapeXml(value)).append("</value>\n");
+            }
+            sb.append("    </field>\n");
+        }
+    }
 
-                for (int i = 0; i < count; i++) {
-                    MemorySegment annot;
-                    try {
-                        annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
-                    if (annot.equals(MemorySegment.NULL)) continue;
+    private static void appendFieldFdf(StringBuilder sb, ExportField field) {
+        sb.append("  << /T ").append(fdfString(field.name())).append(" /V ");
+        if (field.button()) {
+            String v = field.values().isEmpty() ? "Off" : field.values().getFirst();
+            sb.append('/').append(fdfName(v));
+        } else if (field.values().size() > 1) {
+            sb.append('[');
+            for (String v : field.values()) {
+                sb.append(' ').append(fdfString(v));
+            }
+            sb.append(" ]");
+        } else {
+            sb.append(fdfString(field.values().isEmpty() ? "" : field.values().getFirst()));
+        }
+        if (!field.indices().isEmpty()) {
+            sb.append(" /I [");
+            for (Integer idx : field.indices()) {
+                sb.append(' ').append(idx.intValue());
+            }
+            sb.append(" ]");
+        }
+        sb.append(" >>\n");
+    }
 
-                    try {
-                        int subtype;
-                        try {
-                            subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
-                        } catch (Throwable t) { continue; }
+    /**
+     * Widget annotations grouped by field name, minus signature and pushbutton
+     * fields (neither carries exportable data). Reading through the form
+     * fill environment (like {@code PdfFormReader}) resolves the parent field
+     * dict for non-merged widgets, where {@code /T} and {@code /V} do not live
+     * on the widget dict itself.
+     */
+    private static List<ExportField> exportableFields(PdfDocument doc) {
+        Map<String, List<FormField>> byName = new LinkedHashMap<>();
+        for (FormField widget : readAllFields(doc)) {
+            if (widget.name() == null || widget.name().isEmpty()) {
+                continue;
+            }
+            byName.computeIfAbsent(widget.name(), k -> new ArrayList<>()).add(widget);
+        }
+        List<ExportField> out = new ArrayList<>();
+        for (Map.Entry<String, List<FormField>> entry : byName.entrySet()) {
+            ExportField field = toExportField(entry.getKey(), entry.getValue());
+            if (field != null) {
+                out.add(field);
+            }
+        }
+        return out;
+    }
 
-                        if (subtype == AnnotationType.WIDGET.code()) {
-                            String name = readAnnotString(annot, "T");
-                            String value = readAnnotString(annot, "V");
-                            if (name != null && !name.isEmpty()) {
-                                sb.append("    <field name=\"").append(escapeXml(name)).append("\">\n");
-                                sb.append("      <value>").append(escapeXml(value != null ? value : "")).append("</value>\n");
-                                sb.append("    </field>\n");
-                            }
-                        }
-                    } finally {
-                        try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
-                        catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+    private static ExportField toExportField(String name, List<FormField> group) {
+        FormField first = group.getFirst();
+        return switch (first.type()) {
+            case SIGNATURE, PUSHBUTTON -> null;
+            case CHECKBOX -> new ExportField(name,
+                    List.of(first.checked() ? buttonValue(first) : "Off"), List.of(), true);
+            case RADIO -> {
+                String value = "Off";
+                for (FormField widget : group) {
+                    if (widget.checked()) {
+                        value = buttonValue(widget);
+                        break;
                     }
                 }
+                yield new ExportField(name, List.of(value), List.of(), true);
+            }
+            case COMBOBOX, LISTBOX -> {
+                List<String> selected = new ArrayList<>();
+                List<Integer> indices = new ArrayList<>();
+                for (Integer idx : first.selectedOptionIndices()) {
+                    if (idx != null && idx >= 0 && idx < first.options().size()) {
+                        String label = first.options().get(idx);
+                        if (label != null && !label.isEmpty()) {
+                            selected.add(label);
+                            indices.add(idx);
+                        }
+                    }
+                }
+                if (selected.isEmpty()) {
+                    selected.add(first.value() == null ? "" : first.value());
+                }
+                yield new ExportField(name, List.copyOf(selected), List.copyOf(indices), false);
+            }
+            default -> new ExportField(name,
+                    List.of(first.value() == null ? "" : first.value()), List.of(), false);
+        };
+    }
+
+    private static String buttonValue(FormField widget) {
+        String value = widget.exportValue();
+        if (value == null || value.isEmpty()) {
+            value = widget.value();
+        }
+        if (value == null || value.isEmpty() || "Off".equalsIgnoreCase(value)) {
+            value = "Yes";
+        }
+        value = value.trim();
+        return value.startsWith("/") ? value.substring(1) : value;
+    }
+
+    private static List<FormField> readAllFields(PdfDocument doc) {
+        List<PdfPage> openPages = new ArrayList<>();
+        List<MemorySegment> pages = new ArrayList<>();
+        try {
+            for (int p = 0; p < doc.pageCount(); p++) {
+                PdfPage page = doc.page(p);
+                openPages.add(page);
+                pages.add(page.rawHandle());
+            }
+            return PdfFormReader.readAll(doc.rawHandle(), pages);
+        } catch (RuntimeException e) {
+            return List.of();
+        } finally {
+            for (PdfPage page : openPages) {
+                page.close();
             }
         }
     }
 
     private static int importFormValues(PdfDocument doc, String xfdf, List<String> warnings) {
-        Map<String, String> values = new LinkedHashMap<>();
+        Map<String, List<String>> values = new LinkedHashMap<>();
         // Stack of enclosing field names; nested XFDF fields join with '.'
         Deque<String> names = new ArrayDeque<>();
         Matcher m = XFDF_FIELD_TOKEN.matcher(xfdf);
@@ -519,25 +623,462 @@ public final class PdfAnnotationExchange {
             } else if (!closing && !names.isEmpty() && !names.peekLast().isEmpty()) {
                 String full = String.join(".", names.stream().filter(n -> !n.isEmpty()).toList());
                 int valEnd = selfClosing ? m.end() : xfdf.indexOf("</value>", m.end());
-                if (valEnd < 0) break;
-                values.putIfAbsent(full, selfClosing ? "" : unescapeXml(xfdf.substring(m.end(), valEnd)));
+                if (valEnd < 0) {
+                    break;
+                }
+                String value = selfClosing ? "" : unescapeXml(xfdf.substring(m.end(), valEnd));
+                values.computeIfAbsent(full, k -> new ArrayList<>()).add(value);
                 m.region(selfClosing ? m.end() : valEnd + 8, xfdf.length());
             }
         }
         if (values.isEmpty()) {
             return 0;
         }
+        return fillParsedValues(doc, values, Map.of(), warnings, "XFDF");
+    }
+
+    private static int fillParsedValues(PdfDocument doc, Map<String, List<String>> values,
+                                        Map<String, List<Integer>> indices,
+                                        List<String> warnings, String format) {
         try {
-            FillResult result = PdfFormFiller.fill(doc).fromMap(values).apply();
+            Map<String, FormFieldType> types = targetFieldTypes(doc);
+            PdfFormFiller filler = PdfFormFiller.fill(doc);
+            Set<String> fieldNames = new LinkedHashSet<>(values.keySet());
+            fieldNames.addAll(indices.keySet());
+            for (String name : fieldNames) {
+                List<String> vals = values.getOrDefault(name, List.of());
+                if (types.get(name) == FormFieldType.CHECKBOX && vals.size() == 1) {
+                    if (isOffValue(vals.getFirst())) {
+                        filler.uncheck(name);
+                    } else {
+                        filler.check(name);
+                    }
+                } else if (!vals.isEmpty()) {
+                    filler.fromMap(Map.of(name, vals.getFirst()));
+                    if (vals.size() > 1) {
+                        filler.selectMultiple(name, vals);
+                    }
+                }
+                List<Integer> idx = indices.get(name);
+                if (idx != null && !idx.isEmpty()) {
+                    filler.selectByIndices(name, idx);
+                }
+            }
+            FillResult result = filler.apply();
             if (!result.skippedFields().isEmpty()) {
-                warnings.add("Skipped XFDF form fields: "
+                warnings.add("Skipped " + format + " form fields: "
                         + String.join(", ", result.skippedFields()));
             }
             return result.filledCount();
         } catch (RuntimeException e) {
-            warnings.add("Failed to import XFDF form fields: " + e.getMessage());
+            warnings.add("Failed to import " + format + " form fields: " + e.getMessage());
             return 0;
         }
+    }
+
+    private static Map<String, FormFieldType> targetFieldTypes(PdfDocument doc) {
+        Map<String, FormFieldType> types = new LinkedHashMap<>();
+        for (FormField field : readAllFields(doc)) {
+            if (field.name() != null && !field.name().isEmpty()) {
+                types.putIfAbsent(field.name(), field.type());
+            }
+        }
+        return types;
+    }
+
+    private static boolean isOffValue(String value) {
+        if (value == null) {
+            return true;
+        }
+        String trimmed = value.trim();
+        return "Off".equalsIgnoreCase(trimmed) || "false".equalsIgnoreCase(trimmed)
+                || "no".equalsIgnoreCase(trimmed) || "0".equals(trimmed);
+    }
+
+    /** Parse the /Fields array of an FDF document and fill the target fields. */
+    private static int importFdfFields(PdfDocument doc, String fdfStr, List<String> warnings) {
+        String fieldsArray = fdfArrayContent(fdfStr, "/Fields");
+        if (fieldsArray == null) {
+            return 0;
+        }
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        Map<String, List<Integer>> indices = new LinkedHashMap<>();
+        for (String dict : fdfDicts(fieldsArray)) {
+            String name = fdfObjectString(dict, "/T");
+            if (name == null || name.isEmpty()) {
+                continue;
+            }
+            List<String> vals = fdfObjectValues(dict, "/V");
+            if (vals != null) {
+                values.put(name, vals);
+            }
+            List<Integer> idx = fdfIndices(dict);
+            if (!idx.isEmpty()) {
+                indices.put(name, idx);
+            }
+        }
+        if (values.isEmpty() && indices.isEmpty()) {
+            return 0;
+        }
+        return fillParsedValues(doc, values, indices, warnings, "FDF");
+    }
+
+    private record FdfParsed(List<String> values, int end) {}
+
+    private static String fdfObjectString(String dict, String key) {
+        List<String> values = fdfObjectValues(dict, key);
+        return values == null || values.isEmpty() ? null : values.getFirst();
+    }
+
+    private static List<String> fdfObjectValues(String dict, String key) {
+        int pos = fdfValueStart(dict, key);
+        if (pos < 0) {
+            return null;
+        }
+        return parseFdfObject(dict, pos);
+    }
+
+    private static List<Integer> fdfIndices(String dict) {
+        int pos = fdfValueStart(dict, "/I");
+        List<Integer> out = new ArrayList<>();
+        if (pos < 0) {
+            return out;
+        }
+        int i = skipFdfWs(dict, pos);
+        if (i < dict.length() && dict.charAt(i) == '[') {
+            i++;
+        }
+        while (i < dict.length()) {
+            i = skipFdfWs(dict, i);
+            if (i >= dict.length() || dict.charAt(i) == ']') {
+                break;
+            }
+            int start = i;
+            if (dict.charAt(i) == '-') {
+                i++;
+            }
+            while (i < dict.length() && Character.isDigit(dict.charAt(i))) {
+                i++;
+            }
+            if (i == start) {
+                break;
+            }
+            try {
+                out.add(Integer.parseInt(dict.substring(start, i)));
+            } catch (NumberFormatException e) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /** Index just past {@code key} at a token boundary, or -1. */
+    private static int fdfValueStart(String dict, String key) {
+        int idx = 0;
+        while ((idx = dict.indexOf(key, idx)) >= 0) {
+            boolean beforeOk = idx == 0 || isFdfDelimiter(dict.charAt(idx - 1));
+            int after = idx + key.length();
+            boolean afterOk = after >= dict.length() || isFdfDelimiter(dict.charAt(after));
+            if (beforeOk && afterOk) {
+                return after;
+            }
+            idx = after;
+        }
+        return -1;
+    }
+
+    private static boolean isFdfDelimiter(char c) {
+        return Character.isWhitespace(c) || c == '(' || c == ')' || c == '<' || c == '>'
+                || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%';
+    }
+
+    private static int skipFdfWs(String s, int i) {
+        while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    /** Values of one FDF object: scalar, or every element of an array object. */
+    private static List<String> parseFdfObject(String s, int pos) {
+        int i = skipFdfWs(s, pos);
+        if (i >= s.length()) {
+            return null;
+        }
+        if (s.charAt(i) == '[') {
+            List<String> out = new ArrayList<>();
+            i++;
+            while (true) {
+                i = skipFdfWs(s, i);
+                if (i >= s.length() || s.charAt(i) == ']') {
+                    break;
+                }
+                FdfParsed parsed = parseFdfScalar(s, i);
+                if (parsed == null) {
+                    break;
+                }
+                out.addAll(parsed.values());
+                i = parsed.end();
+            }
+            return out;
+        }
+        FdfParsed parsed = parseFdfScalar(s, i);
+        return parsed == null ? null : parsed.values();
+    }
+
+    private static FdfParsed parseFdfScalar(String s, int pos) {
+        char c = s.charAt(pos);
+        if (c == '(') {
+            StringBuilder sb = new StringBuilder();
+            int i = pos + 1;
+            int depth = 1;
+            while (i < s.length() && depth > 0) {
+                char ch = s.charAt(i);
+                if (ch == '\\' && i + 1 < s.length()) {
+                    i = appendFdfEscape(s, i, sb);
+                } else if (ch == '(') {
+                    depth++;
+                    sb.append(ch);
+                    i++;
+                } else if (ch == ')') {
+                    depth--;
+                    if (depth > 0) {
+                        sb.append(ch);
+                    }
+                    i++;
+                } else {
+                    sb.append(ch);
+                    i++;
+                }
+            }
+            return new FdfParsed(List.of(sb.toString()), i);
+        }
+        if (c == '<') {
+            if (pos + 1 < s.length() && s.charAt(pos + 1) == '<') {
+                return null;
+            }
+            int end = s.indexOf('>', pos);
+            if (end < 0) {
+                return null;
+            }
+            return new FdfParsed(List.of(decodeFdfHex(s.substring(pos + 1, end))), end + 1);
+        }
+        if (c == '/') {
+            int i = pos + 1;
+            StringBuilder sb = new StringBuilder();
+            while (i < s.length() && !isFdfDelimiter(s.charAt(i))) {
+                if (s.charAt(i) == '#' && i + 2 < s.length()) {
+                    int hi = Character.digit(s.charAt(i + 1), 16);
+                    int lo = Character.digit(s.charAt(i + 2), 16);
+                    if (hi >= 0 && lo >= 0) {
+                        sb.append((char) (hi * 16 + lo));
+                        i += 3;
+                        continue;
+                    }
+                }
+                sb.append(s.charAt(i));
+                i++;
+            }
+            return new FdfParsed(List.of(sb.toString()), i);
+        }
+        int i = pos;
+        while (i < s.length() && !isFdfDelimiter(s.charAt(i))) {
+            i++;
+        }
+        if (i == pos) {
+            return null;
+        }
+        return new FdfParsed(List.of(s.substring(pos, i)), i);
+    }
+
+    private static int appendFdfEscape(String s, int slashPos, StringBuilder sb) {
+        char esc = s.charAt(slashPos + 1);
+        switch (esc) {
+            case 'n' -> sb.append('\n');
+            case 'r' -> sb.append('\r');
+            case 't' -> sb.append('\t');
+            case 'b' -> sb.append('\b');
+            case 'f' -> sb.append('\f');
+            case '(', ')', '\\' -> sb.append(esc);
+            case '\n' -> { /* line continuation */ }
+            case '\r' -> { /* line continuation, possibly CRLF */ }
+            default -> {
+                if (esc >= '0' && esc <= '7') {
+                    int value = 0;
+                    int i = slashPos + 1;
+                    int count = 0;
+                    while (i < s.length() && count < 3 && s.charAt(i) >= '0' && s.charAt(i) <= '7') {
+                        value = value * 8 + (s.charAt(i) - '0');
+                        i++;
+                        count++;
+                    }
+                    sb.append((char) value);
+                    return i;
+                }
+                sb.append(esc);
+            }
+        }
+        int next = slashPos + 2;
+        if (esc == '\r' && next < s.length() && s.charAt(next) == '\n') {
+            next++;
+        }
+        return next;
+    }
+
+    private static String decodeFdfHex(String hex) {
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < hex.length(); i++) {
+            char c = hex.charAt(i);
+            if (!Character.isWhitespace(c)) {
+                digits.append(c);
+            }
+        }
+        if ((digits.length() & 1) == 1) {
+            digits.append('0');
+        }
+        byte[] bytes = new byte[digits.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int hi = Character.digit(digits.charAt(i * 2), 16);
+            int lo = Character.digit(digits.charAt(i * 2 + 1), 16);
+            bytes[i] = (byte) ((hi < 0 ? 0 : hi) * 16 + (lo < 0 ? 0 : lo));
+        }
+        if (bytes.length >= 2 && bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 2; i + 1 < bytes.length; i += 2) {
+                sb.append((char) (((bytes[i] & 0xFF) << 8) | (bytes[i + 1] & 0xFF)));
+            }
+            return sb.toString();
+        }
+        StringBuilder sb = new StringBuilder(bytes.length);
+        for (byte b : bytes) {
+            sb.append((char) (b & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    /** Inner text of the array object following {@code key}, or null. */
+    private static String fdfArrayContent(String s, String key) {
+        int keyPos = fdfValueStart(s, key);
+        if (keyPos < 0) {
+            return null;
+        }
+        int start = s.indexOf('[', keyPos);
+        if (start < 0) {
+            return null;
+        }
+        int depth = 1;
+        int i = start + 1;
+        while (i < s.length()) {
+            char c = s.charAt(i);
+            if (c == '(') {
+                i = skipFdfLiteral(s, i);
+            } else if (c == '[') {
+                depth++;
+                i++;
+            } else if (c == ']') {
+                depth--;
+                if (depth == 0) {
+                    return s.substring(start + 1, i);
+                }
+                i++;
+            } else {
+                i++;
+            }
+        }
+        return null;
+    }
+
+    private static List<String> fdfDicts(String content) {
+        List<String> out = new ArrayList<>();
+        int i = 0;
+        while (i < content.length()) {
+            int start = content.indexOf("<<", i);
+            if (start < 0) {
+                break;
+            }
+            int depth = 1;
+            int j = start + 2;
+            while (j < content.length() && depth > 0) {
+                char c = content.charAt(j);
+                if (c == '(') {
+                    j = skipFdfLiteral(content, j);
+                } else if (c == '<' && j + 1 < content.length() && content.charAt(j + 1) == '<') {
+                    depth++;
+                    j += 2;
+                } else if (c == '>' && j + 1 < content.length() && content.charAt(j + 1) == '>') {
+                    depth--;
+                    j += 2;
+                } else {
+                    j++;
+                }
+            }
+            if (depth != 0) {
+                break;
+            }
+            out.add(content.substring(start + 2, j - 2));
+            i = j;
+        }
+        return out;
+    }
+
+    private static int skipFdfLiteral(String s, int pos) {
+        int depth = 1;
+        int i = pos + 1;
+        while (i < s.length() && depth > 0) {
+            char c = s.charAt(i);
+            if (c == '\\') {
+                i += 2;
+            } else if (c == '(') {
+                depth++;
+                i++;
+            } else if (c == ')') {
+                depth--;
+                i++;
+            } else {
+                i++;
+            }
+        }
+        return i;
+    }
+
+    private static String fdfString(String s) {
+        boolean ascii = true;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c > 0x7E) {
+                ascii = false;
+                break;
+            }
+        }
+        if (!ascii) {
+            StringBuilder sb = new StringBuilder("<FEFF");
+            for (int i = 0; i < s.length(); i++) {
+                sb.append(String.format("%04X", (int) s.charAt(i)));
+            }
+            return sb.append('>').toString();
+        }
+        StringBuilder sb = new StringBuilder("(");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' || c == '(' || c == ')') {
+                sb.append('\\');
+            }
+            sb.append(c);
+        }
+        return sb.append(')').toString();
+    }
+
+    private static String fdfName(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c > 0x21 && c < 0x7F && "#()<>[]{}/%".indexOf(c) < 0) {
+                sb.append(c);
+            } else {
+                sb.append(String.format("#%02X", (int) c));
+            }
+        }
+        return sb.toString();
     }
 
     private static String typeToXfdfTag(AnnotationType type) {
