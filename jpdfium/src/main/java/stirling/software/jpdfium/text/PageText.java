@@ -8,8 +8,8 @@ import java.util.List;
  * Provides access at multiple granularity levels: page -> lines -> words -> chars.
  *
  * @param pageIndex zero-based page index
- * @param lines     text lines in reading order
- * @param chars     all characters in page order
+ * @param lines     text lines in geometric reading order (top-to-bottom, left-to-right)
+ * @param chars     all characters in content order as returned by the text page
  */
 public record PageText(
         int pageIndex,
