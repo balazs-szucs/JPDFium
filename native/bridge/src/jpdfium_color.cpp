@@ -49,6 +49,7 @@
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/Pipeline.hh>
 #include <qpdf/QPDFWriter.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
@@ -1053,6 +1054,34 @@ std::string PdfDateToXmp(const std::string& pdf) {
     return out;
 }
 
+// Bound decoded /Metadata while qpdf streams it (mirrors the XMP-redaction
+// pipeline in jpdfium_advanced.cpp): getStreamData(qpdf_dl_all) materializes
+// the whole packet before the kMaxXmpBytes check below can reject it, so a
+// small Flate stream could expand without bound first.
+class LimitedPdfxPipeline final : public Pipeline {
+   public:
+    LimitedPdfxPipeline(std::string& out, size_t limit)
+        : Pipeline("jpdfium-pdfx-xmp-limit", nullptr), out_(out), limit_(limit) {}
+
+    void write(unsigned char const* data, size_t len) override {
+        if (overflow_) return;
+        if (len > limit_ - out_.size()) {
+            overflow_ = true;
+            out_.clear();
+            throw std::length_error("XMP metadata exceeds limit");
+        }
+        out_.append(reinterpret_cast<char const*>(data), len);
+    }
+
+    void finish() override {}
+    bool overflow() const { return overflow_; }
+
+   private:
+    std::string& out_;
+    size_t limit_;
+    bool overflow_ = false;
+};
+
 void UpdateOrCreatePdfxMetadata(QPDF* qpdf, const char* version, const char* conformance) {
     const std::string ver = NormaliseString(version, "");
     if (ver.empty()) return;
@@ -1108,11 +1137,16 @@ void UpdateOrCreatePdfxMetadata(QPDF* qpdf, const char* version, const char* con
     if (root.hasKey("/Metadata")) {
         QPDFObjectHandle metadata = root.getKey("/Metadata");
         if (metadata.isStream()) {
-            std::shared_ptr<Buffer> buffer = metadata.getStreamData(qpdf_dl_all);
-            if (buffer && buffer->getSize() > 0) {
-                xml.assign(reinterpret_cast<const char*>(buffer->getBuffer()),
-                           static_cast<size_t>(buffer->getSize()));
+            std::string decoded;
+            bool ok = false;
+            try {
+                LimitedPdfxPipeline pipeline(decoded, kMaxXmpBytes);
+                ok = metadata.pipeStreamData(&pipeline, nullptr, 0, qpdf_dl_all, true, false) &&
+                     !pipeline.overflow();
+            } catch (...) {
+                ok = false;  // over the cap or undecodable: minimal packet below
             }
+            if (ok) xml = decoded;
         }
     }
 
