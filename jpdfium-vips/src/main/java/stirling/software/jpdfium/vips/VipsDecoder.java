@@ -212,7 +212,12 @@ public final class VipsDecoder {
     }
 
     /** Validates bounds against decompression bombs and writes to the bridge RGBA buffer. */
-    private static byte[] toRgbaFrame(VImage image) {
+    private static byte[] toRgbaFrame(VImage loaded) {
+        // Honour EXIF orientation, as the thumbnail path already does via
+        // vips_thumbnail. Without this, phone photos embed sideways in PDFs
+        // while their thumbnails display upright. Images without an
+        // orientation tag pass through unchanged.
+        VImage image = loaded.autorot();
         int w = image.getWidth();
         int h = image.getHeight();
         if (w <= 0 || h <= 0) {
