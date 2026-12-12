@@ -113,16 +113,10 @@ public final class PdfStructureEditor {
 
                 if (isHeading != currentIsHeading && !currentBlock.isEmpty()) {
                     // Flush current block
-                    if (currentIsHeading) {
-                        Rect r = blockRect(currentBlock);
-                        int level = inferHeadingLevel(averageFontSize(currentBlock.getFirst()), medianFontSize);
-                        builder.addHeading(p, r, level, blockText(currentBlock));
-                        headings++;
-                    } else {
-                        Rect r = blockRect(currentBlock);
-                        builder.addParagraph(p, r, blockText(currentBlock));
-                        paragraphs++;
-                    }
+                    int[] flushed = flushAutoTagBlock(builder, p, currentBlock, currentIsHeading,
+                            headingThreshold, medianFontSize);
+                    headings += flushed[0];
+                    paragraphs += flushed[1];
                     currentBlock = new ArrayList<>();
                 }
                 currentBlock.add(line);
@@ -131,21 +125,63 @@ public final class PdfStructureEditor {
 
             // Flush remaining block
             if (!currentBlock.isEmpty()) {
-                if (currentIsHeading) {
-                    Rect r = blockRect(currentBlock);
-                    int level = inferHeadingLevel(averageFontSize(currentBlock.getFirst()), medianFontSize);
-                    builder.addHeading(p, r, level, blockText(currentBlock));
-                    headings++;
-                } else {
-                    Rect r = blockRect(currentBlock);
-                    builder.addParagraph(p, r, blockText(currentBlock));
-                    paragraphs++;
-                }
+                int[] flushed = flushAutoTagBlock(builder, p, currentBlock, currentIsHeading,
+                        headingThreshold, medianFontSize);
+                headings += flushed[0];
+                paragraphs += flushed[1];
             }
         }
 
         builder.apply();
         return new TagResult(headings, paragraphs, tables, figures, lists);
+    }
+
+    /**
+     * Flush one auto-tag block, returning {@code [headings, paragraphs]} added.
+     * Heading candidates are split into size-homogeneous sub-blocks (ef16):
+     * adjacent large lines at different sizes (e.g. a 16pt paragraph directly
+     * followed by a 20pt heading) must not merge, and a sub-block that looks
+     * like wrapped prose is tagged as a paragraph, not a heading.
+     */
+    private static int[] flushAutoTagBlock(Builder builder, int pageIndex, List<TextLine> block,
+            boolean headingCandidate, float headingThreshold, float medianFontSize) {
+        if (!headingCandidate) {
+            builder.addParagraph(pageIndex, blockRect(block), blockText(block));
+            return new int[] {0, 1};
+        }
+        int headings = 0;
+        int paragraphs = 0;
+        List<TextLine> sub = new ArrayList<>();
+        float subSize = 0f;
+        for (TextLine line : block) {
+            float lineSize = averageFontSize(line);
+            if (!sub.isEmpty() && !HeadingHeuristics.sameSizeBucket(lineSize, subSize)) {
+                int[] flushed = flushHeadingSubBlock(builder, pageIndex, sub, headingThreshold, medianFontSize);
+                headings += flushed[0];
+                paragraphs += flushed[1];
+                sub = new ArrayList<>();
+            }
+            if (sub.isEmpty()) subSize = lineSize;
+            sub.add(line);
+        }
+        if (!sub.isEmpty()) {
+            int[] flushed = flushHeadingSubBlock(builder, pageIndex, sub, headingThreshold, medianFontSize);
+            headings += flushed[0];
+            paragraphs += flushed[1];
+        }
+        return new int[] {headings, paragraphs};
+    }
+
+    private static int[] flushHeadingSubBlock(Builder builder, int pageIndex, List<TextLine> sub,
+            float headingThreshold, float medianFontSize) {
+        Rect r = blockRect(sub);
+        if (HeadingHeuristics.isHeadingBlock(sub, headingThreshold)) {
+            int level = inferHeadingLevel(averageFontSize(sub.getFirst()), medianFontSize);
+            builder.addHeading(pageIndex, r, level, blockText(sub));
+            return new int[] {1, 0};
+        }
+        builder.addParagraph(pageIndex, r, blockText(sub));
+        return new int[] {0, 1};
     }
 
     private static float computeMedianFontSize(PageText pageText) {

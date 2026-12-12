@@ -7,6 +7,7 @@ import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.text.TextChar;
+import stirling.software.jpdfium.text.TextLine;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -569,41 +570,43 @@ public final class PdfBookmarkEditor {
 
     private static List<HeadingCandidate> extractHeadings(PageText pageText, int pageIndex, float minFontSize) {
         List<HeadingCandidate> result = new ArrayList<>();
-        if (pageText.chars().isEmpty()) return result;
+        if (pageText.lines().isEmpty()) return result;
 
-        StringBuilder currentRun = new StringBuilder(64);
-        float currentFontSize = 0;
-
-        for (TextChar textChar : pageText.chars()) {
-            if (textChar.fontSize() >= minFontSize) {
-                if (!(Math.abs(textChar.fontSize() - currentFontSize) < 0.5f) && !currentRun.isEmpty()) {
-                    String text = currentRun.toString().strip();
-                    if (!text.isBlank() && text.length() <= 200) {
-                        result.add(new HeadingCandidate(text, pageIndex, currentFontSize));
-                    }
-                    currentRun.setLength(0);
-                }
-                currentFontSize = textChar.fontSize();
-                currentRun.append(textChar.toChar());
-            } else {
-                if (!currentRun.isEmpty()) {
-                    String text = currentRun.toString().strip();
-                    if (!text.isBlank() && text.length() <= 200) {
-                        result.add(new HeadingCandidate(text, pageIndex, currentFontSize));
-                    }
-                    currentRun.setLength(0);
-                    currentFontSize = 0;
-                }
+        // Line-based (ef16): group consecutive predominantly-large lines of a
+        // similar size into a block, then keep only blocks that look like
+        // headings. A wrapped large-font paragraph is a multi-line block and
+        // is rejected instead of becoming one outline entry per line.
+        List<TextLine> block = new ArrayList<>();
+        float blockSize = 0f;
+        for (stirling.software.jpdfium.text.TextLine line : pageText.lines()) {
+            boolean atHeadingSize = HeadingHeuristics.lineAtHeadingSize(line, minFontSize);
+            float lineSize = HeadingHeuristics.lineDominantSize(line);
+            if (atHeadingSize && !block.isEmpty() && !HeadingHeuristics.sameSizeBucket(lineSize, blockSize)) {
+                flushHeadingBlock(result, block, pageIndex, minFontSize);
+                block = new ArrayList<>();
+            }
+            if (atHeadingSize) {
+                if (block.isEmpty()) blockSize = lineSize;
+                block.add(line);
+            } else if (!block.isEmpty()) {
+                flushHeadingBlock(result, block, pageIndex, minFontSize);
+                block = new ArrayList<>();
             }
         }
-        if (!currentRun.isEmpty()) {
-            String text = currentRun.toString().strip();
-            if (!text.isBlank() && text.length() <= 200) {
-                result.add(new HeadingCandidate(text, pageIndex, currentFontSize));
-            }
+        if (!block.isEmpty()) {
+            flushHeadingBlock(result, block, pageIndex, minFontSize);
         }
 
         return result;
+    }
+
+    private static void flushHeadingBlock(List<HeadingCandidate> result,
+            List<TextLine> block, int pageIndex, float minFontSize) {
+        if (!HeadingHeuristics.isHeadingBlock(block, minFontSize)) {
+            return;
+        }
+        result.add(new HeadingCandidate(HeadingHeuristics.joinText(block), pageIndex,
+                HeadingHeuristics.lineDominantSize(block.getFirst())));
     }
 
     private static long findPreviousXref(String pdf) {

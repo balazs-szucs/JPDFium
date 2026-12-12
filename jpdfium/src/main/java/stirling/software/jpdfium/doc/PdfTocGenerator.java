@@ -49,26 +49,46 @@ public final class PdfTocGenerator {
 
         for (int p = 0; p < doc.pageCount(); p++) {
             PageText pageText = PdfTextExtractor.extractPage(doc, p);
+            List<TextLine> block = new ArrayList<>();
+            float blockSize = 0f;
             for (TextLine line : pageText.lines()) {
-                List<TextChar> allChars = lineChars(line);
-                if (allChars.isEmpty()) continue;
-
-                // Check if any character in the line exceeds the heading threshold
-                float maxSize = 0;
-                for (var ch : allChars) {
-                    if (ch.fontSize() > maxSize) maxSize = ch.fontSize();
+                boolean atHeadingSize = HeadingHeuristics.lineAtHeadingSize(line, minHeadingFontSize);
+                float lineSize = HeadingHeuristics.lineDominantSize(line);
+                if (atHeadingSize && !block.isEmpty() && !HeadingHeuristics.sameSizeBucket(lineSize, blockSize)) {
+                    flushTocBlock(entries, p, block, minHeadingFontSize);
+                    block = new ArrayList<>();
                 }
-
-                if (maxSize >= minHeadingFontSize) {
-                    String text = line.text().strip();
-                    if (!text.isEmpty() && text.length() > 1) {
-                        float y = allChars.getFirst().y();
-                        entries.add(new TocEntry(p, text, maxSize, y));
-                    }
+                if (atHeadingSize) {
+                    if (block.isEmpty()) blockSize = lineSize;
+                    block.add(line);
+                } else if (!block.isEmpty()) {
+                    flushTocBlock(entries, p, block, minHeadingFontSize);
+                    block = new ArrayList<>();
                 }
+            }
+            if (!block.isEmpty()) {
+                flushTocBlock(entries, p, block, minHeadingFontSize);
             }
         }
         return entries;
+    }
+
+    private static void flushTocBlock(List<TocEntry> entries, int pageIndex, List<TextLine> block,
+            float minHeadingFontSize) {
+        if (!HeadingHeuristics.isHeadingBlock(block, minHeadingFontSize)) {
+            return;
+        }
+        // y from the first character of the first line, as before.
+        float y = 0f;
+        outer:
+        for (TextWord w : block.getFirst().words()) {
+            for (TextChar ch : w.chars()) {
+                y = ch.y();
+                break outer;
+            }
+        }
+        entries.add(new TocEntry(pageIndex, HeadingHeuristics.joinText(block),
+                HeadingHeuristics.lineDominantSize(block.getFirst()), y));
     }
 
     /**
@@ -198,13 +218,5 @@ public final class PdfTocGenerator {
             NativeRuntime.rethrowFatal(t);
             // Swallow - text obj creation failed
         }
-    }
-
-    private static List<TextChar> lineChars(TextLine line) {
-        List<TextChar> chars = new ArrayList<>();
-        for (TextWord w : line.words()) {
-            chars.addAll(w.chars());
-        }
-        return chars;
     }
 }
