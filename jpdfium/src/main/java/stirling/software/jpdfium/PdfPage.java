@@ -216,6 +216,12 @@ public final class PdfPage implements AutoCloseable {
         // byte[] plus an int[] and no Java pack loop). Stub: keep the RGBA path.
         if (NativeRuntime.isFull()) {
             int flags = quality != null ? quality.flags() : 0;
+            boolean drawWidgets = quality == null
+                    || (flags & RenderFlags.ANNOTATIONS) != 0;
+            if (drawWidgets) {
+                return JpdfiumLib.renderPageFormImage(handle, rawDocHandleForRead(), dpi,
+                        transparent, flags);
+            }
             return JpdfiumLib.renderPageImage(handle, dpi, transparent, flags);
         }
         RenderResult result = renderAt(dpi, transparent, quality);
