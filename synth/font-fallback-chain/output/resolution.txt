@@ -1,0 +1,10 @@
+chain: [0]=LiberationSans-Regular (Latin), [1]=NotoSansArabic-Regular
+codepoints: U+0041 U+0627 U+0628 U+0042 U+1F600
+owners:      [0, 1, 1, 0, -1]
+uncovered:   [128512]
+segments:
+  font=0 codepoints[0..0]
+  font=1 codepoints[1..2]
+  font=0 codepoints[3..3]
+  font=-1 codepoints[4..4]
+FAIL policy: no font in the chain covers U+1F600

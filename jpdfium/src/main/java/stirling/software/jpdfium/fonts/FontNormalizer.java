@@ -7,6 +7,7 @@ import stirling.software.jpdfium.util.NativeJsonParser;
 
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
+import java.util.List;
 
 /**
  * Font normalization pipeline - fixes broken fonts that cause auto-redact failures,
@@ -147,6 +148,38 @@ public final class FontNormalizer {
      * @return subsetted font bytes
      */
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
+        return FontLib.subset(fontData, codepoints, retainGids);
+    }
+
+    /**
+     * Subset with an explicit missing-glyph policy.
+     *
+     * <p>Plain {@link #subset(byte[], int[], boolean)} keeps the historical
+     * behaviour: a codepoint the font does not cover is silently mapped onto
+     * {@code .notdef} by the subsetter, so the character renders blank with no
+     * signal. Under {@link FontFallbackChain.UncoveredPolicy#FAIL} the font is
+     * checked first and {@link stirling.software.jpdfium.exception.MissingGlyphException}
+     * lists every uncovered codepoint instead of producing a lossy subset.
+     *
+     * @param fontData    raw font bytes
+     * @param codepoints  Unicode codepoints to retain in the subset
+     * @param retainGids  if true, keep original GIDs (HB_SUBSET_FLAGS_RETAIN_GIDS)
+     * @param policy      {@code FAIL} to refuse uncovered codepoints, {@code NOTDEF} for legacy behaviour
+     * @return subsetted font bytes
+     */
+    public static byte[] subset(
+            byte[] fontData, int[] codepoints, boolean retainGids,
+            FontFallbackChain.UncoveredPolicy policy) {
+        if (policy == null) {
+            throw new IllegalArgumentException("policy must not be null");
+        }
+        if (fontData == null || fontData.length == 0) {
+            throw new IllegalArgumentException("fontData must not be empty");
+        }
+        if (policy == FontFallbackChain.UncoveredPolicy.FAIL) {
+            // A single-font chain: FAIL either throws or proves full coverage.
+            FontFallbackChain.resolve(List.of(fontData), codepoints, policy);
+        }
         return FontLib.subset(fontData, codepoints, retainGids);
     }
 
