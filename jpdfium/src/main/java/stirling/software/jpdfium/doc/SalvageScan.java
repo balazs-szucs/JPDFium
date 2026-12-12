@@ -60,6 +60,19 @@ final class SalvageScan {
             Pattern.compile("/Encrypt\\s+(\\d+)\\s+(\\d+)\\s+R");
     private static final Pattern CATALOG_TYPE =
             Pattern.compile("/Type\\s*/Catalog(?![A-Za-z0-9])");
+    private static final Pattern STANDARD_FILTER =
+            Pattern.compile("/Filter\\s*/Standard(?![A-Za-z0-9])");
+
+    /**
+     * Heap bound for the scan, mirroring {@code PdfSalvage.MAX_SALVAGE_BYTES}
+     * on the open route: above it the input is returned unchanged and the
+     * native cascade handles it. The scan itself is O(n) over the caller's
+     * array (no second whole-document copy beyond a rebuilt tail), but a
+     * hostile multi-hundred-MB buffer should not get a second full token
+     * pass on the repair route either. {@code PdfRepair.repairFile} uses
+     * this bound to decide whether the file route may be heap-probed.
+     */
+    static final long MAX_NORMALIZE_BYTES = 256L << 20;
 
     private record Tail(int eofEnd, long xrefOffset) {
     }
@@ -74,7 +87,7 @@ final class SalvageScan {
      * Return a salvaged copy of {@code in}, or {@code in} itself when no salvage applies.
      */
     static byte[] normalize(byte[] in) {
-        if (in == null || in.length < 8) return in;
+        if (in == null || in.length < 8 || in.length > MAX_NORMALIZE_BYTES) return in;
         try {
             return normalizeOrNull(in);
         } catch (RuntimeException _) {
@@ -339,6 +352,7 @@ final class SalvageScan {
         trailer.append("trailer\n<< /Size ").append(maxNum + 1L)
                 .append(" /Root ").append(root.num()).append(' ').append(root.gen()).append(" R");
         String dict = scan.lastTrailerDict();
+        boolean encryptKept = false;
         if (dict != null) {
             Matcher info = INFO_REF.matcher(dict);
             if (info.find()) {
@@ -347,11 +361,29 @@ final class SalvageScan {
             }
             Matcher enc = ENCRYPT_REF.matcher(dict);
             if (enc.find()) {
-                trailer.append(" /Encrypt ").append(enc.group(1)).append(' ')
-                        .append(enc.group(2)).append(" R");
+                int encNum = parseCapped(enc.group(1), MAX_OBJECT_NUMBER_EXCLUSIVE);
+                ObjRef encRef = encNum > 0 ? latest.get(encNum) : null;
+                if (encRef != null) {
+                    trailer.append(" /Encrypt ").append(encRef.num()).append(' ')
+                            .append(encRef.gen()).append(" R");
+                    encryptKept = true;
+                }
             }
             String id = extractIdArray(dict);
             if (id != null) trailer.append(" /ID ").append(id);
+        }
+        if (!encryptKept) {
+            // No surviving trailer names the encryption dictionary (truncated
+            // tail): fall back to the last scanned Standard-filter object,
+            // mirroring PdfSalvage on the open route. Without it the rebuilt
+            // file presents still-encrypted strings as plain text and qpdf
+            // "repairs" it into usable garble instead of failing the
+            // password check it cannot pass (PdfRepair has no password input).
+            ObjRef encRef = findEncryptCandidate(b, latest);
+            if (encRef != null) {
+                trailer.append(" /Encrypt ").append(encRef.num()).append(' ')
+                        .append(encRef.gen()).append(" R");
+            }
         }
         trailer.append(" >>\n");
 
@@ -380,6 +412,41 @@ final class SalvageScan {
             else if (c == ']' && --depth == 0) return dict.substring(open, i + 1);
         }
         return null;
+    }
+
+    /**
+     * Last scanned {@code /Filter /Standard} dictionary object (by file
+     * offset), or {@code null}. Writers emit the encryption dictionary among
+     * the last objects, matching {@code PdfSalvage}'s fallback. Only used
+     * when no surviving trailer names an encryption dictionary, so the
+     * (rare) extra head scans run on the damaged path only.
+     */
+    private static ObjRef findEncryptCandidate(byte[] b, Map<Integer, ObjRef> latest) {
+        List<ObjRef> byOffset = new ArrayList<>(latest.values());
+        byOffset.sort((x, y) -> Long.compare(y.offset(), x.offset()));
+        for (ObjRef ref : byOffset) {
+            int from = (int) ref.offset();
+            int to = Math.min(b.length, from + 65536);
+            if (to <= from) continue;
+            String head = new String(b, from, to - from, StandardCharsets.ISO_8859_1);
+            if (STANDARD_FILTER.matcher(head).find()) return ref;
+        }
+        return null;
+    }
+
+    /**
+     * True when the last classic trailer dictionary in {@code b} names an
+     * encryption dictionary. {@code PdfRepair} uses the pair
+     * (normalized names Encrypt, original does not) to suppress its
+     * original-bytes fallback: that fallback would hand qpdf a file whose
+     * still-encrypted strings look plain and come back "repaired" as garble.
+     */
+    static boolean trailerNamesEncrypt(byte[] b) {
+        if (b == null) return false;
+        int t = lastIndexOf(b, "trailer", b.length);
+        if (t < 0) return false;
+        String dict = extractDict(b, t + "trailer".length());
+        return dict != null && ENCRYPT_REF.matcher(dict).find();
     }
 
     private static ObjRef findRoot(byte[] b, Scan scan, Map<Integer, ObjRef> latest) {

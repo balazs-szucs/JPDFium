@@ -1,7 +1,9 @@
 package stirling.software.jpdfium;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,7 +53,12 @@ final class PdfSalvage {
      * {@code null} when no catalog object can be located.
      */
     static byte[] rebuild(byte[] data) {
-        if (data == null || data.length < 8) {
+        // Refuse before any whole-document String/copy work, on every route:
+        // the Path/stream callers already gate on MAX_SALVAGE_BYTES, but the
+        // byte[]/ByteBuffer open routes reach this method with the caller's
+        // array unbounded (the reader may legitimately hold a large array
+        // the native parser rejects; salvage would multiply it ~3x).
+        if (data == null || data.length < 8 || data.length > MAX_SALVAGE_BYTES) {
             return null;
         }
         String text = new String(data, StandardCharsets.ISO_8859_1);
@@ -95,8 +102,7 @@ final class PdfSalvage {
                 encryptCandidate = ref;
             }
             if (streamKw != -1) {
-                int endstream = text.indexOf("endstream", streamKw);
-                skipUntil = endstream == -1 ? bodyEnd : endstream + "endstream".length();
+                skipUntil = endOfStreamData(text, streamKw, bodyEnd);
             }
         }
         if (catalog == null || objects.isEmpty()) {
@@ -128,15 +134,34 @@ final class PdfSalvage {
         }
         trailer.append(" >>");
 
+        // Subsection runs over contiguous present objects only. A single
+        // 0..max subsection would emit ~20 bytes per missing number, so one
+        // fake header with a large (but under-cap) number turns a small
+        // damaged file into a tens-of-megabytes xref rebuild (measured:
+        // 640-byte input with a fake "1000000 0 obj" -> 20 MB output).
         StringBuilder xref = new StringBuilder();
-        xref.append("xref\n0 ").append(max + 1).append('\n');
-        xref.append("0000000000 65535 f \n");
-        for (int n = 1; n <= max; n++) {
-            ObjRef ref = objects.get(n);
-            if (ref == null) {
-                xref.append("0000000000 65535 f \n");
-            } else {
+        xref.append("xref\n0 1\n0000000000 65535 f \n");
+        List<Integer> numbers = new ArrayList<>(objects.keySet());
+        numbers.sort(null);
+        int runStart = numbers.get(0);
+        int prev = runStart;
+        int runCount = 1;
+        for (int idx = 1; idx <= numbers.size(); idx++) {
+            Integer num = idx < numbers.size() ? numbers.get(idx) : null;
+            if (num != null && num == prev + 1) {
+                runCount++;
+                prev = num;
+                continue;
+            }
+            xref.append(runStart).append(' ').append(runCount).append('\n');
+            for (int n = runStart; n < runStart + runCount; n++) {
+                ObjRef ref = objects.get(n);
                 xref.append(String.format("%010d %05d n \n", ref.offset(), ref.generation()));
+            }
+            if (num != null) {
+                runStart = num;
+                prev = num;
+                runCount = 1;
             }
         }
         xref.append("trailer\n").append(trailer).append('\n');
@@ -160,6 +185,50 @@ final class PdfSalvage {
         byte[] result = new byte[at];
         System.arraycopy(base, 0, result, 0, at);
         return result;
+    }
+
+    /**
+     * Offset just past the stream data. An {@code endstream} candidate only
+     * ends the stream when a standalone {@code endobj} follows it (after
+     * whitespace/comments): payload bytes that merely look like
+     * {@code endstream} must not expose the rest of the payload - which may
+     * contain fake {@code N G obj} headers - to the scan. This mirrors
+     * {@code SalvageScan.skipStreamData} on the repair route; the two
+     * salvage scans must agree on what is stream data. Falls back to
+     * {@code bodyEnd} when no corroborated terminator exists (truncated
+     * stream), which skips to the object's end.
+     */
+    private static int endOfStreamData(String text, int streamKw, int bodyEnd) {
+        int from = streamKw;
+        while (true) {
+            int endstream = text.indexOf("endstream", from);
+            if (endstream == -1) {
+                return bodyEnd;
+            }
+            int j = skipWsAndComments(text, endstream + "endstream".length());
+            if (text.startsWith("endobj", j)) {
+                int after = j + "endobj".length();
+                if (after >= text.length() || !Character.isLetterOrDigit(text.charAt(after))) {
+                    return endstream + "endstream".length();
+                }
+            }
+            from = endstream + 1;
+        }
+    }
+
+    private static int skipWsAndComments(String text, int i) {
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+            } else if (c == '%') {
+                int eol = text.indexOf('\n', i);
+                i = eol == -1 ? text.length() : eol + 1;
+            } else {
+                break;
+            }
+        }
+        return i;
     }
 
     private static int streamKeyword(String text, int from, int bodyEnd) {

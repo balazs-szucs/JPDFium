@@ -3,9 +3,12 @@ package stirling.software.jpdfium.doc;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.panama.RepairLib;
 
+import stirling.software.jpdfium.exception.JPDFiumException;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 
 /**
  * PDF repair with a builder-pattern API.
@@ -108,9 +111,56 @@ public final class PdfRepair {
     /**
      * Repairs a PDF straight to another file without materializing it, falling back to the
      * {@code byte[]} route on natives without the file entry point. Core stage only.
+     *
+     * <p>Route parity with {@link #execute()}: when the input fits the salvage
+     * scan's heap bound and {@link SalvageScan#normalize} would change its
+     * bytes, the normalized bytes are staged to a temporary file and the
+     * native file entry point repairs those, so fake {@code N G obj} headers
+     * in stream data or trailing garbage cannot poison qpdf's xref
+     * reconstruction on this route either. Unchanged (valid) inputs keep the
+     * flat-heap native file route untouched. Signed inputs are refused
+     * ({@link RepairResult.Status#FAILED}, no output written): a full rewrite
+     * would silently invalidate the signature, as on every other
+     * full-rewrite route.
      */
     public static RepairResult.Status repairFile(Path input, Path output, int flags)
             throws IOException {
+        Objects.requireNonNull(input, "input");
+        Objects.requireNonNull(output, "output");
+        try {
+            if (PdfSignatures.hasEmbeddedSignature(input)) {
+                return RepairResult.Status.FAILED;
+            }
+        } catch (IOException ignored) {
+            // Unreadable input: fall through and let the native route decide.
+        }
+        Path normalizedTemp = null;
+        try {
+            if (Files.size(input) <= SalvageScan.MAX_NORMALIZE_BYTES) {
+                byte[] raw = Files.readAllBytes(input);
+                byte[] normalized = SalvageScan.normalize(raw);
+                if (normalized != raw) {
+                    Path parent = output.toAbsolutePath().getParent();
+                    if (parent == null) {
+                        parent = input.toAbsolutePath().getParent();
+                    }
+                    normalizedTemp = Files.createTempFile(parent, ".jpdfium-repair-norm-", ".tmp");
+                    Files.write(normalizedTemp, normalized);
+                    return RepairLib.repairToFile(normalizedTemp, output, flags);
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Probe failures (racing/unreadable input) fall through to the
+            // original file route, preserving its previous behaviour.
+        } finally {
+            if (normalizedTemp != null) {
+                try {
+                    Files.deleteIfExists(normalizedTemp);
+                } catch (IOException ignored) {
+                    // Best effort: the OS temp sweeper removes leftovers.
+                }
+            }
+        }
         return RepairLib.repairToFile(input, output, flags);
     }
 
@@ -126,7 +176,25 @@ public final class PdfRepair {
                     "{\"error\":\"empty input\"}");
         }
 
-        byte[] qdf = PdfOptimizer.repair(input);
+        if (PdfSignatures.hasEmbeddedSignature(input)) {
+            return new RepairResult(RepairResult.Status.FAILED, null,
+                    "{\"error\":\"signed input refused: a full rewrite would invalidate its digital signature\"}");
+        }
+
+        // Salvage-normalize before qpdf sees the bytes: the QDF route used to
+        // hand the untouched input to PdfOptimizer.repair, so qpdf's own
+        // xref reconstruction scan was poisoned by fake headers in stream
+        // data even when execute() (below) would have de-poisoned them.
+        byte[] qdf;
+        try {
+            qdf = PdfOptimizer.repair(SalvageScan.normalize(input));
+        } catch (JPDFiumException refused) {
+            // PdfOptimizer's signed guard (its byte scan may catch tokens the
+            // pre-check above raced on); this API reports failures as a
+            // FAILED result rather than throwing a rewrite refusal.
+            return new RepairResult(RepairResult.Status.FAILED, null,
+                    "{\"error\":\"signed input refused: a full rewrite would invalidate its digital signature\"}");
+        }
         if (qdf != null) {
             try (PdfDocument doc = PdfDocument.open(qdf)) {
                 if (doc.pageCount() > 0) {
@@ -145,6 +213,17 @@ public final class PdfRepair {
      * @return result containing the status, repaired bytes, and diagnostics
      */
     public RepairResult execute() {
+        // Signed inputs are refused before any stage can rewrite them
+        // (Brotli transcoding, qpdf core, or the sanitize re-save all emit
+        // whole new bytes, moving the sealed /ByteRange coverage). This
+        // matches the full-rewrite guards on the non-repair routes; the
+        // repair API reports it as FAILED rather than throwing.
+        if (PdfSignatures.hasEmbeddedSignature(inputBytes)) {
+            String diag = "{\"error\":\"signed input refused: a full rewrite would invalidate its digital signature\"}";
+            return new RepairResult(RepairResult.Status.FAILED, null,
+                    writeDiagnostics ? diag : null);
+        }
+
         byte[] current = inputBytes;
 
         // Pre-repair: Brotli-Flate transcoding
@@ -164,15 +243,34 @@ public final class PdfRepair {
         byte[] salvaged = SalvageScan.normalize(current);
         if (salvaged != current) {
             RepairResult salvagedResult = RepairLib.repair(salvaged, flags);
-            coreResult = salvagedResult.isUsable()
-                    ? salvagedResult
-                    : RepairLib.repair(current, flags);
+            if (salvagedResult.isUsable()) {
+                coreResult = salvagedResult;
+            } else if (SalvageScan.trailerNamesEncrypt(salvaged)
+                    && !SalvageScan.trailerNamesEncrypt(current)) {
+                // Normalization recovered the /Encrypt reference the
+                // original's trailer lost (truncated tail): qpdf now fails
+                // the password check it cannot pass, correctly. Falling back
+                // to the original bytes would let qpdf reconstruct the xref
+                // without naming the encryption dictionary and "repair"
+                // still-encrypted strings as plain garble, so keep the
+                // salvaged failure and let the (password-less) fallbacks
+                // below fail closed as well.
+                coreResult = salvagedResult;
+            } else {
+                coreResult = RepairLib.repair(current, flags);
+            }
         } else {
             coreResult = RepairLib.repair(current, flags);
         }
 
+        // Fallback stages get the normalized bytes when normalization changed
+        // anything: they are tolerant rebuilders, and a rebuilt xref with
+        // garbage tails/prefixes removed is strictly better formed input
+        // than the poisoned original the core already failed on.
+        byte[] fallbackInput = salvaged != current ? salvaged : current;
+
         if (usePdfioFallback && !coreResult.isUsable()) {
-            RepairResult pdfioResult = RepairLib.pdfioRepair(current);
+            RepairResult pdfioResult = RepairLib.pdfioRepair(fallbackInput);
             if (pdfioResult.isUsable()) {
                 coreResult = pdfioResult;
             }
@@ -181,7 +279,7 @@ public final class PdfRepair {
         // Final fallback: Rust/lopdf tolerant XRef rebuild.
         // Only attempted when all C-based strategies have failed and the option is enabled.
         if (useLopdfFallback && !coreResult.isUsable()) {
-            RepairResult rustResult = RepairLib.rustRepair(current);
+            RepairResult rustResult = RepairLib.rustRepair(fallbackInput);
             if (rustResult.isUsable()) {
                 coreResult = rustResult;
             }

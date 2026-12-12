@@ -279,8 +279,22 @@ public final class PdfDocument implements AutoCloseable {
         }
     }
 
+    /**
+     * Salvage rebuild containment: the scan is best-effort over hostile
+     * bytes, so any runtime failure inside it is treated as "no rebuild"
+     * and the caller's original failure (or document) stands, instead of
+     * the scan's exception escaping the open.
+     */
+    private static byte[] tryRebuild(byte[] data) {
+        try {
+            return data == null ? null : PdfSalvage.rebuild(data);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
     private static PdfDocument trySalvage(byte[] data, String password, PdfCorruptException original) {
-        byte[] rebuilt = data == null ? null : PdfSalvage.rebuild(data);
+        byte[] rebuilt = tryRebuild(data);
         if (rebuilt == null) {
             throw original;
         }
@@ -322,7 +336,7 @@ public final class PdfDocument implements AutoCloseable {
         } catch (RuntimeException ignored) {
             return doc;
         }
-        byte[] rebuilt = data == null ? null : PdfSalvage.rebuild(data);
+        byte[] rebuilt = tryRebuild(data);
         if (rebuilt == null) {
             return doc;
         }
