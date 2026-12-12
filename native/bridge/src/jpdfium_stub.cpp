@@ -167,7 +167,7 @@ std::string stub_pdf_with_n_pages(int32_t n) {
     offsets.push_back(out.size());
     std::string kids;
     for (int32_t i = 0; i < n; ++i) {
-        if (i) kids += " ";
+        if (i) kids += ' ';
         kids += std::to_string(3 + i) + " 0 R";
     }
     out += "2 0 obj<</Type /Pages/Kids[" + kids + "]/Count " + std::to_string(n) + ">>endobj\n";
