@@ -47,6 +47,12 @@ public final class PdfAttachments {
     /**
      * List all attachments in the document.
      *
+     * <p>Damaged documents can make PDFium count a name-tree entry whose
+     * filespec it then cannot materialise ({@code FPDFDoc_GetAttachment}
+     * returns null for that index). Such entries are skipped here rather
+     * than failing the whole listing; {@link #get} still throws for a
+     * direct out-of-range index.
+     *
      * @param rawDocSegment raw FPDF_DOCUMENT segment
      * @return all attachments with name and file data
      */
@@ -56,7 +62,12 @@ public final class PdfAttachments {
 
         List<Attachment> result = new ArrayList<>(attachmentCount);
         for (int i = 0; i < attachmentCount; i++) {
-            result.add(get(rawDocSegment, i));
+            try {
+                result.add(get(rawDocSegment, i));
+            } catch (IndexOutOfBoundsException unmaterialisable) {
+                // Counted by PDFium but not readable (damaged filespec);
+                // skip it so one bad entry cannot hide the readable rest.
+            }
         }
         return Collections.unmodifiableList(result);
     }

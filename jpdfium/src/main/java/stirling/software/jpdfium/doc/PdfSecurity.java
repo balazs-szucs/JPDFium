@@ -278,6 +278,13 @@ public final class PdfSecurity {
         int formCount = flattenForms ? doFlattenForms(doc) : 0;
         if (formCount > 0) actions.add("Flattened %d form fields".formatted(formCount));
 
+        if (jsCount + fileCount + actionCount + xmpCount + metaCount + linkCount
+                + fontCount + commentCount + hiddenTextCount + formCount > 0) {
+            // Stripped/flattened content must not survive recoverably in the
+            // retained prefix of an incremental save.
+            doc.markContentRemoved();
+        }
+
         return new Result(jsCount, fileCount, actionCount, xmpCount, metaCount,
                 linkCount, fontCount, commentCount, hiddenTextCount, formCount,
                 List.copyOf(actions));
