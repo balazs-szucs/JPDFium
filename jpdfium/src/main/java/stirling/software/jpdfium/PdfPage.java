@@ -72,8 +72,21 @@ public final class PdfPage implements AutoCloseable {
         this.ownerEpoch = ownerDoc.structureEpoch();
         this.handle = handle;
         this.pageIndex = pageIndex;
-        this.rawPageSegment = JpdfiumLib.pageRawHandle(handle);
-        this.rawDocSegment = JpdfiumLib.pageDocRawHandle(handle);
+        try {
+            this.rawPageSegment = JpdfiumLib.pageRawHandle(handle);
+            this.rawDocSegment = JpdfiumLib.pageDocRawHandle(handle);
+        } catch (Throwable t) {
+            // Native page open already succeeded and registered the page; a
+            // failed raw query must not leak it (mirrors PdfDocument.openStream).
+            if (handle != 0) {
+                try {
+                    JpdfiumLib.pageClose(handle);
+                } catch (Throwable ignored) {
+                    t.addSuppressed(ignored);
+                }
+            }
+            throw t;
+        }
     }
 
     static PdfPage open(PdfDocument ownerDoc, long docHandle, int index) {
@@ -277,12 +290,13 @@ public final class PdfPage implements AutoCloseable {
         requirePositiveDpi(dpi);
         boolean transparent = (colorType == ColorType.ARGB);
         boolean keepAlpha = transparent && format.supportsTransparency();
-        if (ImageCodecs.canEncode(format) && (colorType == null || colorType == ColorType.RGB || colorType == ColorType.ARGB)) {
+        boolean encodable = ImageCodecs.canEncode(format);
+        if (encodable && (colorType == null || colorType == ColorType.RGB || colorType == ColorType.ARGB)) {
             try (RenderedPageView view = JpdfiumLib.renderPageView(handle, dpi, keepAlpha)) {
                 return ImageCodecs.encodeView(view, format, quality);
             }
         }
-        if (ImageCodecs.canEncode(format)) {
+        if (encodable) {
             RenderResult result = renderAt(dpi, keepAlpha);
             byte[] frame = result.toFrame(keepAlpha, colorType);
             return ImageCodecs.encodeFrame(frame, format, quality);
@@ -1188,14 +1202,14 @@ public final class PdfPage implements AutoCloseable {
     public void flatten() {
         ensureOpen();
         JpdfiumLib.pageFlatten(handle);
-        ownerDoc.markContentModified();
+        ownerDoc.markContentRemoved();
     }
 
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
         JpdfiumLib.pageFlattenDisplay(handle);
-        ownerDoc.markContentModified();
+        ownerDoc.markContentRemoved();
     }
 
     /**
@@ -1234,7 +1248,7 @@ public final class PdfPage implements AutoCloseable {
                 close();
                 ownerDoc.replacePageWithJpeg(pageIndex, jpegBytes, wPt, hPt);
                 ownerDoc.invalidateOpenPages();
-                ownerDoc.markContentModified();
+                ownerDoc.markContentRemoved();
             }
         }
     }

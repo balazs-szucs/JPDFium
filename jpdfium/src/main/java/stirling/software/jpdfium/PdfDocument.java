@@ -16,6 +16,7 @@ import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.RedactedSaveException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -99,6 +100,16 @@ public final class PdfDocument implements AutoCloseable {
     private volatile boolean contentModified;
 
     /**
+     * Set once content has been removed in place (annotation/form flattening,
+     * page rasterisation, attachment deletion, security stripping). An
+     * incremental save would append a new revision while leaving the removed
+     * objects recoverable in the retained prefix, so it is refused; a full
+     * save drops them. Cleared only by a whole-document rebuild-clean reload,
+     * whose retained bytes no longer contain the removed objects.
+     */
+    private volatile boolean contentRemoved;
+
+    /**
      * Temporary file this document owns, deleted on {@link #close()}.
      *
      * <p>Set both when a document is opened from a stream (which spools to a
@@ -123,8 +134,21 @@ public final class PdfDocument implements AutoCloseable {
 
     PdfDocument(long handle, Path ownedTempFile) {
         this.handle = handle;
-        this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         this.ownedTempFile = ownedTempFile;
+        try {
+            this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        } catch (Throwable t) {
+            // Native open already succeeded and registered the document; a
+            // failed raw query must not leak the handle (mirrors openStream).
+            if (handle != 0) {
+                try {
+                    JpdfiumLib.docClose(handle);
+                } catch (Throwable ignored) {
+                    t.addSuppressed(ignored);
+                }
+            }
+            throw t;
+        }
     }
 
     /**
@@ -151,6 +175,7 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        ensureOpen();
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
@@ -179,6 +204,22 @@ public final class PdfDocument implements AutoCloseable {
     public void markContentModified() {
         contentGeneration.incrementAndGet();
         contentModified = true;
+    }
+
+    /**
+     * Records that content was removed in place, so {@link #saveBytesIncremental()}
+     * refuses (the removed objects would survive recoverably in the appended
+     * file's retained prefix). Mirrors the native redaction gate for the
+     * removal paths that do not set the native redacted flag.
+     */
+    public void markContentRemoved() {
+        markContentModified();
+        contentRemoved = true;
+    }
+
+    /** True once tracked APIs removed content in place; incremental save is then refused. */
+    public boolean isContentRemoved() {
+        return contentRemoved;
     }
 
     /**
@@ -1025,7 +1066,7 @@ public final class PdfDocument implements AutoCloseable {
                 } finally {
                     JpdfiumLib.pageClose(pageHandle);
                 }
-                markContentModified();
+                markContentRemoved();
             }
             case FULL -> convertPageToImage(pageIndex, dpi);
         }
@@ -1087,7 +1128,7 @@ public final class PdfDocument implements AutoCloseable {
                     JpdfiumLib.docFlattenAnnotationsDisplay(handle);
                 } finally {
                     // A failed pass can still have baked the pages before it.
-                    markContentModified();
+                    markContentRemoved();
                 }
             }
             case FULL -> {
@@ -1103,7 +1144,7 @@ public final class PdfDocument implements AutoCloseable {
                 try {
                     JpdfiumLib.docFlattenAnnotations(handle);
                 } finally {
-                    if (hadAnnotations) markContentModified();
+                    if (hadAnnotations) markContentRemoved();
                 }
                 int count = pageCount();
                 List<byte[]> jpegs = new ArrayList<>(count);
@@ -1120,12 +1161,22 @@ public final class PdfDocument implements AutoCloseable {
                         jpegs.add(encodeJpeg(img, 0.85f));
                     }
                 }
+                // Rasterisation replaces page content in place; only the
+                // rebuild-clean reload below makes a later incremental save
+                // safe again (it clears the flag there). Setting the flag
+                // here, after every render succeeded, preserves the
+                // rolled-back-pass contract for failures during rendering.
+                markContentRemoved();
                 for (int i = 0; i < count; i++) {
                     JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i], heights[i]);
                 }
                 JpdfiumLib.docRebuildClean(handle);
                 invalidateOpenPages();
                 markContentModified();
+                // The reload retained only the rebuilt-clean serialization, so
+                // removed content no longer survives in any prefix an
+                // incremental save would append to.
+                contentRemoved = false;
             }
         }
     }
@@ -1312,7 +1363,68 @@ public final class PdfDocument implements AutoCloseable {
      */
     public byte[] saveBytes() {
         ensureOpen();
-        return JpdfiumLib.docSaveBytes(handle);
+        return normalizeDocumentId(JpdfiumLib.docSaveBytes(handle));
+    }
+
+     /**
+      * PDFium regenerates the second /ID element on every save (per-revision
+      * identifier), so repeat saves of unchanged content differ in those bytes.
+      * saveBytes() rewrites the second element to match the first, keeping the
+      * length unchanged. File and incremental saves are not normalized.
+      */
+    private static byte[] normalizeDocumentId(byte[] bytes) {
+        if (bytes == null || bytes.length < 76) return bytes;
+        byte[] needle = {'/', 'I', 'D', '[', '<'};
+        int pairStart = -1;
+        int pairFirst = -1;
+        int pairSecond = -1;
+        for (int i = bytes.length - needle.length - 68; i >= 0; i--) {
+            boolean match = true;
+            for (int k = 0; k < needle.length; k++) {
+                if (bytes[i + k] != needle[k]) { match = false; break; }
+            }
+            if (!match) continue;
+            int first = i + needle.length;
+            int sep = first + 32;
+            int second = sep + 2;
+            if (second + 32 <= bytes.length
+                    && bytes[sep] == '>' && bytes[sep + 1] == '<'
+                    && bytes[second + 32] == '>'
+                    && isHex(bytes, first, 32) && isHex(bytes, second, 32)) {
+                pairStart = i;
+                pairFirst = first;
+                pairSecond = second;
+                break;
+            }
+        }
+        if (pairStart < 0) return bytes;
+        byte[] firstHex = java.util.Arrays.copyOfRange(bytes, pairFirst, pairFirst + 32);
+        // Rewrite every occurrence of this exact pair (linearized files carry
+        // the same /ID in two trailers).
+        for (int i = 0; i + needle.length + 68 <= bytes.length; i++) {
+            if (bytes[i] != '/' || bytes[i + 1] != 'I' || bytes[i + 2] != 'D'
+                    || bytes[i + 3] != '[' || bytes[i + 4] != '<') {
+                continue;
+            }
+            int first = i + needle.length;
+            int second = first + 34;
+            if (bytes[first + 32] == '>' && bytes[first + 33] == '<'
+                    && bytes[second + 32] == '>' && bytes[second + 33] == ']'
+                    && java.util.Arrays.equals(bytes, first, first + 32, firstHex, 0, 32)
+                    && isHex(bytes, second, 32)) {
+                System.arraycopy(firstHex, 0, bytes, second, 32);
+            }
+        }
+        return bytes;
+    }
+
+    private static boolean isHex(byte[] b, int off, int len) {
+        for (int i = off; i < off + len; i++) {
+            byte c = b[i];
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     /**
@@ -1461,10 +1573,26 @@ public final class PdfDocument implements AutoCloseable {
      * <p>This is the recommended save mode during annotation-based redaction
      * workflows where the document stays open between mark/commit cycles.
      *
+     * <p>Incremental output retains the open-time bytes as a prefix, so
+     * anything removed in place earlier in this handle's life (flattened
+     * annotations/form fields, a page converted to an image, a deleted
+     * attachment, security stripping) would remain recoverable from the
+     * result even though the latest revision no longer references it. Such
+     * saves are refused with {@link RedactedSaveException}; use
+     * {@link #saveBytes()} instead. The native redaction gate refuses
+     * incremental saves the same way after content redaction. Edits made
+     * through {@link #rawHandle()} are untracked, as with
+     * {@link #isContentModified()}.
+     *
      * @return byte array containing the incrementally-saved PDF
      */
     public byte[] saveBytesIncremental() {
         ensureOpen();
+        if (contentRemoved) {
+            throw new RedactedSaveException(
+                    "Incremental save refused after content removal "
+                            + "(flatten/convert/delete) - use full save");
+        }
         return JpdfiumLib.docSaveIncremental(handle);
     }
 
@@ -1490,9 +1618,10 @@ public final class PdfDocument implements AutoCloseable {
         }
         JpdfiumLib.pageToImage(handle, pageIndex, dpi);
         // The page is replaced by an image, so the document no longer matches
-        // the bytes it was opened with.
+        // the bytes it was opened with. The original text/vector layer must
+        // not survive in an incremental prefix: refuse incremental saves.
         invalidateOpenPages();
-        markContentModified();
+        markContentRemoved();
     }
 
     /**
@@ -1743,7 +1872,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public boolean deleteAttachment(int index) {
         boolean deleted = PdfAttachments.delete(rawHandleForRead(), index);
-        if (deleted) markContentModified();
+        if (deleted) markContentRemoved();
         return deleted;
     }
 
