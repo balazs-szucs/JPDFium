@@ -6,6 +6,7 @@ import stirling.software.jpdfium.model.ImageToPdfOptions;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.PdfToImageOptions;
 import stirling.software.jpdfium.model.Position;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.RenderResult;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 
@@ -92,6 +93,29 @@ public final class PdfImageConverter {
         Set<Integer> pages = options.resolvedPages(totalPages);
 
         if (options.singleImage()) {
+            if (options.format() != ImageFormat.TIFF) {
+                // Refuse stitches over the render ceiling before rendering any page.
+                long maxW = 0;
+                long totalH = 0;
+                for (int i : pages) {
+                    try (PdfPage page = doc.page(i)) {
+                        PageSize sz = page.size();
+                        int effDpi = effectiveDpi(sz, options.dpi());
+                        long wl = Math.max(1L, (long) Math.floor(sz.width() * (double) effDpi / 72.0));
+                        long hl = Math.max(1L, (long) Math.floor(sz.height() * (double) effDpi / 72.0));
+                        maxW = Math.max(maxW, wl);
+                        totalH = hl > Long.MAX_VALUE - totalH ? Long.MAX_VALUE : totalH + hl;
+                    }
+                }
+                long maxPixels = JpdfiumLib.renderPixelCap();
+                if (totalH > Integer.MAX_VALUE
+                        || maxW > maxPixels / Math.max(1L, totalH)) {
+                    throw new JPDFiumException(String.format(
+                            "refusing to stitch %dx%d pixels - exceeds the render ceiling of %d pixels "
+                                    + "(jpdfium.maxRenderPixels, hard ceiling %d)",
+                            maxW, totalH, maxPixels, JpdfiumLib.HARD_MAX_RENDER_PIXELS));
+                }
+            }
             List<BufferedImage> rendered = new ArrayList<>();
             for (int i : pages) {
                 BufferedImage img = renderPageToImage(doc, i, options.dpi(), options.transparent());

@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.RenderBindings;
 
@@ -62,10 +63,11 @@ public final class PdfLongImage {
             if (i < pageCount - 1) totalHeight += separatorHeight;
         }
 
-        // Cap at reasonable size
-        if ((long) maxWidth * totalHeight > 200_000_000L) {
+        // Cap at min(200M, effective render ceiling), honouring jpdfium.maxRenderPixels.
+        long cap = Math.min(200_000_000L, JpdfiumLib.renderPixelCap());
+        if ((long) maxWidth * totalHeight > cap) {
             throw new JPDFiumException("Combined image too large (" + maxWidth + "x" + totalHeight +
-                    "). Reduce DPI or page count.");
+                    " pixels exceeds the render ceiling of " + cap + "). Reduce DPI or page count.");
         }
 
         BufferedImage result = new BufferedImage(maxWidth, totalHeight, BufferedImage.TYPE_INT_RGB);
@@ -81,8 +83,9 @@ public final class PdfLongImage {
                 int w = pageWidths[i];
                 int h = pageHeights[i];
 
-                // Render page to native bitmap
+                // Render page to native bitmap; refuse oversize declared images first.
                 MemorySegment rawPage = page.rawHandle();
+                JpdfiumLib.checkImageSizesForRawPage(rawPage, JpdfiumLib.renderPixelCap());
                 MemorySegment bitmap;
                 try {
                     bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(w, h, 0);

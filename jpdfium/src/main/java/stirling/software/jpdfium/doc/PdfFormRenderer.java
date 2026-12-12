@@ -88,6 +88,8 @@ public final class PdfFormRenderer {
             throw new FormFillException("render size " + width + "x" + height
                     + " exceeds jpdfium.maxRenderPixels=" + maxPixels);
         }
+        // Refuse oversize declared images before native decode at declared size.
+        JpdfiumLib.checkImageSizesForRawPage(rawPage, JpdfiumLib.renderPixelCap());
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment buffer = arena.allocate(required);
             try {

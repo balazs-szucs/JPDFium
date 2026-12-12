@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
 import java.lang.foreign.StructLayout;
 import java.lang.invoke.MethodHandle;
 
@@ -25,6 +26,10 @@ public final class PageEditBindings {
 
     private static MethodHandle downcallCritical(String name, FunctionDescriptor desc) {
         return Symbols.downcallCritical(name, desc);
+    }
+
+    private static MethodHandle downcallOptional(String name, FunctionDescriptor desc) {
+        return Symbols.downcallOptional(name, desc);
     }
 
     public static final MethodHandle FPDF_CreateNewDocument = downcall("FPDF_CreateNewDocument",
@@ -53,6 +58,48 @@ public final class PageEditBindings {
 
     public static final MethodHandle FPDFPageObj_GetType = downcallCritical("FPDFPageObj_GetType",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    /** Enumerate child objects of a form XObject; null on builds without it. */
+    public static final MethodHandle FPDFFormObj_CountObjects = downcallOptional(
+            "FPDFFormObj_CountObjects", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    private static final MethodHandle FPDFFormObj_GetObjectNative = downcallOptional(
+            "FPDFFormObj_GetObject", FunctionDescriptor.of(ADDRESS, ADDRESS, NativeLayouts.C_ULONG));
+
+    private static final MethodHandle FPDFFormObj_GetObjectNumberNative = downcallOptional(
+            "FPDFFormObj_GetObjectNumber", FunctionDescriptor.of(NativeLayouts.C_ULONG, ADDRESS));
+
+    /** True when form XObject children can be enumerated. */
+    public static boolean formTraversalAvailable() {
+        return FPDFFormObj_CountObjects != null && FPDFFormObj_GetObjectNative != null;
+    }
+
+    /** Shared-form identity, or 0 for inline forms and builds without the probe. */
+    public static long formObjectNumber(MemorySegment form) {
+        if (form == null || FPDFFormObj_GetObjectNumberNative == null) return 0;
+        try {
+            return NativeLayouts.C_ULONG_IS_64_BIT
+                    ? (long) FPDFFormObj_GetObjectNumberNative.invokeExact(form)
+                    : Integer.toUnsignedLong(
+                            (int) FPDFFormObj_GetObjectNumberNative.invokeExact(form));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return 0;
+        }
+    }
+
+    /** Get a child of a form XObject by index, or NULL when unavailable. */
+    public static MemorySegment formObject(MemorySegment form, int index) {
+        if (form == null || FPDFFormObj_GetObjectNative == null) return MemorySegment.NULL;
+        try {
+            return NativeLayouts.C_ULONG_IS_64_BIT
+                    ? (MemorySegment) FPDFFormObj_GetObjectNative.invokeExact(form, (long) index)
+                    : (MemorySegment) FPDFFormObj_GetObjectNative.invokeExact(form, index);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return MemorySegment.NULL;
+        }
+    }
 
     public static final MethodHandle FPDFPageObj_Transform = downcall("FPDFPageObj_Transform",
             FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));

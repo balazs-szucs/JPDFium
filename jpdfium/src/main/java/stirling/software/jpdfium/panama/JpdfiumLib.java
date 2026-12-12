@@ -2,6 +2,8 @@ package stirling.software.jpdfium.panama;
 
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.exception.PdfCorruptException;
@@ -91,6 +93,9 @@ public final class JpdfiumLib {
      * Negative values are invalid configuration and are rejected.
      */
     private static final long DEFAULT_MAX_RENDER_PIXELS = 0L;
+
+    /** Hard render ceiling; configured jpdfium.maxRenderPixels can only lower it. */
+    public static final long HARD_MAX_RENDER_PIXELS = 268_435_456L;
 
     static {
         NativeLoader.ensureLoaded();
@@ -872,6 +877,12 @@ public final class JpdfiumLib {
         return v;
     }
 
+    /** Effective ceiling: configured bound if set, else the hard ceiling. */
+    public static long renderPixelCap() {
+        long v = maxRenderPixels();
+        return v > 0 ? Math.min(v, HARD_MAX_RENDER_PIXELS) : HARD_MAX_RENDER_PIXELS;
+    }
+
     /**
      * Post-generation save-result acceptance limit ({@code jpdfium.maxSaveResultBytes},
      * 0 = disabled). It bounds the Java copy, channel write, and reinterpretation,
@@ -937,6 +948,74 @@ public final class JpdfiumLib {
                             + "exceeds jpdfium.maxRenderPixels=%d. Reduce the DPI or raise "
                             + "-Djpdfium.maxRenderPixels (0 disables the bound)",
                     w, h, pw, ph, dpi, maxPixels));
+        }
+    }
+
+    /** Declared-image probe for raw-segment paths; fail-open when it cannot answer. */
+    public static void checkImageSizesForRawPage(MemorySegment rawPage, long cap) {
+        try {
+            if (rawPage == null || rawPage.equals(MemorySegment.NULL)) {
+                return;
+            }
+            int count = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
+            Set<Long> seenForms = new HashSet<>();
+            int[] budget = {MAX_IMAGE_PROBE_OBJECTS};
+            for (int i = 0; i < count && budget[0] > 0; i++) {
+                MemorySegment obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                if (obj != null && !obj.equals(MemorySegment.NULL)) {
+                    checkObjectImageSize(obj, rawPage, cap, seenForms, budget, 0);
+                }
+            }
+        } catch (JPDFiumException e) {
+            throw e;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+        }
+    }
+
+    private static final int MAX_IMAGE_PROBE_OBJECTS = 200_000;
+    private static final int MAX_IMAGE_PROBE_DEPTH = 64;
+
+    private static void checkObjectImageSize(MemorySegment obj, MemorySegment rawPage, long cap,
+            Set<Long> seenForms, int[] budget, int depth) throws Throwable {
+        if (budget[0]-- <= 0) {
+            return;
+        }
+        int type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj);
+        if (type == 3) { // IMAGE
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment meta = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
+                int ok = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, meta);
+                if (ok != 0) {
+                    int w = meta.get(JAVA_INT, 0);
+                    int h = meta.get(JAVA_INT, 4);
+                    if (w > 0 && h > 0 && w > cap / h) {
+                        throw new JPDFiumException(String.format(
+                                "refusing to render a page with a %dx%d image - %d pixels exceeds "
+                                        + "the render ceiling of %d pixels (jpdfium.maxRenderPixels, "
+                                        + "hard ceiling %d). The image is decoded at its declared size "
+                                        + "before it is scaled to the page.",
+                                w, h, (long) w * h, cap, HARD_MAX_RENDER_PIXELS));
+                    }
+                }
+            } catch (JPDFiumException e) {
+                throw e;
+            }
+            return;
+        }
+        if (type != 5 || depth >= MAX_IMAGE_PROBE_DEPTH || !PageEditBindings.formTraversalAvailable()) {
+            return;
+        }
+        long identity = PageEditBindings.formObjectNumber(obj);
+        if (identity != 0 && !seenForms.add(identity)) {
+            return;
+        }
+        int children = (int) PageEditBindings.FPDFFormObj_CountObjects.invokeExact(obj);
+        for (int i = 0; i < children && budget[0] > 0; i++) {
+            MemorySegment child = PageEditBindings.formObject(obj, i);
+            if (child != null && !child.equals(MemorySegment.NULL)) {
+                checkObjectImageSize(child, rawPage, cap, seenForms, budget, depth + 1);
+            }
         }
     }
 
