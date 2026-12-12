@@ -25,6 +25,12 @@ public enum Architecture {
         if (arch.equals("aarch64") || arch.equals("arm64")) {
             return ARM64;
         }
-        return X64;
+        if (arch.equals("x86_64") || arch.equals("amd64") || arch.equals("x64")) {
+            return X64;
+        }
+        // Unknown arches (riscv64, ppc64le, ...) must fail here. Guessing x64 sends callers looking for artifacts that do not exist.
+        throw new IllegalStateException(
+                "Unsupported CPU architecture: os.arch=" + System.getProperty("os.arch")
+                        + " (supported: x86_64/amd64, aarch64/arm64)");
     }
 }
