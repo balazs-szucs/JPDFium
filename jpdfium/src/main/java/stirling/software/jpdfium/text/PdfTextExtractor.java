@@ -320,19 +320,37 @@ public final class PdfTextExtractor {
         return json.substring(start, end);
     }
 
+    /**
+     * Groups characters into lines in geometric reading order: lines
+     * top-to-bottom (descending PDF {@code y}), characters within a line
+     * left-to-right (ascending {@code x}). Content order is not trusted:
+     * producers routinely draw runs out of order (footers first,
+     * right-to-left glyph placement, interleaved columns), and PDFium
+     * returns characters in content order. Callers needing logical
+     * (content) order for bidi text should use {@link PageText#chars()}.
+     * Vertical (rotated) runs are not merged into lines here; use
+     * {@code PdfColumnExtractor} bounded extraction for those.
+     */
     static List<TextLine> buildLines(List<TextChar> characters) {
         if (characters.isEmpty()) return List.of();
 
+        List<TextChar> sorted = new ArrayList<>(characters);
+        sorted.sort((a, b) -> {
+            int byY = Float.compare(b.y(), a.y());
+            return byY != 0 ? byY : Float.compare(a.x(), b.x());
+        });
+
         List<TextLine> lines = new ArrayList<>();
         List<TextChar> currentLineChars = new ArrayList<>();
-        float currentLineY = characters.getFirst().y();
-        float lineThreshold = characters.getFirst().height() * 0.5f;
+        float currentLineY = sorted.getFirst().y();
+        float lineThreshold = thresholdOf(sorted.getFirst());
 
-        for (TextChar textChar : characters) {
+        for (TextChar textChar : sorted) {
             if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
                 lines.add(buildLine(currentLineChars));
                 currentLineChars.clear();
-                lineThreshold = textChar.height() * 0.5f;
+                currentLineY = textChar.y();
+                lineThreshold = thresholdOf(textChar);
             }
             currentLineChars.add(textChar);
             currentLineY = textChar.y();
@@ -343,8 +361,17 @@ public final class PdfTextExtractor {
         return lines;
     }
 
+    private static float thresholdOf(TextChar c) {
+        // PDFium inserts zero-height space characters; a 0 threshold would
+        // split every line they lead. Fall back to the font size.
+        float h = c.height() > 0 ? c.height() : c.fontSize();
+        return h * 0.5f;
+    }
+
     private static TextLine buildLine(List<TextChar> lineChars) {
-        List<TextWord> words = buildWords(lineChars);
+        List<TextChar> ordered = new ArrayList<>(lineChars);
+        ordered.sort((a, b) -> Float.compare(a.x(), b.x()));
+        List<TextWord> words = buildWords(ordered);
         if (lineChars.isEmpty()) return new TextLine(words, 0f, 0f, 0f, 0f);
         float minX = Float.POSITIVE_INFINITY;
         float minY = Float.POSITIVE_INFINITY;

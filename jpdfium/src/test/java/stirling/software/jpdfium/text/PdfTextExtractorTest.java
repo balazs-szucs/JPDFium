@@ -61,6 +61,56 @@ class PdfTextExtractorTest {
         assertEquals(-0.34f, ch1.x(), 0.001f);
     }
 
+    private static TextChar glyph(char c, float x, float y) {
+        return new TextChar(0, c, x, y, 8f, 12f, "Arial", 12f);
+    }
+
+    private static TextChar glyph(char c, float x, float y, float height) {
+        return new TextChar(0, c, x, y, 8f, height, "Arial", 12f);
+    }
+
+    @Test
+    void buildLinesOrdersLinesTopToBottomRegardlessOfContentOrder() {
+        // Footer drawn first in content order must not lead the page.
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph('F', 72, 40), glyph('o', 80, 40), glyph('o', 88, 40), glyph('t', 96, 40),
+                glyph('T', 72, 700), glyph('o', 80, 700), glyph('p', 88, 700)));
+        assertEquals(2, lines.size());
+        assertEquals("Top", lines.get(0).text());
+        assertEquals("Foot", lines.get(1).text());
+    }
+
+    @Test
+    void buildLinesSortsDescendingXGlyphsLeftToRight() {
+        // Glyphs placed right-to-left in content order (pymupdf#5319 pattern):
+        // line text must follow ascending x, not content order.
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph('N', 300, 700), glyph('U', 291, 700), glyph('M', 282, 700),
+                glyph('7', 273, 700), glyph('0', 264, 700)));
+        assertEquals(1, lines.size());
+        String text = lines.get(0).text().replace(" ", "");
+        assertEquals("07MUN", text);
+    }
+
+    @Test
+    void buildLinesKeepsYJitterOnOneLine() {
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph('A', 72, 700), glyph('b', 80, 702), glyph('c', 88, 699)));
+        assertEquals(1, lines.size());
+        assertEquals("Abc", lines.get(0).text().replace(" ", ""));
+    }
+
+    @Test
+    void buildLinesZeroHeightLeadingSpaceDoesNotSplitLine() {
+        // PDFium inserts zero-height space chars; sorted to the front of a
+        // line they must not zero the grouping threshold.
+        TextChar space = new TextChar(0, 32, 270f, 700f, 0f, 0f, "Arial", 12f);
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                space, glyph('7', 273, 700), glyph('M', 282, 700)));
+        assertEquals(1, lines.size());
+        assertEquals("7M", lines.get(0).text().replace(" ", ""));
+    }
+
     @Test
     void parseWhitespaceAndNewline() {
         TextChar space = new TextChar(0, 32, 0, 0, 5, 12, "Arial", 12);
