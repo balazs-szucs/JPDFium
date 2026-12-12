@@ -1,0 +1,244 @@
+[
+ {
+  "case": "01-flate-rgb8",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "02-flate-gray8",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "03-flate-cmyk8",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.pam",
+  "extract_files": [
+   "image-0006.pam"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "04-flate-gray1",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "05-ccitt-g4",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "06-dct-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.jpg",
+  "extract_files": [
+   "image-0006.jpg"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "07-dct-cmyk",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.pam",
+  "extract_files": [
+   "image-0006.pam"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "08-jpx-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "09-jbig2",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "10-ascii85-flate-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "11-runlength-gray8",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "12-smask-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png\nextracting image-0007.png",
+  "extract_files": [
+   "image-0006.png",
+   "image-0007.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "13-imagemask",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "14-inline-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "",
+  "extract_files": [],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "15-form-nested",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0007.png",
+  "extract_files": [
+   "image-0007.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "16-duplicate",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0009.png",
+  "extract_files": [
+   "image-0009.png"
+  ],
+  "renders": [
+   "render-p1.png",
+   "render-p2.png"
+  ]
+ },
+ {
+  "case": "17-flipped-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "18-rotated90-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "19-decode-inverted-gray",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "20-indexed-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "21-gray16-flate",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ },
+ {
+  "case": "22-flate-predictor-rgb",
+  "extract_rc": 0,
+  "extract_stdout": "extracting image-0006.png",
+  "extract_files": [
+   "image-0006.png"
+  ],
+  "renders": [
+   "render-p1.png"
+  ]
+ }
+]

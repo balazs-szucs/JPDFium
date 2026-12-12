@@ -1,0 +1,91 @@
+== 01-flate-rgb8
+  page 0 stats total=1 rawBytes=491 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 02-flate-gray8
+  page 0 stats total=1 rawBytes=267 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=12581fd291ed7fea30f418cdfe9210a8 len=1024 corners= ff000000 ffffffff ff2d2d2d ff2c2c2c ffa0a0a0 save=965B md5=17fcce036556c29fd2fc2ff959259f6a len=965 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 03-flate-cmyk8
+  page 0 stats total=1 rawBytes=275 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=1df09f799a08c8e1657c36a5cdd06e6f len=1024 corners= ffcbc37a ff00887e ffba0745 ff26234f ff6c6160 save=911B md5=388f7cee218c021c1fc4ed13157f179a len=911 head=89504e47 ext=.png diffVsMuPDFrender max=15 mean=0,68 fracPx>2=0,1211 alphaMeanAbs=0,00 (16x16)
+== 04-flate-gray1
+  page 0 stats total=1 rawBytes=15 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=88a23e7102a9ea05c49e2909af2d7348 len=1024 corners= ff000000 ffffffff ffffffff ff000000 ff000000 save=116B md5=4733fb5023372c30ad1327a4480efbac len=116 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 05-ccitt-g4
+  page 0 stats total=1 rawBytes=41 formats={CCITTFaxDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 100x100 bpp=32 cs=DEVICE_RGB filter=CCITTFaxDecode bounds=Rect[x=0.0, y=0.0, width=100.0, height=100.0] raw=null decoded=694308c336007c94901ee5308d03ceab len=40000 corners= ffffffff ff000000 ffffffff ffffffff ffffffff save=480B md5=d2573d169ec209c2ffde6fabb818ee1a len=480 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (100x100)
+== 06-dct-rgb
+  page 0 stats total=1 rawBytes=696 formats={DCTDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=DCTDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=4e00b9a351575683b985bb6fec72f107 len=1024 corners= ff000000 fff4077d ff0bf882 ffffffff ff888888 save=924B md5=a9db0829421973aad96eae91fe2886dd len=924 head=89504e47 ext=.jpg diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 07-dct-cmyk
+  page 0 stats total=1 rawBytes=2020 formats={DCTDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 100x100 bpp=32 cs=DEVICE_RGB filter=DCTDecode bounds=Rect[x=0.0, y=0.0, width=100.0, height=100.0] raw=null decoded=2b9c75552889afd8c0f1a076deeb82fa len=40000 corners= ff008e4c ffee1d23 ff2e3092 fffff101 ffffef04 save=559B md5=d26a025816f490cf54ede3f6349ee09b len=559 head=89504e47 ext=.jpg diffVsMuPDFrender max=3 mean=0,42 fracPx>2=0,0003 alphaMeanAbs=0,00 (100x100)
+== 08-jpx-rgb
+  page 0 stats total=1 rawBytes=375 formats={JPXDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=JPXDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.jp2 diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 09-jbig2
+  page 0 stats total=1 rawBytes=86 formats={JBIG2Decode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 100x100 bpp=32 cs=DEVICE_RGB filter=JBIG2Decode bounds=Rect[x=0.0, y=0.0, width=100.0, height=100.0] raw=null decoded=694308c336007c94901ee5308d03ceab len=40000 corners= ffffffff ff000000 ffffffff ffffffff ffffffff save=480B md5=d2573d169ec209c2ffde6fabb818ee1a len=480 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (100x100)
+== 10-ascii85-flate-rgb
+  page 0 stats total=1 rawBytes=491 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 11-runlength-gray8
+  page 0 stats total=1 rawBytes=259 formats={RunLengthDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=RunLengthDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=12581fd291ed7fea30f418cdfe9210a8 len=1024 corners= ff000000 ffffffff ff2d2d2d ff2c2c2c ffa0a0a0 save=965B md5=17fcce036556c29fd2fc2ff959259f6a len=965 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 12-smask-rgb
+  page 0 stats total=1 rawBytes=17 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=74e7e06f21dadaa4d9531b51f48ef27e len=1024 corners= ffff0000 00000000 ffff0000 00000000 00000000 save=133B md5=3f4885de385c20f3a8f2d20edd8ef605 len=133 head=89504e47 ext=.png diffVsMuPDFrender max=255 mean=127,50 fracPx>2=0,5000 alphaMeanAbs=127,50 (16x16)
+== 13-imagemask
+  page 0 stats total=1 rawBytes=15 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=aa5993b48a37ddc5d234d70d0c1d4f32 len=1024 corners= ffff0000 00000000 00000000 ffff0000 ffff0000 save=125B md5=0f9db3c01dd5bda51da345b0f1845f18 len=125 head=89504e47 ext=.png diffVsMuPDFrender max=255 mean=127,50 fracPx>2=0,5000 alphaMeanAbs=127,50 (16x16)
+== 14-inline-rgb
+  page 0 stats total=1 rawBytes=768 formats={none=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=none bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 15-form-nested
+  page 0 stats total=0 rawBytes=0 formats={}
+  page 0 extracted=0
+== 16-duplicate
+  page 0 stats total=2 rawBytes=982 formats={FlateDecode=2}
+  page 0 extracted=2
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+    img idx=1 obj=1 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=16.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+  page 1 stats total=1 rawBytes=491 formats={FlateDecode=1}
+  page 1 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 17-flipped-rgb
+  page 0 stats total=1 rawBytes=491 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=4ed8db68b7a17670990b3fdced6666ad len=1024 corners= ffff007f ff000000 ffffffff ff00ff7f ff77887f save=662B md5=0ad9961e743fecc719f7bb5e28ad638f len=662 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 18-rotated90-rgb
+  page 0 stats total=1 rawBytes=491 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=582c8062d372c6a7f80d2a176dc0bbcb len=1024 corners= ffff007f ffffffff ff000000 ff00ff7f ff77887f save=669B md5=b1626ad91f1c3c2fd65c59560a87cf85 len=669 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 19-decode-inverted-gray
+  page 0 stats total=1 rawBytes=28 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=5a11dc2771ad0c1d4b977d6109510e2f len=1024 corners= ffffffff ff000000 ffffffff ff000000 ff777777 save=137B md5=9640cd7dc3bc5e2a6fb6089baa3dd9e3 len=137 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 20-indexed-rgb
+  page 0 stats total=1 rawBytes=24 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=3cdd62d77984dc308c2df04986b7567f len=1024 corners= ff00c800 ffff0000 ff0000ff ffffff00 ffffff00 save=101B md5=0b5c40f26335ce2bb7499606a8422ac2 len=101 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 21-gray16-flate
+  page 0 stats total=1 rawBytes=353 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=e659d3b0a67874e6c04355a4b6c286ec len=1024 corners= ff000000 ffefefef ff0e0e0e fffefefe ff878787 save=1017B md5=7202063a48cb504609f0e564f589aa1d len=1017 head=89504e47 ext=.png diffVsMuPDFrender max=1 mean=1,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
+== 22-flate-predictor-rgb
+  page 0 stats total=1 rawBytes=499 formats={FlateDecode=1}
+  page 0 extracted=1
+    img idx=0 obj=0 16x16 bpp=32 cs=DEVICE_RGB filter=FlateDecode bounds=Rect[x=0.0, y=0.0, width=16.0, height=16.0] raw=null decoded=658d9f5010ba23f52a27e655e129d033 len=1024 corners= ff000000 ffff007f ff00ff7f ffffffff ff888888 save=666B md5=e5e31d7ac5b5fbbed4005b1074ababdf len=666 head=89504e47 ext=.png diffVsMuPDFrender max=0 mean=0,00 fracPx>2=0,0000 alphaMeanAbs=0,00 (16x16)
