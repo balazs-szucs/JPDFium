@@ -2,7 +2,13 @@ package stirling.software.jpdfium.text;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.doc.AnnotationText;
+import stirling.software.jpdfium.exception.JPDFiumException;
 
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,6 +37,8 @@ import java.util.List;
  */
 public final class PdfTextExtractor {
 
+    private static final int PACKED_RECORD_BYTES = 32;
+
     private PdfTextExtractor() {}
 
     /**
@@ -42,10 +50,19 @@ public final class PdfTextExtractor {
      */
     public static PageText extractPage(PdfDocument doc, int pageIndex) {
         try (PdfPage page = doc.page(pageIndex)) {
-            String json = page.extractTextJson();
-            List<TextChar> chars = parseCharsJson(json);
+            byte[] packed = page.extractTextCharsPacked();
+            List<TextChar> chars = packed != null
+                    ? parseCharsPacked(packed)
+                    : parseCharsJson(page.extractTextJson());
             List<TextLine> lines = buildLines(chars);
             return new PageText(pageIndex, lines, chars);
+        }
+    }
+
+    /* Extracts the text of a page's annotations that have no appearance stream (FreeText {@code /Contents}, text-widget {@code /V} values): the text viewers synthesise for those annotations. <p>{@link #extractPage} deliberately does not include these texts: it reports page-content characters with positions, which redaction and layout consumers rely on, and annotation text has no page-content origin. Callers producing a plain-text view of the document should append these texts themselves (the CLI {@code text} operation does). @param doc       open PDF document @param pageIndex zero-based page index @return annotation texts in page annotation order */
+    public static List<AnnotationText> extractAnnotationTexts(PdfDocument doc, int pageIndex) {
+        try (PdfPage page = doc.page(pageIndex)) {
+            return page.annotationTexts();
         }
     }
 
@@ -85,6 +102,52 @@ public final class PdfTextExtractor {
      * handed to {@code Integer.parseInt}/{@code Float.parseFloat} as substrings.
      * Malformed objects are skipped wholesale.
      */
+    static List<TextChar> parseCharsPacked(byte[] packed) {
+        try {
+            return decodeCharsPacked(packed);
+        } catch (BufferUnderflowException | IllegalArgumentException | IndexOutOfBoundsException e) {
+            throw new JPDFiumException("malformed packed text characters", e);
+        }
+    }
+
+    private static List<TextChar> decodeCharsPacked(byte[] packed) {
+        ByteBuffer buf = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
+        int count = buf.getInt();
+        int fontCount = buf.getInt();
+        int recordsStart = buf.position();
+        long recordsEnd = recordsStart + (long) count * PACKED_RECORD_BYTES;
+        if (count < 0 || fontCount < 0 || recordsEnd > packed.length) {
+            throw new IllegalArgumentException("counts exceed the buffer");
+        }
+        buf.position((int) recordsEnd);
+        String[] fonts = new String[fontCount];
+        for (int f = 0; f < fontCount; f++) {
+            int len = buf.getInt();
+            if (len < 0 || len > buf.remaining()) {
+                throw new IllegalArgumentException("font name exceeds the buffer");
+            }
+            fonts[f] = new String(packed, buf.position(), len, StandardCharsets.UTF_8);
+            buf.position(buf.position() + len);
+        }
+        buf.position(recordsStart);
+        List<TextChar> chars = new ArrayList<>(count);
+        for (int c = 0; c < count; c++) {
+            int index = buf.getInt();
+            int unicode = buf.getInt();
+            float x = buf.getFloat();
+            float y = buf.getFloat();
+            float w = buf.getFloat();
+            float h = buf.getFloat();
+            float size = buf.getFloat();
+            int fontId = buf.getInt();
+            if (fontId < 0 || fontId >= fontCount) {
+                throw new IllegalArgumentException("font id " + fontId + " out of range");
+            }
+            chars.add(new TextChar(index, unicode, x, y, w, h, fonts[fontId], size));
+        }
+        return chars;
+    }
+
     static List<TextChar> parseCharsJson(String json) {
         if (json == null || json.isEmpty() || "[]".equals(json)) return new ArrayList<>();
         final int jsonLength = json.length();
@@ -188,32 +251,41 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
+        // The bridge can emit scientific notation, and "-0.x" lost its sign via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
+                    return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
             }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            int intPart = parseIntFast(s, start, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            return intPart >= 0 ? intPart + frac : intPart - frac;
-        } catch (NumberFormatException | IndexOutOfBoundsException | NullPointerException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
+        }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
             }
         }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {
