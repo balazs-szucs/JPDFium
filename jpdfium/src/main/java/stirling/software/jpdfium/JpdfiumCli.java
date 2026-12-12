@@ -681,9 +681,18 @@ public final class JpdfiumCli {
         rejectSameFile(in, out);
         StringBuilder sb = new StringBuilder();
         try (PdfDocument doc = PdfDocument.open(in)) {
-            for (PageText page : PdfTextExtractor.extractAll(doc)) {
+            // Best-effort: one unreadable page is extracted as empty (its page
+            // frame is still emitted, preserving page count) instead of
+            // failing the whole conversion; the failure is reported on stderr.
+            var result = PdfTextExtractor.extractAllBestEffort(doc);
+            for (PageText page : result.pages()) {
                 sb.append("----- Page ").append(page.pageIndex() + 1).append(" -----\n");
                 sb.append(page.plainText()).append('\n');
+            }
+            if (result.isPartial()) {
+                System.err.println("jpdfium: warning: " + result.failures().size()
+                        + " page(s) could not be read and were extracted as empty: "
+                        + result.failures());
             }
         }
         writeBytesAtomically(sb.toString().getBytes(StandardCharsets.UTF_8), out, a);

@@ -141,6 +141,59 @@ class JpdfiumCliTest {
         assertTrue(text.contains("Page 1"), "output must be page-framed");
     }
 
+    /** 3-page PDF whose page-2 object is not a page dictionary (rp17 salvage fixture). */
+    private Path badMiddlePageFixture() throws Exception {
+        Path pdf = tmp.resolve("bad-middle-page.pdf");
+        Files.write(pdf, badMiddlePageBytes());
+        return pdf;
+    }
+
+    private static byte[] badMiddlePageBytes() {
+        StringBuilder sb = new StringBuilder("%PDF-1.4\n");
+        String[] pages = {"PAGEONE", "PAGETWO", "PAGETHREE"};
+        String[] objs = new String[10];
+        objs[1] = "<< /Type /Catalog /Pages 2 0 R >>\n";
+        objs[2] = "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>\n";
+        for (int i = 0; i < 3; i++) {
+            String text = "BT /F1 24 Tf 72 720 Td (" + pages[i] + ") Tj ET\n";
+            String stream = "<< /Length " + text.length() + " >>\nstream\n" + text + "endstream";
+            if (i == 1) {
+                objs[4] = "42\n";
+            } else {
+                objs[3 + i] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                        + "/Resources << /Font << /F1 6 0 R >> >> /Contents " + (7 + i) + " 0 R >>\n";
+            }
+            objs[7 + i] = stream + "\n";
+        }
+        objs[6] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n";
+        int[] offset = new int[10];
+        for (int i = 1; i <= 9; i++) {
+            offset[i] = sb.length();
+            sb.append(i).append(" 0 obj\n").append(objs[i]).append("endobj\n");
+        }
+        int xref = sb.length();
+        sb.append("xref\n0 10\n0000000000 65535 f \n");
+        for (int i = 1; i <= 9; i++) {
+            sb.append(String.format("%010d 00000 n \n", offset[i]));
+        }
+        sb.append("trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n").append(xref).append("\n%%EOF\n");
+        return sb.toString().getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    @Test
+    void textSalvagesBadMiddlePageInsteadOfFailingWholesale() throws Exception {
+        Path pdf = badMiddlePageFixture();
+        Path out = tmp.resolve("salvaged.txt");
+        assertOk("text", pdf.toString(), out.toString());
+        String text = read(out);
+        assertTrue(text.contains("PAGEONE"), "page before the bad page must survive: " + text);
+        assertTrue(text.contains("PAGETHREE"), "page after the bad page must survive: " + text);
+        assertFalse(text.contains("PAGETWO"), "bad page has no recoverable text: " + text);
+        assertTrue(text.contains("----- Page 2 -----"),
+                "bad page frame must be preserved so page count is kept: " + text);
+        assertTrue(text.contains("----- Page 3 -----"), text);
+    }
+
     @Test
     void renderProducesDecodablePngOfExpectedSize() throws Exception {
         Path pdf = fixture("/pdfs/general/basic-text.pdf");

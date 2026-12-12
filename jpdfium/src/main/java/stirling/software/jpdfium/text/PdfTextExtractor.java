@@ -64,6 +64,66 @@ public final class PdfTextExtractor {
     }
 
     /**
+     * Extract structured text from all pages on a best-effort basis: one bad
+     * page must not kill the whole conversion.
+     *
+     * <p>Each page is extracted independently. A page whose extraction raises
+     * a {@link RuntimeException} (for example a page object PDFium counts in
+     * the page tree but refuses to load) is salvaged as an empty
+     * {@link PageText} and recorded in {@link TextExtractionResult#failures()},
+     * while every other page is extracted normally. The result therefore
+     * always contains one entry per page of the source document, preserving
+     * page count and page indices for downstream converters (plain text,
+     * DOCX, EPUB and similar), which can then decide how to present a missing
+     * page. Document-level failures still propagate: if the document cannot
+     * be opened or its page count cannot be read, there is nothing to salvage
+     * per page. Fatal {@link Error}s (out-of-memory, native faults) are not
+     * caught either.
+     *
+     * <p>This is the opt-in salvage path for conversion-style consumers. Use
+     * the strict {@link #extractAll(PdfDocument)} instead for security scans
+     * (for example redaction), where silently treating an unreadable page as
+     * empty could let content escape review.
+     *
+     * @param doc open PDF document
+     * @return per-page results with failures recorded, never null
+     */
+    public static TextExtractionResult extractAllBestEffort(PdfDocument doc) {
+        int count = doc.pageCount();
+        List<PageText> pages = new ArrayList<>(count);
+        List<TextExtractionResult.PageFailure> failures = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            try {
+                pages.add(extractPage(doc, i));
+            } catch (RuntimeException e) {
+                failures.add(new TextExtractionResult.PageFailure(i, describe(e)));
+                pages.add(new PageText(i, List.of(), List.of()));
+            }
+        }
+        return new TextExtractionResult(pages, failures);
+    }
+
+    /**
+     * Best-effort extraction from a file path; see
+     * {@link #extractAllBestEffort(PdfDocument)}. A document that cannot be
+     * opened at all still fails wholesale.
+     *
+     * @param path path to the PDF file
+     * @return per-page results with failures recorded, never null
+     */
+    public static TextExtractionResult extractAllBestEffort(Path path) {
+        try (PdfDocument doc = PdfDocument.open(path)) {
+            return extractAllBestEffort(doc);
+        }
+    }
+
+    private static String describe(RuntimeException e) {
+        String message = e.getMessage();
+        String type = e.getClass().getSimpleName();
+        return message == null || message.isEmpty() ? type : type + ": " + message;
+    }
+
+    /**
      * Extract structured text from a file path.
      *
      * @param path path to the PDF file
