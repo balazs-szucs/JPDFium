@@ -2198,6 +2198,26 @@ bool donorCoversDrawnCids(FT_Face face, std::map<uint32_t, uint32_t> const& unic
     });
 }
 
+// A retained-GID subset keeps every drawn CID's GID, so an Identity CIDToGIDMap
+// and a generated remap stream stay valid unchanged. Accept the subset only
+// when each required glyph still loads and still maps from its Unicode value.
+bool subsetCoversCids(FT_Library lib, std::string const& subset, std::set<FT_UInt> const& glyphs,
+                      std::map<FT_UInt, uint32_t> const& unicodeByGid) {
+    FT_Face face = nullptr;
+    if (subset.empty() || FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(subset.data()),
+                                             FT_Long(subset.size()), 0, &face))
+        return false;
+    bool covers = !FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+    for (FT_UInt gid : glyphs) {
+        if (!covers || FT_Load_Glyph(face, gid, FT_LOAD_NO_SCALE)) covers = false;
+    }
+    for (auto const& [gid, unicode] : unicodeByGid) {
+        if (!covers || FT_Get_Char_Index(face, unicode) != gid) covers = false;
+    }
+    FT_Done_Face(face);
+    return covers;
+}
+
 void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool symbolic) {
     auto enc = parseEncoding(font);
     auto unicodeOf = unicodeByGlyph(face, symbolic);
@@ -2502,6 +2522,45 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 if (resolvable) subset = subsetProgram(program, glyphs);
                 if (!reachesSameGlyphs(lib, subset, program.face, enc)) subset.clear();
                 if (subset.empty()) glyphs.clear();
+            } else if (cid && !hasProgram && mode == 1 && !program.noSubsetting &&
+                       program.kind == ProgramKind::TrueType && !cidUnicode.empty()) {
+                // Type0/CID fonts were embedded whole: a page drawing a dozen
+                // CJK glyphs carried the donor's full multi-megabyte program.
+                // Subset to the drawn glyphs only in the missing-font path,
+                // where a ToUnicode CMap and a successful drawn-code scan are
+                // already required; RETAIN_GIDS keeps CID->GID resolution
+                // intact. Any doubt falls back to the whole program.
+                if (auto drawn = drawnCids(font)) {
+                    std::map<FT_UInt, uint32_t> unicodeByGid;
+                    glyphs.insert(0);
+                    bool coverable = true;
+                    for (uint32_t code : *drawn) {
+                        auto entry = cidUnicode.find(code);
+                        if (entry != cidUnicode.end()) {
+                            FT_UInt gid = FT_Get_Char_Index(program.face, entry->second);
+                            if (!gid) {
+                                coverable = false;
+                                break;
+                            }
+                            glyphs.insert(gid);
+                            unicodeByGid.emplace(gid, entry->second);
+                        } else if (!cidRemap && code < FT_UInt(program.face->num_glyphs)) {
+                            // Identity order without a ToUnicode entry: the
+                            // CID itself is the glyph that must stay reachable.
+                            glyphs.insert(FT_UInt(code));
+                        } else if (cidRemap) {
+                            coverable = false;
+                            break;
+                        }
+                    }
+                    if (coverable) {
+                        subset = subsetProgram(program, glyphs);
+                        if (subset.size() >= program.bytes.size() ||
+                            !subsetCoversCids(lib, subset, glyphs, unicodeByGid))
+                            subset.clear();
+                    }
+                    if (subset.empty()) glyphs.clear();
+                }
             }
             std::string current = subtype.isName() ? subtype.getName() : "";
             auto wrapper = descriptor.getKey("/FontFile3");
@@ -2560,6 +2619,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 auto tagged = QPDFObjectHandle::newName("/" + tag + "+" + targetName);
                 target.replaceKey("/BaseFont", tagged);
                 descriptor.replaceKey("/FontName", tagged);
+                if (cid && fontName == targetName && !font.isSameObjectAs(target))
+                    font.replaceKey("/BaseFont", tagged);
             }
             for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"})
                 descriptor.removeKey(key);

@@ -196,6 +196,18 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    void type0IdentitySuffixResolvesToTheFace(@TempDir Path empty) {
+        // iText suffixes the encoding onto CFF Type0 names ("Foo-Identity-H").
+        assertEquals(
+                PdfFontEmbedder.key("LiberationSans"),
+                PdfFontEmbedder.key("LiberationSans-Identity-H"));
+        PdfFontEmbedder.FontStatus status =
+                PdfFontEmbedder.diagnose("LiberationSans-Identity-H", empty);
+        assertTrue(status.resolved(), status.reason());
+        assertTrue(status.source().endsWith("LiberationSans-Regular.ttf.xz"), status.toString());
+    }
+
+    @Test
     void unknownCidStatusIsNotSubstitutable() {
         PdfFontAuditor.FontResource fallback = new PdfFontAuditor.FontResource(
                 "Arial", "", "", false, false, false, false, false, "", Set.of(), "");
@@ -690,6 +702,104 @@ class PdfFontEmbedderTest {
     @Test
     void cidSubstituteAddsAUsedWidthThatWasMissing() throws Exception {
         assertCidRemap("<0001> <0041>", 1, 2);
+    }
+
+    @Test
+    void cidSubstituteIsSubsetToDrawnGlyphs() throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        FontProgram source = findEmbeddedFont(
+                Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
+                        .getResource("/pdfs/general/basic-text.pdf").toURI())), "ArialMT");
+        assertNotNull(source, "fixture must contain ArialMT");
+        Path dir = Files.createTempDirectory("jpdfium-cid-subset");
+        try {
+            Files.write(dir.resolve(source.baseName() + ".ttf"), source.data());
+            byte[] input = identityCidPdf(source.baseName(), "<0001> <0041>");
+            PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
+            assertTrue(result.embedded().contains(source.baseName()),
+                    "CID substitute must be embedded: " + result.unresolved());
+            try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+                COSDictionary descendant = identityCidDescendant(pdf);
+                COSDictionary descriptor = descendant.getCOSDictionary(COSName.FONT_DESC);
+                assertNotNull(descriptor);
+                COSBase program = descriptor.getDictionaryObject(COSName.FONT_FILE2);
+                assertTrue(program instanceof COSStream, "the substitute program must be installed");
+                int programBytes;
+                try (var in = ((COSStream) program).createInputStream()) {
+                    programBytes = in.readAllBytes().length;
+                }
+                assertTrue(programBytes < source.data().length,
+                        "a one-glyph CID document must not carry the whole donor program: "
+                                + programBytes + " !< " + source.data().length);
+                // Retained GIDs keep the remap valid after subsetting.
+                byte[] map;
+                try (var in = ((COSStream) descendant.getDictionaryObject(COSName.CID_TO_GID_MAP))
+                        .createInputStream()) {
+                    map = in.readAllBytes();
+                }
+                assertEquals(4, map.length);
+                int gid = ((map[2] & 0xFF) << 8) | (map[3] & 0xFF);
+                assertEquals(36, gid, "CID 1 must still select A in ArialMT after subsetting");
+                COSDictionary type0 = identityCidFont(pdf);
+                COSName type0Name = (COSName) type0.getDictionaryObject(COSName.BASE_FONT);
+                assertNotNull(type0Name);
+                assertTrue(type0Name.getName().matches("[A-Z]{6}\\+.*"),
+                        "a subsetted Type0 font carries a subset tag: " + type0Name.getName());
+            }
+        } finally {
+            try (var files = Files.list(dir)) {
+                for (Path file : files.toList()) Files.deleteIfExists(file);
+            }
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test
+    void cidSubstituteRespectsNoSubsettingFsType() throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        FontProgram source = findEmbeddedFont(
+                Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
+                        .getResource("/pdfs/general/basic-text.pdf").toURI())), "ArialMT");
+        assertNotNull(source, "fixture must contain ArialMT");
+        byte[] donor = source.data().clone();
+        setOs2FsType(donor, 0x0100);
+        Path dir = Files.createTempDirectory("jpdfium-cid-nosubset");
+        try {
+            Files.write(dir.resolve(source.baseName() + ".ttf"), donor);
+            byte[] input = identityCidPdf(source.baseName(), "<0001> <0041>");
+            PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, dir);
+            assertTrue(result.embedded().contains(source.baseName()),
+                    "a no-subsetting donor still embeds whole: " + result.unresolved());
+            try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+                COSDictionary descriptor = identityCidDescendant(pdf)
+                        .getCOSDictionary(COSName.FONT_DESC);
+                COSBase program = descriptor.getDictionaryObject(COSName.FONT_FILE2);
+                assertTrue(program instanceof COSStream, "the substitute program must be installed");
+                int programBytes;
+                try (var in = ((COSStream) program).createInputStream()) {
+                    programBytes = in.readAllBytes().length;
+                }
+                assertEquals(donor.length, programBytes,
+                        "fsType NO_SUBSETTING must keep the whole donor program");
+            }
+        } finally {
+            try (var files = Files.list(dir)) {
+                for (Path file : files.toList()) Files.deleteIfExists(file);
+            }
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    private static void setOs2FsType(byte[] ttf, int fsType) {
+        ByteBuffer b = ByteBuffer.wrap(ttf);
+        for (int i = 0, n = b.getShort(4) & 0xFFFF; i < n; i++) {
+            int record = 12 + 16 * i;
+            if (b.getInt(record) == 0x4F532F32) {
+                b.putShort(b.getInt(record + 8) + 8, (short) fsType);
+                return;
+            }
+        }
+        throw new AssertionError("fixture font has no OS/2 table");
     }
 
     private static void assertCidSubstituteUnresolved(

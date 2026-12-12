@@ -473,6 +473,15 @@ public final class PdfFontEmbedder {
             if (subset) start = 7;
         }
         int end = name.length();
+        // Type0 producers (iText CFF output) suffix the encoding onto the
+        // /BaseFont, e.g. "Foo-Identity-H"; that is not a distinct face.
+        for (String suffix : new String[] {"-Identity-H", "-Identity-V"}) {
+            if (end - start > suffix.length()
+                    && name.regionMatches(end - suffix.length(), suffix, 0, suffix.length())) {
+                end -= suffix.length();
+                break;
+            }
+        }
         if (trimSuffixes) {
             boolean trimmed = true;
             while (trimmed) {
