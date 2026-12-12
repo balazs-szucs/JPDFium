@@ -20,6 +20,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -1149,7 +1150,69 @@ public final class JpdfiumLib {
             // Stub or older native without the direct render entry point.
             return renderPage(page, dpi, transparent, flags).toBufferedImage(transparent);
         }
+        return PdfiumRuntime.execute(() -> renderPageImageBody(page, dpi, transparent, flags, null));
+    }
+
+    /**
+     * Like {@link #renderPageImage}, but additionally draws interactive form
+     * widgets on top of the page via the bridge's form-aware entry point
+     * ({@code FPDF_FFLDraw}). Widget appearances are not painted by
+     * {@code FPDF_RenderPageBitmap} even with {@code FPDF_ANNOT}; without the
+     * form draw they come out blank, unlike MuPDF/PDFBox default renders.
+     * Falls back to the plain render when the document has no usable form
+     * fill environment (no AcroForm) or the native build lacks the entry
+     * points, so non-form documents render exactly as before.
+     */
+    public static BufferedImage renderPageFormImage(long page, MemorySegment rawDoc, int dpi,
+                                                    boolean transparent, int flags) {
+        if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+        if (RENDER_PAGE_INTO == null || FormFillBindings.FPDF_FFLDraw == null
+                || FormFillBindings.FORM_OnAfterLoadPage == null
+                || DocBindings.FPDFDOC_InitFormFillEnvironment == null) {
+            return renderPageImage(page, dpi, transparent, flags);
+        }
         return PdfiumRuntime.execute(() -> {
+            FormEnvHolder env = tryInitFormEnvironment(rawDoc);
+            if (env == null) {
+                return renderPageImageBody(page, dpi, transparent, flags, null);
+            }
+            try {
+                return renderPageImageBody(page, dpi, transparent, flags, env.formHandle());
+            } finally {
+                try {
+                    DocBindings.FPDFDOC_ExitFormFillEnvironment.invokeExact(env.formHandle());
+                } catch (Throwable ignored) {
+                    // teardown must not mask a render result or failure
+                }
+                env.arena().close();
+            }
+        });
+    }
+
+    private record FormEnvHolder(MemorySegment formHandle, Arena arena) {}
+
+    /** Best-effort form environment; null (caller falls back) when unavailable. */
+    private static FormEnvHolder tryInitFormEnvironment(MemorySegment rawDoc) {
+        Arena formArena = Arena.ofConfined();
+        MemorySegment formInfo = formArena.allocate(256);
+        formInfo.set(ValueLayout.JAVA_INT, 0, 1);
+        try {
+            MemorySegment formHandle = (MemorySegment) DocBindings.FPDFDOC_InitFormFillEnvironment
+                    .invokeExact(rawDoc, formInfo);
+            if (MemorySegment.NULL.equals(formHandle)) {
+                formArena.close();
+                return null;
+            }
+            return new FormEnvHolder(formHandle, formArena);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            formArena.close();
+            return null;
+        }
+    }
+
+    private static BufferedImage renderPageImageBody(long page, int dpi, boolean transparent,
+                                                     int flags, MemorySegment formHandle) {
             checkRenderBounds(page, dpi);
             // Same truncation and one-pixel floor as jpdfium_render_page_flags. Compute in long
             // first: without a pixel cap a huge page at high dpi would overflow int unchecked.
@@ -1179,11 +1242,41 @@ public final class JpdfiumLib {
                     // before drawing so uncovered pixels are white rather than transparent.
                     nativeTarget.fill((byte) 0xFF);
                 }
-                doRenderIntoNative(pageRawHandle0(page), nativeTarget, w, h, effective);
+                MemorySegment rawPage = pageRawHandle0(page);
+                if (formHandle != null) {
+                    renderFormIntoNative(rawPage, formHandle, nativeTarget, w, h, effective);
+                } else {
+                    doRenderIntoNative(rawPage, nativeTarget, w, h, effective);
+                }
                 MemorySegment.copy(nativeTarget, 0, MemorySegment.ofArray(raster), 0, byteLen);
             }
             return image;
-        });
+    }
+
+    private static void renderFormIntoNative(MemorySegment rawPage, MemorySegment formHandle,
+                                             MemorySegment nativeTarget, int width, int height,
+                                             int flags) {
+        try {
+            FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, formHandle);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("FORM_OnAfterLoadPage failed", t);
+        }
+        try {
+            check(JpdfiumH.jpdfium_render_page_form_into(rawPage, formHandle, nativeTarget,
+                    nativeTarget.byteSize(), width, height, width * 4, flags), "renderPageFormImage");
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("renderPageFormImage failed", t);
+        } finally {
+            try {
+                FormFillBindings.FORM_OnBeforeClosePage.invokeExact(rawPage, formHandle);
+            } catch (Throwable ignored) {
+                // teardown must not mask the render result
+            }
+        }
     }
 
     public static int renderPageProgressiveStart(MemorySegment rawPage, MemorySegment targetBitmap,
