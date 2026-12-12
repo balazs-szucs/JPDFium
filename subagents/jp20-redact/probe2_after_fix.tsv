@@ -1,0 +1,9 @@
+input bytes=898
+A applied=true
+A incremental=REFUSED stirling.software.jpdfium.exception.RedactedSaveException
+A full=OK bytes=899
+B applyRedaction removed=0
+B incremental=REFUSED stirling.software.jpdfium.exception.RedactedSaveException
+C control incremental=ALLOWED bytes=898
+D matches=1
+D incremental=REFUSED stirling.software.jpdfium.exception.RedactedSaveException

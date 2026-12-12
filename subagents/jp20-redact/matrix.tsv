@@ -1,0 +1,507 @@
+pdf	canary	channel	op	verdict	byteChannels	extractHit	keeperHit	note
+01_plain.pdf	JP20PLAINCANARY01	plain-text	BEFORE	extractHit=1	keeperHit=1			
+01_plain.pdf	JP20PLAINCANARY01	plain-text	region_default	clean	-	0	1	 bytes=1098
+01_plain.pdf	JP20PLAINCANARY01	plain-text	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+01_plain.pdf	JP20PLAINCANARY01	plain-text	words_default	clean	-	0	1	 matches=1 bytes=1124
+01_plain.pdf	JP20PLAINCANARY01	plain-text	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+01_plain.pdf	JP20PLAINCANARY01	plain-text	pattern_default	clean	-	0	1	 bytes=1124
+01_plain.pdf	JP20PLAINCANARY01	plain-text	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1349
+01_plain.pdf	JP20PLAINCANARY01	plain-text	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inrect_default	clean	-	0	1	 ok=true bytes=1072
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+01_plain.pdf	JP20PLAINCANARY01	plain-text	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+01_plain.pdf	JP20PLAINCANARY01	plain-text	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+01_plain.pdf	JP20PLAINCANARY01	plain-text	apply_preexisting_default	NO-OP(no file/row)	-			
+01_plain.pdf	JP20PLAINCANARY01	plain-text	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_apply_preexisting	NO-OP(no file/row)	-			
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_apply_fileopen	NO-OP(no file/row)	-			
+01_plain.pdf	JP20PLAINCANARY01	plain-text	inc_apply1_fileopen	NO-OP(no file/row)	-			
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	BEFORE	extractHit=0	keeperHit=1			
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	region_default	clean	-	0	1	 bytes=1098
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	words_default	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 matches=0 bytes=773
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	words_sanitize	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 matches=0 report= bytes=773
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	pattern_default	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 bytes=773
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1349
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inrect_default	clean	-	0	1	 ok=true bytes=1072
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_words	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 ALLOWED bytes=786
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_pattern	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 ALLOWED bytes=786
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	pdfredactor_meta_sanitize	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 total=0 report= bytes=773
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	pdfredactor_incremental	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 ALLOWED total=0 bytes=786
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	apply_preexisting_default	NO-OP(no file/row)	-			
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_apply_preexisting	NO-OP(no file/row)	-			
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_apply_fileopen	NO-OP(no file/row)	-			
+02_tj.pdf	JP20TJSPLITCANARY02	tj-split	inc_apply1_fileopen	NO-OP(no file/row)	-			
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	BEFORE	extractHit=1	keeperHit=1			
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	region_default	clean	-	0	1	 bytes=1098
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	words_default	clean	-	0	1	 matches=2 bytes=1133
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	words_sanitize	clean	-	0	1	 matches=2 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	pattern_default	clean	-	0	1	 bytes=1133
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1346
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inrect_default	clean	-	0	1	 ok=true bytes=1069
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	pdfredactor_meta_sanitize	clean	-	0	1	 total=2 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	apply_preexisting_default	NO-OP(no file/row)	-			
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_apply_preexisting	NO-OP(no file/row)	-			
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_apply_fileopen	NO-OP(no file/row)	-			
+03_quote.pdf	JP20QUOTECANARY03	quote-operators	inc_apply1_fileopen	NO-OP(no file/row)	-			
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	BEFORE	extractHit=1	keeperHit=1			
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	region_default	clean	-	0	1	 bytes=1406
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	words_default	clean	-	0	1	 matches=1 bytes=1423
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	pattern_default	clean	-	0	1	 bytes=1423
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1657
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inrect_default	clean	-	0	1	 ok=true bytes=1380
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	apply_preexisting_default	NO-OP(no file/row)	-			
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_apply_preexisting	NO-OP(no file/row)	-			
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_apply_fileopen	NO-OP(no file/row)	-			
+04_type3.pdf	JP20TYPE3CANARY04	type3-tounicode	inc_apply1_fileopen	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	BEFORE	extractHit=0	keeperHit=1			
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	region_default	clean	-	0	1	 bytes=1186
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	words_default	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 matches=0 bytes=1658
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	words_sanitize	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 matches=0 report= bytes=1658
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	pattern_default	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 bytes=1658
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1437
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inrect_default	clean	-	0	1	 ok=true bytes=1160
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_words	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 ALLOWED bytes=1704
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_pattern	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 ALLOWED bytes=1704
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	pdfredactor_meta_sanitize	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 total=0 report= bytes=1658
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	pdfredactor_incremental	SURVIVOR(bytes:tjjoined)	tjjoined	0	1	 ALLOWED total=0 bytes=1704
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	apply_preexisting_default	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_apply_preexisting	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_apply_fileopen	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDCANARY05	cid-hex-tounicode	inc_apply1_fileopen	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	BEFORE	extractHit=0	keeperHit=1			
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	region_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 bytes=1265
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":1,"outlines_blanked":0,"fields_blanked":0,"xmp_
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	words_default	clean	-	0	1	 matches=1 bytes=1146
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	pattern_default	clean	-	0	1	 bytes=1146
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	markcommit_default	clean	-	0	1	 markIdx=1 committed=1 bytes=1371
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inrect_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 ok=true bytes=1239
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	apply_preexisting_default	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_apply_preexisting	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_apply_fileopen	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20ANNOTOVERCANARY06	annot-contents-overlap	inc_apply1_fileopen	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	BEFORE	extractHit=1	keeperHit=1			
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	region_default	clean	-	0	1	 bytes=1265
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":1,"outlines_blanked":0,"fields_blanked":0,"xmp_
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	words_default	clean	-	0	1	 matches=1 bytes=1146
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	pattern_default	clean	-	0	1	 bytes=1146
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	markcommit_default	clean	-	0	1	 markIdx=1 committed=1 bytes=1371
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inrect_default	clean	-	0	1	 ok=true bytes=1239
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	apply_preexisting_default	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_apply_preexisting	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_apply_fileopen	NO-OP(no file/row)	-			
+06_annot_overlap.pdf	JP20PAGEOVERCANARY06	page-text-overlap	inc_apply1_fileopen	NO-OP(no file/row)	-			
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	BEFORE	extractHit=1	keeperHit=1			
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	region_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1806
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	region_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	words_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 matches=1 bytes=1825
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	words_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":1,"outlines_blanked":0,"fields_blanke
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	pattern_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1825
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	markcommit_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 markIdx=3 committed=1 bytes=2047
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inrect_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 ok=true bytes=1780
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	pdfredactor_meta_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":1,"outlines_blanked":0,"fields_blanked"
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	apply_preexisting_default	NO-OP(no file/row)	-			
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_apply_preexisting	NO-OP(no file/row)	-			
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_apply_fileopen	NO-OP(no file/row)	-			
+07_annot_outside.pdf	JP20OUTSIDECANARY07	annot-contents-outside-region	inc_apply1_fileopen	NO-OP(no file/row)	-			
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	BEFORE	extractHit=1	keeperHit=1			
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	region_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1991
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	region_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	words_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 matches=1 bytes=2020
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	pattern_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=2020
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	markcommit_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 markIdx=0 committed=1 bytes=2241
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inrect_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 ok=true bytes=1965
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	pdfredactor_meta_sanitize	clean	-	0	1	 total=7 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	apply_preexisting_default	NO-OP(no file/row)	-			
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_apply_preexisting	NO-OP(no file/row)	-			
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_apply_fileopen	NO-OP(no file/row)	-			
+08_meta.pdf	JP20METACANARY08	info+xmp-metadata	inc_apply1_fileopen	NO-OP(no file/row)	-			
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	BEFORE	extractHit=1	keeperHit=1			
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	region_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 bytes=1326
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	region_sanitize	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	words_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 matches=1 bytes=1354
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":1,"fields_blanke
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	pattern_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 bytes=1354
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	markcommit_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 markIdx=0 committed=1 bytes=1577
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inrect_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 ok=true bytes=1300
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	pdfredactor_meta_sanitize	clean	-	0	1	 total=2 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	apply_preexisting_default	NO-OP(no file/row)	-			
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_apply_preexisting	NO-OP(no file/row)	-			
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_apply_fileopen	NO-OP(no file/row)	-			
+09_outline.pdf	JP20OUTLINECANARY09	outline-title	inc_apply1_fileopen	NO-OP(no file/row)	-			
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	BEFORE	extractHit=1	keeperHit=1			
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	region_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1556
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	region_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	words_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 matches=1 bytes=1572
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	words_sanitize	SURVIVOR(bytes:inflated,objects,tjjoined,orphan)	inflated,objects,tjjoined,orphan	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	pattern_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1572
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	markcommit_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 markIdx=1 committed=1 bytes=1797
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inrect_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 ok=true bytes=1530
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	pdfredactor_meta_sanitize	SURVIVOR(bytes:inflated,objects,tjjoined,orphan)	inflated,objects,tjjoined,orphan	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	apply_preexisting_default	NO-OP(no file/row)	-			
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_apply_preexisting	NO-OP(no file/row)	-			
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_apply_fileopen	NO-OP(no file/row)	-			
+10_acroform.pdf	JP20FIELDVALUEX10	acroform-field-value+widget-ap	inc_apply1_fileopen	NO-OP(no file/row)	-			
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	BEFORE	extractHit=1	keeperHit=1			
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	region_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1523
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	region_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	words_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 matches=1 bytes=1548
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	words_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	pattern_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1548
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	markcommit_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 markIdx=0 committed=1 bytes=1773
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inrect_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 ok=true bytes=1497
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	pdfredactor_meta_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	apply_preexisting_default	NO-OP(no file/row)	-			
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_apply_preexisting	NO-OP(no file/row)	-			
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_apply_fileopen	NO-OP(no file/row)	-			
+11_embedded.pdf	JP20EMBEDFILECAN11	embedded-file-contents+desc	inc_apply1_fileopen	NO-OP(no file/row)	-			
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	BEFORE	extractHit=1	keeperHit=1			
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	region_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1522
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	region_sanitize	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	words_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 matches=1 bytes=1541
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	words_sanitize	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	pattern_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1541
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	markcommit_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 markIdx=1 committed=1 bytes=1763
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inrect_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 ok=true bytes=1496
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	pdfredactor_meta_sanitize	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	apply_preexisting_default	NO-OP(no file/row)	-			
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_apply_preexisting	NO-OP(no file/row)	-			
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_apply_fileopen	NO-OP(no file/row)	-			
+12_js.pdf	JP20JSCANARY12	javascript-openaction+annot-action	inc_apply1_fileopen	NO-OP(no file/row)	-			
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	BEFORE	extractHit=1	keeperHit=1			
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	region_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan)	raw,inflated,objects,tjjoined,orphan	0	1	 bytes=1384
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	words_default	clean	-	0	1	 matches=1 bytes=1145
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	pattern_default	clean	-	0	1	 bytes=1145
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1371
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inrect_default	clean	-	0	1	 ok=true bytes=1094
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	apply_preexisting_default	NO-OP(no file/row)	-			
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_apply_preexisting	NO-OP(no file/row)	-			
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_apply_fileopen	NO-OP(no file/row)	-			
+13_thumb_pieceinfo.pdf	JP20THUMBPIECE13	page-thumb+pieceinfo	inc_apply1_fileopen	NO-OP(no file/row)	-			
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	BEFORE	extractHit=1	keeperHit=1			
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	region_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 bytes=1465
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	region_sanitize	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	words_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan+extract)	raw,inflated,objects,tjjoined,orphan	1	1	 matches=0 bytes=1162
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	words_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan+extract)	raw,inflated,objects,tjjoined,orphan	1	1	 matches=0 report= bytes=1162
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	pattern_default	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan+extract)	raw,inflated,objects,tjjoined,orphan	1	1	 bytes=1162
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	markcommit_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 markIdx=0 committed=1 bytes=1715
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inrect_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 ok=true bytes=1439
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_words	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan+extract)	raw,inflated,objects,tjjoined,orphan	1	1	 ALLOWED bytes=1196
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_pattern	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan+extract)	raw,inflated,objects,tjjoined,orphan	1	1	 ALLOWED bytes=1196
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	pdfredactor_meta_sanitize	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan+extract)	raw,inflated,objects,tjjoined,orphan	1	1	 total=0 report= bytes=1162
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	pdfredactor_incremental	SURVIVOR(bytes:raw,inflated,objects,tjjoined,orphan+extract)	raw,inflated,objects,tjjoined,orphan	1	1	 ALLOWED total=0 bytes=1196
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	apply_preexisting_default	NO-OP(no file/row)	-			
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_apply_preexisting	NO-OP(no file/row)	-			
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_apply_fileopen	NO-OP(no file/row)	-			
+14_struct.pdf	JP20STRUCTCANARY14	actualtext+alt+E-structure	inc_apply1_fileopen	NO-OP(no file/row)	-			
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	BEFORE	extractHit=1	keeperHit=1			
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	region_default	clean	-	0	1	 bytes=1154
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	words_default	clean	-	0	1	 matches=1 bytes=1815
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	pattern_default	clean	-	0	1	 bytes=1815
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=2024
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inrect_default	clean	-	0	1	 ok=true bytes=1760
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	apply_preexisting_default	NO-OP(no file/row)	-			
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_apply_preexisting	NO-OP(no file/row)	-			
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_apply_fileopen	NO-OP(no file/row)	-			
+15_form_nested.pdf	JP20FORMNESTED15	nested-form-xobject	inc_apply1_fileopen	NO-OP(no file/row)	-			
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	BEFORE	extractHit=1	keeperHit=1			
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	region_default	clean	-	0	1	 bytes=1072
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	words_default	clean	-	0	1	 matches=1 bytes=1100
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	pattern_default	clean	-	0	1	 bytes=1100
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1322
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inrect_default	clean	-	0	1	 ok=true bytes=1046
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	apply_preexisting_default	NO-OP(no file/row)	-			
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_apply_preexisting	NO-OP(no file/row)	-			
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_apply_fileopen	NO-OP(no file/row)	-			
+16_multistream.pdf	JP20MULTISTREAM16	content-array-second-stream	inc_apply1_fileopen	NO-OP(no file/row)	-			
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	BEFORE	extractHit=1	keeperHit=1			
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	region_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 bytes=1238
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	words_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 matches=1 bytes=1266
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	pattern_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 bytes=1266
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	markcommit_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 markIdx=0 committed=1 bytes=1489
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inrect_default	SURVIVOR(bytes:raw,objects)	raw,objects	0	1	 ok=true bytes=1212
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	pdfredactor_meta_sanitize	clean	-	0	1	 total=2 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	apply_preexisting_default	NO-OP(no file/row)	-			
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_apply_preexisting	NO-OP(no file/row)	-			
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_apply_fileopen	NO-OP(no file/row)	-			
+17_objstm.pdf	JP20OBJSTMCANARY17	object-stream-input-icons	inc_apply1_fileopen	NO-OP(no file/row)	-			
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	BEFORE	extractHit=0	keeperHit=1			
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	region_default	clean	-	0	1	 bytes=1863
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	words_default	clean	-	0	1	 matches=0 bytes=4563
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	words_sanitize	clean	-	0	1	 matches=0 report= bytes=4563
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	pattern_default	clean	-	0	1	 bytes=4563
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=2141
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inrect_default	clean	-	0	1	 ok=true bytes=1876
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_words	clean	-	0	1	 ALLOWED bytes=4588
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_pattern	clean	-	0	1	 ALLOWED bytes=4588
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	pdfredactor_meta_sanitize	clean	-	0	1	 total=0 report= bytes=4563
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	pdfredactor_incremental	clean	-	0	1	 ALLOWED total=0 bytes=4588
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	apply_preexisting_default	NO-OP(no file/row)	-			
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_apply_preexisting	NO-OP(no file/row)	-			
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_apply_fileopen	NO-OP(no file/row)	-			
+18_image.pdf	JP20IMAGECANARY18	image-xobject-pixels	inc_apply1_fileopen	NO-OP(no file/row)	-			
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	BEFORE	extractHit=1	keeperHit=1			
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	region_default	clean	-	0	1	 bytes=1098
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	words_default	clean	-	0	1	 matches=1 bytes=1121
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	pattern_default	clean	-	0	1	 bytes=1121
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1349
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inrect_default	clean	-	0	1	 ok=true bytes=1072
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	apply_preexisting_default	NO-OP(no file/row)	-			
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_apply_preexisting	NO-OP(no file/row)	-			
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_apply_fileopen	NO-OP(no file/row)	-			
+19_invisible.pdf	JP20INVISIBL19X	invisible-text-rendermode3	inc_apply1_fileopen	NO-OP(no file/row)	-			
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	BEFORE	extractHit=1	keeperHit=1			
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	region_default	clean	-	0	1	 bytes=1252
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	words_default	clean	-	0	1	 matches=1 bytes=1278
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanke
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	pattern_default	clean	-	0	1	 bytes=1278
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1503
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inrect_default	clean	-	0	1	 ok=true bytes=1226
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked"
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	apply_preexisting_default	NO-OP(no file/row)	-			
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_apply_preexisting	NO-OP(no file/row)	-			
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_apply_fileopen	NO-OP(no file/row)	-			
+20_oc.pdf	JP20OCCANARY20X	optional-content-layer	inc_apply1_fileopen	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	BEFORE	extractHit=0	keeperHit=1			
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	region_default	clean	-	0	1	 bytes=1186
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":0,"outlines_blanked":0,"fields_blanked":0,"xmp_
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	words_default	SURVIVOR(bytes:cmap,tjjoined)	cmap,tjjoined	0	1	 matches=0 bytes=1658
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	words_sanitize	SURVIVOR(bytes:cmap,tjjoined)	cmap,tjjoined	0	1	 matches=0 report= bytes=1658
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	pattern_default	SURVIVOR(bytes:cmap,tjjoined)	cmap,tjjoined	0	1	 bytes=1658
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	markcommit_default	clean	-	0	1	 markIdx=0 committed=1 bytes=1437
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inrect_default	clean	-	0	1	 ok=true bytes=1160
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_words	SURVIVOR(bytes:cmap,tjjoined)	cmap,tjjoined	0	1	 ALLOWED bytes=1704
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_pattern	SURVIVOR(bytes:cmap,tjjoined)	cmap,tjjoined	0	1	 ALLOWED bytes=1704
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	pdfredactor_meta_sanitize	SURVIVOR(bytes:cmap,tjjoined)	cmap,tjjoined	0	1	 total=0 report= bytes=1658
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	pdfredactor_incremental	SURVIVOR(bytes:cmap,tjjoined)	cmap,tjjoined	0	1	 ALLOWED total=0 bytes=1704
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	apply_preexisting_default	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	apply_preexisting_sanitize	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_apply_preexisting	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_apply_fileopen	NO-OP(no file/row)	-			
+05_cid.pdf	JP20CIDUNUSED05	cid-tounicode-unused-code	inc_apply1_fileopen	NO-OP(no file/row)	-			
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	BEFORE	extractHit=1	keeperHit=1			
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	region_default	clean	-	0	1	 bytes=1217
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	region_sanitize	clean	-	0	1	 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":1,"outlines_blanked":0,"fields_blanked":0,"xmp_
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	words_default	clean	-	0	1	 matches=1 bytes=1234
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	words_sanitize	clean	-	0	1	 matches=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":1,"outlines_blanked":0,"fields_blanke
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	pattern_default	clean	-	0	1	 bytes=1234
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	markcommit_default	clean	-	0	1	 markIdx=1 committed=2 bytes=1378
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	apply_default	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 applied=true EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveBytes
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inrect_default	clean	-	0	1	 ok=true bytes=1191
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_words	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_region	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_pattern	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_markcommit	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_apply	ERROR(stirling.software.jpdfium.exception.UncommittedMarksException)		0	0	 EX=stirling.software.jpdfium.exception.UncommittedMarksException:Save refused: document contains uncommitted REDACT annotations - docSaveIncremental
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_inrect	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	pdfredactor_meta_sanitize	clean	-	0	1	 total=1 report={"fonts_subset":0,"fonts_subset_skipped":1,"tounicode_filtered":0,"tounicode_skipped":0,"annots_removed":1,"outlines_blanked":0,"fields_blanked"
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	pdfredactor_incremental	ERROR(stirling.software.jpdfium.exception.RedactedSaveException)		0	0	 EX=stirling.software.jpdfium.exception.RedactedSaveException:Incremental save refused after content redaction (use full save) - docSaveIncremental
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	apply_preexisting_default	clean	-	0	1	 applied=true bytes=899
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	apply_preexisting_sanitize	clean	-	0	1	 applied=true report= bytes=899
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_apply_preexisting	SURVIVOR(bytes:orphan)	orphan	0	1	 ALLOWED bytes=1504
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_apply_fileopen	SURVIVOR(bytes:orphan)	orphan			
+21_preexisting_redact.pdf	JP20PREEXISTCANARY21	preexisting-redact-annot	inc_apply1_fileopen	SURVIVOR(bytes:orphan)	orphan			
