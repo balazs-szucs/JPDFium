@@ -4,6 +4,7 @@ import app.photofox.vipsffm.VImage;
 import app.photofox.vipsffm.Vips;
 import app.photofox.vipsffm.VipsOption;
 import app.photofox.vipsffm.enums.VipsAccess;
+import app.photofox.vipsffm.enums.VipsBandFormat;
 import app.photofox.vipsffm.enums.VipsInterpretation;
 
 import java.lang.foreign.Arena;
@@ -227,19 +228,32 @@ public final class VipsDecoder {
                     + " exceed jpdfium.image.max_pixels=" + MAX_IMAGE_PIXELS);
         }
         VImage srgb = image.colourspace(VipsInterpretation.INTERPRETATION_sRGB);
-        if (!srgb.hasAlpha()) {
-            srgb = srgb.bandjoinConst(List.of(255.0));
+        Integer bandsBoxed = srgb.getInt("bands");
+        int bands = bandsBoxed == null ? -1 : bandsBoxed;
+        if (bands > 4) {
+            srgb = srgb.extractBand(0, VipsOption.Int("n", 3));
+            bands = 3;
         }
+        if (bands == 3) {
+            srgb = srgb.bandjoinConst(List.of(255.0));
+        } else if (bands != 4) {
+            throw new IllegalArgumentException(
+                    "Unsupported band count " + bands + " after sRGB conversion for " + w + "x" + h + " image");
+        }
+        srgb = srgb.cast(VipsBandFormat.FORMAT_UCHAR);
         long pixelBytes = (long) w * h * 4L;
         if (pixelBytes > Integer.MAX_VALUE - 8L) {
             throw new IllegalStateException("Image too large to embed: " + w + "x" + h);
         }
         MemorySegment pixels = srgb.writeToMemory();
-        long n = Math.min(pixelBytes, pixels.byteSize());
-        byte[] rgba = new byte[8 + (int) n];
+        if (pixels.byteSize() != pixelBytes) {
+            throw new IllegalStateException("Decoded " + w + "x" + h + " image has "
+                    + pixels.byteSize() + " pixel bytes, expected " + pixelBytes);
+        }
+        byte[] rgba = new byte[8 + (int) pixelBytes];
         writeLeInt32(rgba, 0, w);
         writeLeInt32(rgba, 4, h);
-        MemorySegment.copy(pixels, 0L, MemorySegment.ofArray(rgba), 8L, n);
+        MemorySegment.copy(pixels, 0L, MemorySegment.ofArray(rgba), 8L, pixelBytes);
         return rgba;
     }
 
