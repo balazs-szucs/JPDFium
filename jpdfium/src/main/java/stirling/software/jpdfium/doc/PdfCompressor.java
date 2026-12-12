@@ -257,6 +257,12 @@ public final class PdfCompressor {
                     + "bilevel images keep their existing encoding");
         }
 
+        boolean linearize = opts.linearize();
+        if (linearize && pdfA) {
+            linearize = false;
+            warnings.add("linearization skipped to preserve PDF/A conformance");
+        }
+
         // Preserved documents (PDF/A, or a signed doc opened from memory) skip
         // every lossy/mutating pass and get structural optimization only.
         // EXACT mode forbids every lossy/mutating pass; PDF/A and signed
@@ -383,12 +389,14 @@ public final class PdfCompressor {
             resultBytes = baseBytes;
         }
         boolean streamsOptimized = false;
+        boolean linearized = false;
 
         // 5. qpdf pass: recompress streams, generate object/xref streams.
         //    Only adopt when strictly smaller so small PDFs are never inflated.
         if (!signed && opts.optimizeStreams()) {
             // PDF/A-1 forbids object streams and cross-reference streams, so a
             // generated-xref result would break the conformance it claims.
+            // (Linearization is already off there: pdfA disables it above.)
             byte[] opt = pdfA1
                     ? PdfOptimizer.optimize(resultBytes, PdfOptimizer.DEFAULT, 9,
                             PdfOptimizer.OBJECT_STREAMS_PRESERVE,
@@ -398,19 +406,35 @@ public final class PdfCompressor {
                             PdfOptimizer.RECOMPRESS_FLATE | PdfOptimizer.COMPRESS_STREAMS
                                     | PdfOptimizer.DEDUPLICATE_IMAGES
                                     | (jbig2 ? PdfOptimizer.JBIG2 : 0)
+                                    | (linearize ? PdfOptimizer.LINEARIZE : 0)
                                     | (opts.ccittG4() ? PdfOptimizer.CCITT_G4 : 0),
                             9,
                             PdfOptimizer.OBJECT_STREAMS_GENERATE,
                             PdfOptimizer.STREAM_DATA_COMPRESS,
                             PdfOptimizer.DECODE_LEVEL_GENERALIZED);
-            if (opt != null && opt.length < resultBytes.length) {
+            boolean linearizedOpt = linearize && opt != null && PdfLinearizer.isLinearized(opt);
+            // An explicitly requested linearization is adopted when it is
+            // linearized and still smaller than the original input, even if
+            // the intermediate serialization happened to be smaller still:
+            // the monotonic clamp below remains the outer bound.
+            if (opt != null && (opt.length < resultBytes.length
+                    || linearizedOpt && opt.length < originalSize)) {
                 resultBytes = opt;
                 streamsOptimized = true;
+                linearized = linearizedOpt;
                 actions.add(pdfA1
                         ? "qpdf: recompressed streams (object streams preserved for PDF/A-1)"
-                        : "qpdf: recompressed streams and generated object streams");
+                        : "qpdf: recompressed streams and generated object streams"
+                                + (linearized ? ", linearized for fast web view" : ""));
+                if (linearize && !linearized) {
+                    warnings.add("linearization was not applied by the qpdf pass; "
+                            + "kept the smaller non-linearized output");
+                }
             } else {
                 warnings.add("qpdf stream pass did not reduce size; kept original bytes");
+                if (linearize) {
+                    warnings.add("linearization skipped: the linearized output was not smaller");
+                }
             }
         } else if (!signed && opts.removeUnusedObjects()) {
             // Compact without restructuring object streams. Explicit flags are
@@ -420,21 +444,39 @@ public final class PdfCompressor {
                     PdfOptimizer.RECOMPRESS_FLATE | PdfOptimizer.COMPRESS_STREAMS
                             | PdfOptimizer.DEDUPLICATE_IMAGES
                             | (jbig2 ? PdfOptimizer.JBIG2 : 0)
+                            | (linearize ? PdfOptimizer.LINEARIZE : 0)
                             | (opts.ccittG4() ? PdfOptimizer.CCITT_G4 : 0), 9,
                     PdfOptimizer.OBJECT_STREAMS_PRESERVE,
                     PdfOptimizer.STREAM_DATA_COMPRESS,
                     PdfOptimizer.DECODE_LEVEL_GENERALIZED);
-            if (opt != null && opt.length < resultBytes.length) {
+            boolean linearizedOpt = linearize && opt != null && PdfLinearizer.isLinearized(opt);
+            if (opt != null && (opt.length < resultBytes.length
+                    || linearizedOpt && opt.length < originalSize)) {
                 resultBytes = opt;
                 streamsOptimized = true;
-                actions.add("qpdf: compacted (removed unreferenced objects)");
+                linearized = linearizedOpt;
+                actions.add("qpdf: compacted (removed unreferenced objects)"
+                        + (linearized ? ", linearized for fast web view" : ""));
+                if (linearize && !linearized) {
+                    warnings.add("linearization was not applied by the qpdf pass; "
+                            + "kept the smaller non-linearized output");
+                }
             } else {
                 warnings.add("qpdf compact pass did not reduce size; kept original bytes");
+                if (linearize) {
+                    warnings.add("linearization skipped: the linearized output was not smaller");
+                }
             }
+        } else if (linearize) {
+            warnings.add("linearization skipped: no qpdf pass ran for this document");
         }
 
-        // 6. Rust/zopfli post-processing pass (optional opt-in).
-        if (!signed && opts.useZopfliDeflate()) {
+        // 6. Rust/zopfli post-processing pass (optional opt-in). It rewrites
+        //    the file through lopdf, which does not preserve linearization,
+        //    so it never runs over a linearized result.
+        if (!signed && opts.useZopfliDeflate() && linearized) {
+            warnings.add("Rust/zopfli: skipped (it would drop linearization)");
+        } else if (!signed && opts.useZopfliDeflate()) {
             if (opts.zopfliMaxInputBytes() <= 0
                     || resultBytes.length <= opts.zopfliMaxInputBytes()) {
                 byte[] zopfliResult = zopfliCompressor.apply(
