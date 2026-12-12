@@ -189,7 +189,7 @@ public final class PdfDocument implements AutoCloseable {
         try {
             PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
             doc.sourcePath = abs;
-            PdfDocument result = salvageIfZeroPages(doc, () -> readForSalvage(abs), null);
+            PdfDocument result = salvageIfNoUsablePage(doc, () -> readForSalvage(abs), null);
             result.sourcePath = abs;
             return result;
         } catch (PdfCorruptException corrupt) {
@@ -227,12 +227,32 @@ public final class PdfDocument implements AutoCloseable {
         if (rebuilt == null) {
             throw original;
         }
+        PdfDocument salvaged;
         try {
-            return openRebuilt(rebuilt, password);
+            salvaged = openRebuilt(rebuilt, password);
         } catch (RuntimeException salvageFailure) {
             original.addSuppressed(salvageFailure);
             throw original;
         }
+        // A rebuild can open while counting pages it cannot load (rescued
+        // plaintext whose page tree is the damaged part). That is not a
+        // salvage; keep the original failure. Zero-page rebuilds are still
+        // accepted, as before, for legitimately empty documents.
+        boolean reject;
+        try {
+            reject = salvaged.pageCount() > 0 && !hasUsableFirstPage(salvaged);
+        } catch (RuntimeException ignored) {
+            reject = true;
+        }
+        if (reject) {
+            try {
+                salvaged.close();
+            } catch (RuntimeException ignored) {
+                // Best effort cleanup of the rejected rebuild.
+            }
+            throw original;
+        }
+        return salvaged;
     }
 
     private static PdfDocument openRebuilt(byte[] rebuilt, String password) {
@@ -246,17 +266,15 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * A trailer pointing at a non-catalog object can open "successfully" with
-     * zero pages instead of failing. When that happens, try the scan rebuild
-     * and keep the original document unless the rebuilt one actually has
-     * pages, so a legitimately empty document is never replaced.
+     * zero pages instead of failing, and an object stream whose {@code /N}
+     * understates its members can open with a page count whose first page
+     * object does not load. When either happens, try the scan rebuild and
+     * keep the original document unless the rebuilt one has a loadable first
+     * page, so a legitimately empty document is never replaced.
      */
-    private static PdfDocument salvageIfZeroPages(PdfDocument doc,
+    private static PdfDocument salvageIfNoUsablePage(PdfDocument doc,
             java.util.function.Supplier<byte[]> dataSupplier, String password) {
-        try {
-            if (doc.pageCount() != 0) {
-                return doc;
-            }
-        } catch (RuntimeException ignored) {
+        if (hasUsableFirstPage(doc)) {
             return doc;
         }
         byte[] data;
@@ -272,7 +290,7 @@ public final class PdfDocument implements AutoCloseable {
         PdfDocument salvaged = null;
         try {
             salvaged = openRebuilt(rebuilt, password);
-            if (salvaged.pageCount() > 0) {
+            if (hasUsableFirstPage(salvaged)) {
                 try {
                     doc.close();
                 } catch (RuntimeException ignored) {
@@ -291,6 +309,25 @@ public final class PdfDocument implements AutoCloseable {
                 }
             }
             return doc;
+        }
+    }
+
+    /**
+     * Whether the document has at least one page and its first page object
+     * loads. Probing the first page costs one native page load per open; that
+     * is the price of not handing back a document whose pages are counted but
+     * unreadable (see {@link #salvageIfNoUsablePage}).
+     */
+    private static boolean hasUsableFirstPage(PdfDocument doc) {
+        try {
+            if (doc.pageCount() <= 0) {
+                return false;
+            }
+            try (PdfPage page = doc.page(0)) {
+                return page != null;
+            }
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 
@@ -316,7 +353,7 @@ public final class PdfDocument implements AutoCloseable {
         // benchmark, so the snapshot contract moves to the caller: do not mutate
         // the array until the document is closed. sourceBytes() still clones.
         doc.sourceBytes = data;
-        return salvageIfZeroPages(doc, () -> data, null);
+        return salvageIfNoUsablePage(doc, () -> data, null);
     }
 
     /**
@@ -338,7 +375,7 @@ public final class PdfDocument implements AutoCloseable {
             return trySalvage(data, password, corrupt);
         }
         doc.sourceBytes = data;
-        return salvageIfZeroPages(doc, () -> data, password);
+        return salvageIfNoUsablePage(doc, () -> data, password);
     }
 
     /**
@@ -576,7 +613,7 @@ public final class PdfDocument implements AutoCloseable {
             PdfDocument doc =
                     new PdfDocument(JpdfiumLib.docOpenProtected(abs.toString(), password));
             doc.sourcePath = abs;
-            PdfDocument result = salvageIfZeroPages(doc, () -> readForSalvage(abs), password);
+            PdfDocument result = salvageIfNoUsablePage(doc, () -> readForSalvage(abs), password);
             result.sourcePath = abs;
             return result;
         } catch (PdfCorruptException corrupt) {

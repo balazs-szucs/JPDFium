@@ -1,8 +1,6 @@
 package stirling.software.jpdfium;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -10,7 +8,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.zip.InflaterInputStream;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
 
 /**
  * Best-effort structural rebuild for documents the native parser rejects outright.
@@ -28,10 +27,14 @@ import java.util.zip.InflaterInputStream;
  * members appended as ordinary objects, resynchronising on the header pairs
  * when the declared {@code /First} (or {@code /N}, or the {@code /ObjStm}
  * type itself) is damaged, so a catalog packed inside one is still found.
+ * The resync also recognises generation-bearing header triples, reverses PNG
+ * predictors declared on the stream, and keeps the plaintext produced before
+ * a damaged Flate tail (for example a bad Adler-32) instead of discarding it.
  *
- * <p>This is only ever tried after a normal open has already failed, and callers
- * rethrow the original failure when the rebuilt bytes do not open either, so
- * salvage can never turn a readable document into a different one.
+ * <p>This is only ever tried after a normal open has failed, or opened with
+ * no usable first page, and callers rethrow the original failure when the
+ * rebuilt bytes do not open either, so salvage can never turn a readable
+ * document into a different one.
  */
 final class PdfSalvage {
 
@@ -49,6 +52,10 @@ final class PdfSalvage {
     private static final Pattern FIRST_KEY = Pattern.compile("/First\\s+(\\d+)");
     private static final Pattern COUNT_KEY = Pattern.compile("/N\\s+(\\d+)");
     private static final Pattern W_KEY = Pattern.compile("/W\\s*\\[");
+    private static final Pattern PREDICTOR_KEY = Pattern.compile("/Predictor\\s+(\\d+)");
+    private static final Pattern COLUMNS_KEY = Pattern.compile("/Columns\\s+(\\d+)");
+    private static final Pattern COLORS_KEY = Pattern.compile("/Colors\\s+(\\d+)");
+    private static final Pattern BPC_KEY = Pattern.compile("/BitsPerComponent\\s+(\\d+)");
     private static final int MAX_UNPACKED = 64 << 20;
     private static final int MAX_OBJECTS = 2_000_000;
 
@@ -215,6 +222,10 @@ final class PdfSalvage {
             if (decoded == null) {
                 return;
             }
+            decoded = applyPngPredictor(decoded, head);
+            if (decoded == null) {
+                return;
+            }
         } else {
             decoded = raw;
         }
@@ -227,6 +238,9 @@ final class PdfSalvage {
         }
         String content = new String(decoded, StandardCharsets.ISO_8859_1);
         List<int[]> members = declaredMembers(content, declaredFirst, declaredCount);
+        if (members == null) {
+            members = tripleMembers(content);
+        }
         if (members == null) {
             members = scannedMembers(content);
         }
@@ -254,21 +268,153 @@ final class PdfSalvage {
         }
     }
 
-    private static byte[] inflate(byte[] raw, int cap) {
-        try (InflaterInputStream in = new InflaterInputStream(new ByteArrayInputStream(raw))) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int got;
-            while ((got = in.read(buffer)) > 0) {
+    private record InflateOutcome(byte[] data, boolean finished, boolean oversize) {}
+
+    private static InflateOutcome inflateWith(Inflater inflater, byte[] raw, int offset, int length, int cap) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        inflater.setInput(raw, offset, length);
+        byte[] buffer = new byte[8192];
+        try {
+            while (!inflater.finished()) {
+                int got = inflater.inflate(buffer);
+                if (got == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) {
+                        break;
+                    }
+                    continue;
+                }
                 out.write(buffer, 0, got);
                 if (out.size() > cap) {
-                    return null;
+                    return new InflateOutcome(null, false, true);
                 }
             }
-            return out.toByteArray();
-        } catch (IOException ignored) {
+        } catch (DataFormatException ignored) {
+            // Damaged tail: keep whatever this inflater produced so far.
+        }
+        return new InflateOutcome(out.toByteArray(), inflater.finished(), false);
+    }
+
+    private static byte[] inflate(byte[] raw, int cap) {
+        Inflater zlib = new Inflater(false);
+        InflateOutcome standard;
+        try {
+            standard = inflateWith(zlib, raw, 0, raw.length, cap);
+        } finally {
+            zlib.end();
+        }
+        if (standard.oversize()) {
             return null;
         }
+        if (standard.finished()) {
+            return standard.data();
+        }
+        // A damaged tail (bad Adler-32, truncated final block) can fail the
+        // zlib inflater on the very call that produced the last plaintext
+        // chunk, losing it. Rescue that plaintext with a headerless inflate
+        // that skips the two-byte zlib header and ignores the trailer:
+        // downstream header checks reject prefixes that cut the header short.
+        Inflater headerless = new Inflater(true);
+        InflateOutcome rescued;
+        try {
+            int from = Math.min(2, raw.length);
+            rescued = inflateWith(headerless, raw, from, raw.length - from, cap);
+        } finally {
+            headerless.end();
+        }
+        if (rescued.oversize()) {
+            return null;
+        }
+        if (rescued.finished() || rescued.data().length > standard.data().length) {
+            return rescued.data().length > 0 ? rescued.data() : emptyIfNone(standard.data());
+        }
+        return emptyIfNone(standard.data());
+    }
+
+    private static byte[] emptyIfNone(byte[] data) {
+        return data.length > 0 ? data : null;
+    }
+
+    /**
+     * Reverses PNG row predictors declared via {@code /DecodeParms} (Predictor
+     * 10-15) so member offsets apply to the reconstructed bytes. Incomplete
+     * final rows (from a partial inflate) keep their literal bytes after the
+     * presumed filter byte. Non-PNG predictors are left untouched, matching
+     * the previous behaviour for the rare streams that carry them.
+     */
+    private static byte[] applyPngPredictor(byte[] decoded, String head) {
+        Matcher predictorMatcher = PREDICTOR_KEY.matcher(head);
+        if (!predictorMatcher.find()) {
+            return decoded;
+        }
+        int predictor = parseIntOr(predictorMatcher.group(1), 0);
+        if (predictor < 10 || predictor > 15) {
+            return decoded;
+        }
+        int columns = parseKeyInt(head, COLUMNS_KEY, 1);
+        int colors = parseKeyInt(head, COLORS_KEY, 1);
+        int bpc = parseKeyInt(head, BPC_KEY, 8);
+        if (columns <= 0 || colors <= 0 || colors > 32 || bpc <= 0 || bpc > 16) {
+            return decoded;
+        }
+        long rowBits = (long) colors * columns * bpc;
+        long rowBytesLong = (rowBits + 7) / 8;
+        if (rowBytesLong <= 0 || rowBytesLong > Integer.MAX_VALUE - 1) {
+            return decoded;
+        }
+        int rowBytes = (int) rowBytesLong;
+        int bpp = Math.max(1, (colors * bpc + 7) / 8);
+        int stride = rowBytes + 1;
+        if (decoded.length < stride) {
+            return decoded;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(decoded.length);
+        byte[] previous = new byte[rowBytes];
+        int at = 0;
+        while (at + stride <= decoded.length) {
+            int filter = decoded[at] & 0xFF;
+            byte[] row = new byte[rowBytes];
+            byte[] recon = new byte[rowBytes];
+            System.arraycopy(decoded, at + 1, row, 0, rowBytes);
+            for (int i = 0; i < rowBytes; i++) {
+                int left = i >= bpp ? recon[i - bpp] & 0xFF : 0;
+                int up = previous[i] & 0xFF;
+                int upLeft = i >= bpp ? previous[i - bpp] & 0xFF : 0;
+                int value = row[i] & 0xFF;
+                recon[i] = (byte) switch (filter) {
+                    case 1 -> value + left;
+                    case 2 -> value + up;
+                    case 3 -> value + (left + up) / 2;
+                    case 4 -> value + paeth(left, up, upLeft);
+                    default -> value;
+                };
+            }
+            out.write(recon, 0, rowBytes);
+            previous = recon;
+            at += stride;
+        }
+        if (at < decoded.length) {
+            // Partial final row: no complete row to reconstruct, keep the
+            // literal tail (past its presumed filter byte) for resync.
+            int from = at + 1 < decoded.length ? at + 1 : at;
+            out.write(decoded, from, decoded.length - from);
+        }
+        return out.toByteArray();
+    }
+
+    private static int paeth(int left, int up, int upLeft) {
+        int p = left + up - upLeft;
+        int pa = Math.abs(p - left);
+        int pb = Math.abs(p - up);
+        int pc = Math.abs(p - upLeft);
+        if (pa <= pb && pa <= pc) {
+            return left;
+        }
+        return pb <= pc ? up : upLeft;
+    }
+
+    private static int parseKeyInt(String head, Pattern key, int fallback) {
+        Matcher matcher = key.matcher(head);
+        return matcher.find() ? parseIntOr(matcher.group(1), fallback) : fallback;
     }
 
     /** Appends packed members the scan did not already find at the top level; returns their bytes. */
@@ -359,13 +505,18 @@ final class PdfSalvage {
         int base = -1;
         int at = 0;
         int previous = -1;
+        boolean clean = false;
         while (pairs.size() < MAX_OBJECTS) {
             int[] number = scanUnsigned(content, skipWhitespace(content, at));
             if (number == null) {
+                clean = true;
                 break;
             }
             int[] where = scanUnsigned(content, skipWhitespace(content, number[1]));
             if (where == null) {
+                // Bodies start here; {@code base} from the last accepted pair
+                // still points at them.
+                clean = true;
                 break;
             }
             int end = skipWhitespace(content, where[1]);
@@ -378,7 +529,62 @@ final class PdfSalvage {
             base = end;
             at = where[1];
         }
-        if (base < 0 || pairs.isEmpty()) {
+        // A run stopped by an invalid pair never reached the bodies: its last
+        // accepted pair ends at the offending pair's first token, not at the
+        // bodies, so slicing from there would forge bogus members (this is
+        // what a partial inflate that cut the header itself short produces).
+        if (!clean || base < 0 || pairs.isEmpty()) {
+            return null;
+        }
+        List<int[]> members = new ArrayList<>(pairs.size());
+        for (int[] pair : pairs) {
+            members.add(new int[] {pair[0], base + pair[1]});
+        }
+        return members;
+    }
+
+    /**
+     * Members when the header pairs carry generation numbers (invalid per the
+     * specification, which defines pairs only): leading triples
+     * {@code objnum gennum offset} with one constant generation, a first
+     * offset of 0, and offsets that never go backwards. A well-formed pair
+     * header can never match this shape, because its third token is the
+     * second object number, never 0.
+     */
+    private static List<int[]> tripleMembers(String content) {
+        List<int[]> pairs = new ArrayList<>();
+        int base = -1;
+        int at = 0;
+        int previous = -1;
+        int generation = -1;
+        boolean clean = false;
+        while (pairs.size() < MAX_OBJECTS) {
+            int[] number = scanUnsigned(content, skipWhitespace(content, at));
+            if (number == null) {
+                clean = true;
+                break;
+            }
+            int[] gen = scanUnsigned(content, skipWhitespace(content, number[1]));
+            if (gen == null) {
+                break;
+            }
+            int[] where = scanUnsigned(content, skipWhitespace(content, gen[1]));
+            if (where == null) {
+                break;
+            }
+            int end = skipWhitespace(content, where[1]);
+            if (number[0] <= 0 || number[0] >= 8_000_000 || where[0] < previous
+                    || (pairs.isEmpty() && where[0] != 0) || (generation >= 0 && gen[0] != generation)
+                    || end + (long) where[0] >= content.length()) {
+                break;
+            }
+            generation = gen[0];
+            previous = where[0];
+            pairs.add(new int[] {number[0], where[0]});
+            base = end;
+            at = where[1];
+        }
+        if (!clean || base < 0 || pairs.isEmpty()) {
             return null;
         }
         List<int[]> members = new ArrayList<>(pairs.size());
