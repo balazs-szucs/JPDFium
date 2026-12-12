@@ -72,6 +72,17 @@ public final class PdfTextExtractor {
         return results;
     }
 
+    public static List<PageText> extractAllWithoutRunningHeads(PdfDocument doc) {
+        List<PageText> pages = extractAll(doc);
+        if (pages.size() < 2) return pages;
+        try (PdfPage first = doc.page(0)) {
+            var size = first.size();
+            return RunningHeadDetector.strip(pages, size.width(), size.height());
+        } catch (RuntimeException _) {
+            return pages;
+        }
+    }
+
     /**
      * Extract structured text from a file path.
      *
@@ -243,41 +254,42 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            for (int i = start; i < end; i++) {
-                char c = s.charAt(i);
-                if (c == 'e' || c == 'E') {
+        // The bridge can emit scientific notation, and "-0.x" lost its sign
+        // via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
                     return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
-            }
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
-                }
-            }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            boolean negative = start < end && s.charAt(start) == '-';
-            int digitsStart = negative ? start + 1 : start;
-            int intPart = parseIntFast(s, digitsStart, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            float value = intPart + frac;
-            return negative ? -value : value;
-        } catch (NumberFormatException | IndexOutOfBoundsException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
             }
         }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
+            }
+        }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {

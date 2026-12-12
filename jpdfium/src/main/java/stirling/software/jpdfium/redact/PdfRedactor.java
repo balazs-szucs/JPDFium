@@ -393,7 +393,8 @@ public final class PdfRedactor {
                 if (text.isEmpty()) continue;
 
                 String json = FlashTextLib.find(handle, text);
-                List<EntityRedactor.EntityMatch> entities = EntityRedactor.parseEntityJson(json, i);
+                List<EntityRedactor.EntityMatch> entities =
+                        EntityRedactor.parseEntityJson(json, i, text);
                 allEntityMatches.addAll(entities);
 
                 if (!entities.isEmpty()) {

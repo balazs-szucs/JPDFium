@@ -237,6 +237,14 @@ public final class VipsEncoder {
     }
 
     private static VImage wrapView(Arena arena, RenderedPageView view) {
+        // libvips reads bytes in stored order; a BGRA view would swap R/B
+        // silently. Internal producers emit RGBA_STRAIGHT only.
+        var fmt = view.format();
+        if (fmt == stirling.software.jpdfium.internal.PixelFormat.BGRA
+                || fmt == stirling.software.jpdfium.internal.PixelFormat.BGRA_PREMUL) {
+            throw new IllegalArgumentException(
+                    "RenderedPageView format " + fmt + " is not supported by the vips encoder");
+        }
         if (!view.isTight()) {
             throw new IllegalArgumentException(
                     "RenderedPageView stride " + view.stride() + " != width*bands "
