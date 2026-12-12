@@ -4,6 +4,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.PdfPasswordException;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
@@ -149,7 +150,7 @@ public final class PdfSecurity {
      * @param userPassword  user password required to open/view
      * @param ownerPassword owner password required to edit permissions
      * @param permissions   permission flags
-     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R5)
+     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R4/AESV2)
      * @throws IOException on I/O error
      */
     public static void encrypt(Path input, Path output, String userPassword, String ownerPassword, int permissions, int keyLength) throws IOException {
@@ -187,7 +188,7 @@ public final class PdfSecurity {
      * @param userPassword  user password required to open/view
      * @param ownerPassword owner password required to edit permissions
      * @param permissions   permission flags
-     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R5)
+     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R4/AESV2)
      * @return encrypted PDF bytes, or {@code null} on failure
      */
     public static byte[] encryptBytes(byte[] input, String userPassword, String ownerPassword, int permissions, int keyLength) {
@@ -200,6 +201,7 @@ public final class PdfSecurity {
      * @param input    input PDF file path
      * @param output   output decrypted PDF file path
      * @param password user or owner password
+     * @throws PdfPasswordException if the password does not open the input
      * @throws IOException on I/O error
      */
     public static void decrypt(Path input, Path output, String password) throws IOException {
@@ -209,11 +211,24 @@ public final class PdfSecurity {
         byte[] inBytes = Files.readAllBytes(input);
         byte[] decBytes = decryptBytes(inBytes, password);
         if (decBytes == null) {
+            if (!passwordOpens(input, password)) {
+                throw new PdfPasswordException("Invalid password for: " + input);
+            }
             throw new JPDFiumException("PDF decryption failed");
         }
         try (OutputTransaction tx = OutputTransaction.begin(output)) {
             Files.write(tx.staging(), decBytes);
             tx.publish(null);
+        }
+    }
+
+    private static boolean passwordOpens(Path input, String password) {
+        try (PdfDocument probe = password == null || password.isEmpty()
+                ? PdfDocument.open(input)
+                : PdfDocument.open(input, password)) {
+            return probe.pageCount() >= 0;
+        } catch (PdfPasswordException rejected) {
+            return false;
         }
     }
 

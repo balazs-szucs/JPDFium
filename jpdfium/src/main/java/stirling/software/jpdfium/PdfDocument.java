@@ -1628,7 +1628,17 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Get the document's permission flags.
+     * Get the document's <em>effective</em> permission flags.
+     *
+     * <p>These are the permissions PDFium grants for this open, returned as
+     * the standard permission bitmask (see {@link stirling.software.jpdfium.doc.PdfSecurity}
+     * {@code PERM_*} constants). They are not always the stored {@code /P}
+     * value: an unencrypted document reports all bits set ({@code -1}), a
+     * document opened with the user (or empty) password reports the stored
+     * {@code /P} restrictions, and a document opened with the owner password
+     * reports all permissions granted. Use the {@link #securityHandlerRevision()}
+     * and {@code /P} truth (e.g. via qpdf inspection) when the stored value
+     * itself is required.
      */
     public long permissions() {
         ensureOpen();
@@ -1644,12 +1654,14 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Returns the security handler revision, or 0 if the document is not encrypted.
+     * PDFium reports -1 for unencrypted documents; normalized to 0 here.
      */
     public int securityHandlerRevision() {
         ensureOpen();
         try {
             if (DocBindings.FPDF_GetSecurityHandlerRevision != null) {
-                return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                int revision = (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                return Math.max(revision, 0);
             }
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);

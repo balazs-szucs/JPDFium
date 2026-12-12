@@ -1208,9 +1208,10 @@ QpdfResult encryptPdf(std::span<const uint8_t> input, const char* userPassword,
                                         allowExtract, allowAssemble, allowAnnotate, allowFillForms,
                                         allowModify, printMode, true);
         } else {
-            w.setR5EncryptionParameters(userPass.c_str(), ownerPass.c_str(), allowAccessibility,
-                                        allowExtract, allowAssemble, allowAnnotate, allowFillForms,
-                                        allowModify, printMode, true);
+            w.setR4EncryptionParametersInsecure(userPass.c_str(), ownerPass.c_str(),
+                                                allowAccessibility, allowExtract, allowAssemble,
+                                                allowAnnotate, allowFillForms, allowModify,
+                                                printMode, true, true);
         }
 
         WriterLock lock{-1};
@@ -3511,9 +3512,10 @@ static void applyEncryption(QPDFWriter& w, const char* userPassword, const char*
                                     allowExtract, allowAssemble, allowAnnotate, allowFillForms,
                                     allowModify, printMode, true);
     } else {
-        w.setR5EncryptionParameters(userPass.c_str(), ownerPass.c_str(), allowAccessibility,
-                                    allowExtract, allowAssemble, allowAnnotate, allowFillForms,
-                                    allowModify, printMode, true);
+        w.setR4EncryptionParametersInsecure(userPass.c_str(), ownerPass.c_str(),
+                                            allowAccessibility, allowExtract, allowAssemble,
+                                            allowAnnotate, allowFillForms, allowModify, printMode,
+                                            true, true);
     }
 }
 

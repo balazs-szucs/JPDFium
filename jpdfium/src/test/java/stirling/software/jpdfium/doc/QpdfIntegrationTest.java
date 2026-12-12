@@ -161,7 +161,6 @@ class QpdfIntegrationTest {
             assertNotNull(dec256);
             assertTrue(dec256.length > 0);
 
-            // 128-bit AES (R5)
             byte[] enc128 = PdfSecurity.encryptBytes(synth, "userSecret", "ownerSecret",
                     PdfSecurity.PERM_PRINT_LOW, 128);
             assertNotNull(enc128);

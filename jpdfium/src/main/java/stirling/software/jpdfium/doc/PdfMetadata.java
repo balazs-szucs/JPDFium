@@ -110,7 +110,10 @@ public final class PdfMetadata {
     }
 
     /**
-     * Returns the document permissions as a bitmask.
+     * Returns the document's <em>effective</em> permissions as a bitmask
+     * (PDFium's granted permissions for this open, not always the stored
+     * {@code /P}: unencrypted reports all bits set, owner-opened reports
+     * all granted, user-opened reports {@code /P}).
      * See PDF Reference Table 3.20 for bit definitions.
      */
     public int permissions() {
@@ -127,12 +130,14 @@ public final class PdfMetadata {
 
     /**
      * Returns the security handler revision, or 0 if the document is not encrypted.
+     * PDFium reports -1 for unencrypted documents; normalized to 0 here.
      */
     public int securityHandlerRevision() {
         return PdfiumRuntime.execute(() -> {
             try {
                 if (DocBindings.FPDF_GetSecurityHandlerRevision == null) return 0;
-                return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                int revision = (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                return Math.max(revision, 0);
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
                 return 0;

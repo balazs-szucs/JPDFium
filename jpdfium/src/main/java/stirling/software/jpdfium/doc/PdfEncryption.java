@@ -52,7 +52,8 @@ public final class PdfEncryption {
             int ok = (int) EmbedPdfDocumentBindings.EPDF_SetEncryption.invokeExact(
                     rawDoc, userSeg, ownerSeg, permissions);
             if (ok == 0) throw new JPDFiumException("EPDF_SetEncryption failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (JPDFiumException e) { throw e; }
+        catch (Throwable t) { throw new JPDFiumException(t); }
     }
 
     /**
@@ -177,7 +178,8 @@ public final class PdfEncryption {
     }
 
     /**
-     * Get the document permissions bitmask.
+     * Get the document's <em>effective</em> permission bitmask (PDFium's
+     * granted permissions for this open; see {@link PdfMetadata#permissions()}).
      */
     public static long permissions(MemorySegment rawDoc) {
         return PdfMetadata.of(rawDoc).permissions();
