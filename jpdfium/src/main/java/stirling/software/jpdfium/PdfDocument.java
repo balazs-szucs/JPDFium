@@ -16,6 +16,8 @@ import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.PdfCorruptException;
+import stirling.software.jpdfium.exception.PdfPasswordException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -198,9 +200,13 @@ public final class PdfDocument implements AutoCloseable {
     public static PdfDocument open(Path path) {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         Path abs = path.toAbsolutePath();
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
-        doc.sourcePath = abs;
-        return doc;
+        try {
+            PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
+            doc.sourcePath = abs;
+            return doc;
+        } catch (PdfPasswordException | PdfCorruptException failure) {
+            return salvageFromPath(abs, null, failure);
+        }
     }
 
     /**
@@ -214,7 +220,12 @@ public final class PdfDocument implements AutoCloseable {
     public static PdfDocument open(byte[] data) {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        PdfDocument doc;
+        try {
+            doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        } catch (PdfPasswordException | PdfCorruptException failure) {
+            return tryEncryptSalvage(data, null, failure);
+        }
         // Retained by reference (not copied): an eager whole-document copy cost
         // more than the open itself on hot paths and regressed the byte-open
         // benchmark, so the snapshot contract moves to the caller: do not mutate
@@ -233,9 +244,14 @@ public final class PdfDocument implements AutoCloseable {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
         if (password == null) throw new IllegalArgumentException("password must not be null");
-        PdfDocument doc = password.isEmpty()
-                ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
-                : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
+        PdfDocument doc;
+        try {
+            doc = password.isEmpty()
+                    ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
+                    : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
+        } catch (PdfPasswordException | PdfCorruptException failure) {
+            return tryEncryptSalvage(data, password, failure);
+        }
         doc.sourceBytes = data;
         return doc;
     }
@@ -312,9 +328,15 @@ public final class PdfDocument implements AutoCloseable {
         long handle = 0;
         boolean ok = false;
         try {
-            handle = password == null
-                    ? JpdfiumLib.docOpen(spooled.toAbsolutePath().toString())
-                    : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
+            try {
+                handle = password == null
+                        ? JpdfiumLib.docOpen(spooled.toAbsolutePath().toString())
+                        : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
+            } catch (PdfPasswordException | PdfCorruptException failure) {
+                // The salvaged copy is heap-backed, so the spool file is not
+                // owned by the returned document and is deleted by finally.
+                return tryEncryptSalvage(readForSalvage(spooled), password, failure);
+            }
             PdfDocument doc = new PdfDocument(handle, spooled);
             ok = true;
             return doc;
@@ -413,7 +435,17 @@ public final class PdfDocument implements AutoCloseable {
             // Heap buffers still copy once via docOpenBytes (jextract downcalls reject them).
             int remaining = buffer.remaining();
             MemorySegment seg = MemorySegment.ofBuffer(buffer.duplicate());
-            long handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            long handle;
+            try {
+                handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            } catch (PdfPasswordException | PdfCorruptException failure) {
+                ByteBuffer copy = buffer.duplicate();
+                byte[] bytes = new byte[copy.remaining()];
+                copy.get(bytes);
+                PdfDocument salvaged = tryEncryptSalvage(bytes, null, failure);
+                buffer.position(buffer.position() + remaining);
+                return salvaged;
+            }
             // Advance position to match the heap path (buffer.get(bytes) does the same).
             buffer.position(buffer.position() + remaining);
             return new PdfDocument(handle);
@@ -454,10 +486,66 @@ public final class PdfDocument implements AutoCloseable {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         if (password == null) throw new IllegalArgumentException("password must not be null");
         if (password.isEmpty()) return open(path);
-        PdfDocument doc =
-                new PdfDocument(JpdfiumLib.docOpenProtected(path.toAbsolutePath().toString(), password));
-        doc.sourcePath = path.toAbsolutePath();
+        Path abs = path.toAbsolutePath();
+        try {
+            PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenProtected(abs.toString(), password));
+            doc.sourcePath = abs;
+            return doc;
+        } catch (PdfPasswordException | PdfCorruptException failure) {
+            return salvageFromPath(abs, password, failure);
+        }
+    }
+
+    /**
+     * Retries an open that the native parser rejected for a defective
+     * {@code /Encrypt} dictionary (missing {@code /V}/{@code /R}/{@code /Length},
+     * or {@code /StmF}/{@code /StrF} mismatched against {@code /CF}) with an
+     * incrementally corrected copy; see {@link PdfEncryptSalvage}. Only tried
+     * after a normal open failed with a password/corrupt error, and the
+     * original failure is rethrown (with salvage failures suppressed) when no
+     * candidate opens, so a wrong password still fails as a password error.
+     */
+    private static PdfDocument tryEncryptSalvage(byte[] data, String password, RuntimeException original) {
+        List<byte[]> candidates;
+        try {
+            candidates = PdfEncryptSalvage.candidates(data);
+        } catch (RuntimeException ignored) {
+            throw original;
+        }
+        for (byte[] candidate : candidates) {
+            try {
+                return openSalvaged(candidate, password);
+            } catch (RuntimeException salvageFailure) {
+                original.addSuppressed(salvageFailure);
+            }
+        }
+        throw original;
+    }
+
+    private static PdfDocument openSalvaged(byte[] data, String password) {
+        long handle = password == null || password.isEmpty()
+                ? JpdfiumLib.docOpenBytes(data)
+                : JpdfiumLib.docOpenBytesProtected(data, password);
+        PdfDocument doc = new PdfDocument(handle);
+        doc.sourceBytes = data;
         return doc;
+    }
+
+    private static PdfDocument salvageFromPath(Path abs, String password, RuntimeException original) {
+        PdfDocument doc = tryEncryptSalvage(readForSalvage(abs), password, original);
+        doc.sourcePath = abs;
+        return doc;
+    }
+
+    private static byte[] readForSalvage(Path path) {
+        try {
+            if (path == null || Files.size(path) > PdfEncryptSalvage.MAX_SALVAGE_BYTES) {
+                return null;
+            }
+            return Files.readAllBytes(path);
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     /** Original open path, or null when not file-backed. Never deleted here. */
