@@ -10,6 +10,8 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,6 +82,32 @@ class PdfTextExtractorPackedTest {
                 }
             }
             assertFalse(PdfTextExtractor.extractAll(doc).isEmpty());
+        }
+    }
+
+    @Test
+    void forEachPageMatchesExtractAll() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        try (PdfDocument doc = PdfDocument.open(SyntheticPdfFactory.createDiverse(3))) {
+            List<String> streamed = new ArrayList<>();
+            PdfTextExtractor.forEachPage(doc, page -> streamed.add(page.plainText()));
+            List<String> retained = PdfTextExtractor.extractAll(doc).stream()
+                    .map(PageText::plainText).toList();
+            assertEquals(retained, streamed);
+        }
+    }
+
+    @Test
+    void forEachPagePathMatchesExtractAll() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        var path = Files.createTempFile("jrel03-forEachPage", ".pdf");
+        try {
+            Files.write(path, SyntheticPdfFactory.createDiverse(2));
+            List<Integer> indices = new ArrayList<>();
+            PdfTextExtractor.forEachPage(path, page -> indices.add(page.pageIndex()));
+            assertEquals(List.of(0, 1), indices);
+        } finally {
+            Files.deleteIfExists(path);
         }
     }
 }

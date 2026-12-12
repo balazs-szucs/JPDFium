@@ -23,7 +23,11 @@ public record PageText(
 
     /** Returns the full page text with newlines between lines. */
     public String plainText() {
-        StringBuilder sb = new StringBuilder(lines.size() * 80);
+        // Plain length is bounded by the char count plus one separator per
+        // line; lines*80 alone badly underallocates long-line pages.
+        int capacity = (int) Math.min(Integer.MAX_VALUE - 8L,
+                Math.max((long) lines.size() * 80L, (long) chars.size() + lines.size()));
+        StringBuilder sb = new StringBuilder(capacity);
         for (int i = 0; i < lines.size(); i++) {
             if (i > 0) sb.append('\n');
             sb.append(lines.get(i).text());

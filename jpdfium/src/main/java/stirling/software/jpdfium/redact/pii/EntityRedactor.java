@@ -3,7 +3,6 @@ package stirling.software.jpdfium.redact.pii;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.panama.FlashTextLib;
 import stirling.software.jpdfium.panama.IcuLib;
-import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.util.NativeJsonParser;
 
@@ -78,77 +77,76 @@ public final class EntityRedactor implements AutoCloseable {
      */
     public Result analyze(PdfDocument doc) {
         ensureOpen();
-        List<PageText> pages = PdfTextExtractor.extractAll(doc);
         List<EntityMatch> allEntities = new ArrayList<>();
         List<RedactionTarget> allTargets = new ArrayList<>();
 
-        for (PageText page : pages) {
+        PdfTextExtractor.forEachPage(doc, page -> {
             String text = page.plainText();
-            if (text.isEmpty()) continue;
+            if (!text.isEmpty()) {
+                String entityJson = FlashTextLib.find(flashtextHandle, text);
+                List<EntityMatch> pageEntities = parseEntityJson(entityJson, page.pageIndex(), text);
+                allEntities.addAll(pageEntities);
 
-            String entityJson = FlashTextLib.find(flashtextHandle, text);
-            List<EntityMatch> pageEntities = parseEntityJson(entityJson, page.pageIndex());
-            allEntities.addAll(pageEntities);
-
-            if (patternEngine != null) {
-                List<PatternEngine.Match> patternMatches = patternEngine.findAll(text);
-                for (PatternEngine.Match pm : patternMatches) {
-                    String label = pm.category() != null ? pm.category().key() : "pattern";
-                    allEntities.add(new EntityMatch(page.pageIndex(), pm.start(), pm.end(),
-                            pm.text(), label));
+                if (patternEngine != null) {
+                    List<PatternEngine.Match> patternMatches = patternEngine.findAll(text);
+                    for (PatternEngine.Match pm : patternMatches) {
+                        String label = pm.category() != null ? pm.category().key() : "pattern";
+                        allEntities.add(new EntityMatch(page.pageIndex(), pm.start(), pm.end(),
+                                pm.text(), label));
+                    }
                 }
-            }
 
-            String sentenceJson = IcuLib.breakSentences(text);
-            List<Sentence> sentences = parseSentenceJson(sentenceJson);
+                String sentenceJson = IcuLib.breakSentences(text);
+                List<Sentence> sentences = parseSentenceJson(sentenceJson);
 
-            Set<Integer> entitySentenceIndices = new HashSet<>();
-            for (EntityMatch em : pageEntities) {
-                for (int i = 0; i < sentences.size(); i++) {
-                    Sentence s = sentences.get(i);
-                    if (em.start >= s.start && em.start < s.end) {
-                        entitySentenceIndices.add(i);
-                        break;
+                Set<Integer> entitySentenceIndices = new HashSet<>();
+                for (EntityMatch em : pageEntities) {
+                    for (int i = 0; i < sentences.size(); i++) {
+                        Sentence s = sentences.get(i);
+                        if (em.start >= s.start && em.start < s.end) {
+                            entitySentenceIndices.add(i);
+                            break;
+                        }
+                    }
+                }
+
+                Set<Integer> expandedIndices = new HashSet<>();
+                for (int idx : entitySentenceIndices) {
+                    for (int w = -coreferenceWindow; w <= coreferenceWindow; w++) {
+                        int target = idx + w;
+                        if (target >= 0 && target < sentences.size()) {
+                            expandedIndices.add(target);
+                        }
+                    }
+                }
+
+                for (EntityMatch em : pageEntities) {
+                    allTargets.add(new RedactionTarget(page.pageIndex(), em.start, em.end,
+                            em.text, RedactionReason.ENTITY_MATCH, em.label));
+                }
+
+                for (int idx : expandedIndices) {
+                    if (entitySentenceIndices.contains(idx)) continue;
+                    Sentence s = sentences.get(idx);
+                    String sentenceText = text.substring(s.start, Math.min(s.end, text.length()));
+                    for (String pronoun : coreferencePronouns) {
+                        if (sentenceText.toLowerCase(Locale.ROOT).contains(pronoun.toLowerCase(Locale.ROOT))) {
+                            allTargets.add(new RedactionTarget(page.pageIndex(), s.start, s.end,
+                                    sentenceText, RedactionReason.COREFERENCE_CONTEXT, pronoun));
+                            break;
+                        }
+                    }
+                }
+
+                if (patternEngine != null) {
+                    for (PatternEngine.Match pm : patternEngine.findAll(text)) {
+                        String detail = pm.category() != null ? pm.category().key() : "pattern";
+                        allTargets.add(new RedactionTarget(page.pageIndex(), pm.start(), pm.end(),
+                                pm.text(), RedactionReason.PATTERN_MATCH, detail));
                     }
                 }
             }
-
-            Set<Integer> expandedIndices = new HashSet<>();
-            for (int idx : entitySentenceIndices) {
-                for (int w = -coreferenceWindow; w <= coreferenceWindow; w++) {
-                    int target = idx + w;
-                    if (target >= 0 && target < sentences.size()) {
-                        expandedIndices.add(target);
-                    }
-                }
-            }
-
-            for (EntityMatch em : pageEntities) {
-                allTargets.add(new RedactionTarget(page.pageIndex(), em.start, em.end,
-                        em.text, RedactionReason.ENTITY_MATCH, em.label));
-            }
-
-            for (int idx : expandedIndices) {
-                if (entitySentenceIndices.contains(idx)) continue;
-                Sentence s = sentences.get(idx);
-                String sentenceText = text.substring(s.start, Math.min(s.end, text.length()));
-                for (String pronoun : coreferencePronouns) {
-                    if (sentenceText.toLowerCase(Locale.ROOT).contains(pronoun.toLowerCase(Locale.ROOT))) {
-                        allTargets.add(new RedactionTarget(page.pageIndex(), s.start, s.end,
-                                sentenceText, RedactionReason.COREFERENCE_CONTEXT, pronoun));
-                        break;
-                    }
-                }
-            }
-
-            if (patternEngine != null) {
-                for (PatternEngine.Match pm : patternEngine.findAll(text)) {
-                    String detail = pm.category() != null ? pm.category().key() : "pattern";
-                    allTargets.add(new RedactionTarget(page.pageIndex(), pm.start(), pm.end(),
-                            pm.text(), RedactionReason.PATTERN_MATCH, detail));
-                }
-            }
-        }
+        });
 
         return new Result(
                 Collections.unmodifiableList(allEntities),
@@ -269,12 +267,26 @@ public final class EntityRedactor implements AutoCloseable {
     private record Sentence(int start, int end) {}
 
     public static List<EntityMatch> parseEntityJson(String json, int pageIndex) {
+        return parseEntityJson(json, pageIndex, null);
+    }
+
+     /**
+      * @param sourceText searched text, or null to take native offsets as-is
+      * Native FlashText reports UTF-8 byte offsets; EntityMatch offsets are
+      * UTF-16, so convert when the source text is known.
+      */
+    public static List<EntityMatch> parseEntityJson(String json, int pageIndex, String sourceText) {
         List<EntityMatch> matches = new ArrayList<>();
+        int[] byteToUtf16 = sourceText == null ? null : PatternEngine.utf8ByteToUtf16Map(sourceText);
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
             int start = NativeJsonParser.intField(fields, "start");
             int end = NativeJsonParser.intField(fields, "end");
             String keyword = fields.getOrDefault("keyword", "");
             String label = fields.getOrDefault("label", "");
+            if (byteToUtf16 != null) {
+                start = PatternEngine.byteOffsetToUtf16(byteToUtf16, start);
+                end = PatternEngine.byteOffsetToUtf16(byteToUtf16, end);
+            }
             matches.add(new EntityMatch(pageIndex, start, end, keyword, label));
         }
         return matches;

@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * High-level structured text extraction from PDF documents.
@@ -70,6 +72,41 @@ public final class PdfTextExtractor {
             results.add(extractPage(doc, i));
         }
         return results;
+    }
+
+    /**
+     * Extract structured text page by page, handing each page to
+     * {@code consumer} before the next page is extracted. Unlike
+     * {@link #extractAll(PdfDocument)} no page is retained once the consumer
+     * returns, so peak heap stays at one page's structured text regardless
+     * of document length. The consumer runs synchronously on the calling
+     * thread and must not retain the {@link PageText} if streaming memory
+     * behaviour is wanted.
+     *
+     * @param doc      open PDF document (not closed by this method)
+     * @param consumer receives each page in order
+     */
+    public static void forEachPage(PdfDocument doc, Consumer<? super PageText> consumer) {
+        Objects.requireNonNull(doc, "doc");
+        Objects.requireNonNull(consumer, "consumer");
+        for (int i = 0; i < doc.pageCount(); i++) {
+            consumer.accept(extractPage(doc, i));
+        }
+    }
+
+    /**
+     * Page-by-page variant of {@link #forEachPage(PdfDocument, Consumer)}
+     * that opens and closes the document itself.
+     *
+     * @param path     path to the PDF file
+     * @param consumer receives each page in order
+     */
+    public static void forEachPage(Path path, Consumer<? super PageText> consumer) {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(consumer, "consumer");
+        try (PdfDocument doc = PdfDocument.open(path)) {
+            forEachPage(doc, consumer);
+        }
     }
 
     /**
@@ -243,41 +280,42 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            for (int i = start; i < end; i++) {
-                char c = s.charAt(i);
-                if (c == 'e' || c == 'E') {
+        // The bridge can emit scientific notation, and "-0.x" lost its sign
+        // via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
                     return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
-            }
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
-                }
-            }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            boolean negative = start < end && s.charAt(start) == '-';
-            int digitsStart = negative ? start + 1 : start;
-            int intPart = parseIntFast(s, digitsStart, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            float value = intPart + frac;
-            return negative ? -value : value;
-        } catch (NumberFormatException | IndexOutOfBoundsException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
             }
         }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
+            }
+        }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {
