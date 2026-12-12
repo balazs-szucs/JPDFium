@@ -135,7 +135,7 @@ public final class PdfTextExtractor {
             if (fontId < 0 || fontId >= fontCount) {
                 throw new IllegalArgumentException("font id " + fontId + " out of range");
             }
-            chars.add(new TextChar(index, unicode, x, y, w, h, fonts[fontId], size));
+            chars.add(new TextChar(index, normalizeUnicode(unicode), x, y, w, h, fonts[fontId], size));
         }
         return chars;
     }
@@ -215,7 +215,7 @@ public final class PdfTextExtractor {
                         cursor = valueEnd;
                     }
                 }
-                if (complete) characters.add(new TextChar(index, unicode, x, y, width, height, fontName, fontSize));
+                if (complete) characters.add(new TextChar(index, normalizeUnicode(unicode), x, y, width, height, fontName, fontSize));
             } catch (NumberFormatException _) {
                 // Skip malformed entries
             }
@@ -243,41 +243,42 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            for (int i = start; i < end; i++) {
-                char c = s.charAt(i);
-                if (c == 'e' || c == 'E') {
+        // The bridge can emit scientific notation, and "-0.x" lost its sign
+        // via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
                     return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
-            }
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
-                }
-            }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            boolean negative = start < end && s.charAt(start) == '-';
-            int digitsStart = negative ? start + 1 : start;
-            int intPart = parseIntFast(s, digitsStart, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            float value = intPart + frac;
-            return negative ? -value : value;
-        } catch (NumberFormatException | IndexOutOfBoundsException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
             }
         }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
+            }
+        }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {
@@ -318,6 +319,20 @@ public final class PdfTextExtractor {
             }
         }
         return json.substring(start, end);
+    }
+
+    // Windows-1252 punctuation for the C1 range; passthrough text maps surface WinAnsi bytes here.
+    // Slots undefined in Windows-1252 keep their codepoint (no glyph name is available at this layer).
+    private static final String CP1252_C1 =
+            "\u20AC\u0000\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u0000\u017D\u0000"
+                    + "\u0000\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u0000\u017E\u0178";
+
+    static int normalizeUnicode(int unicode) {
+        if (unicode < 0x80 || unicode > 0x9F) {
+            return unicode;
+        }
+        char mapped = CP1252_C1.charAt(unicode - 0x80);
+        return mapped != 0 ? mapped : unicode;
     }
 
     static List<TextLine> buildLines(List<TextChar> characters) {

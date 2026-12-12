@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -356,6 +357,12 @@ public final class PdfiumRuntime {
                         "PDFium runtime is FAILED - restart the process");
             }
             if (!STATE.compareAndSet(State.QUIESCING, State.DESTROYING)) {
+                return;
+            }
+            // Cold shutdown (library never loaded): nothing to destroy. Calling
+            // jpdfium_destroy would throw and poison the runtime state.
+            if (SymbolLookup.loaderLookup().find("jpdfium_destroy").isEmpty()) {
+                STATE.set(State.STOPPED);
                 return;
             }
             try {

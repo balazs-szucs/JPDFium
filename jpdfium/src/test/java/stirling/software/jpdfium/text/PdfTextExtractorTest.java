@@ -71,4 +71,26 @@ class PdfTextExtractorTest {
         assertTrue(newline.isNewline());
         assertTrue(newline.isWhitespace());
     }
+
+    @Test
+    void passthroughC1QuotesNormalizeToWindows1252Punctuation() {
+        assertEquals(0x2018, PdfTextExtractor.normalizeUnicode(0x91));
+        assertEquals(0x2019, PdfTextExtractor.normalizeUnicode(0x92));
+        assertEquals(0x201C, PdfTextExtractor.normalizeUnicode(0x93));
+        assertEquals(0x201D, PdfTextExtractor.normalizeUnicode(0x94));
+        assertEquals(0x20AC, PdfTextExtractor.normalizeUnicode(0x80));
+        assertEquals(0x2019, PdfTextExtractor.normalizeUnicode(0x2019));
+        assertEquals('A', PdfTextExtractor.normalizeUnicode('A'));
+        // Slots undefined in Windows-1252 have no mapping at this layer and pass through unchanged.
+        assertEquals(0x81, PdfTextExtractor.normalizeUnicode(0x81));
+        assertEquals(0x9D, PdfTextExtractor.normalizeUnicode(0x9D));
+    }
+
+    @Test
+    void parseJsonMapsPassthroughC1Quotes() {
+        String json = "[{\"i\":0,\"u\":146,\"x\":10.0,\"y\":20.0,\"w\":8.0,\"h\":12.0,\"font\":\"Arial\",\"size\":12.0}]";
+        List<TextChar> chars = PdfTextExtractor.parseCharsJson(json);
+        assertEquals(1, chars.size());
+        assertEquals(0x2019, chars.getFirst().unicode());
+    }
 }
