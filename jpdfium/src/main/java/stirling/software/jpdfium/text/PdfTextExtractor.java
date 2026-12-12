@@ -2,6 +2,7 @@ package stirling.software.jpdfium.text;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.doc.AnnotationText;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 import java.nio.BufferUnderflowException;
@@ -55,6 +56,13 @@ public final class PdfTextExtractor {
                     : parseCharsJson(page.extractTextJson());
             List<TextLine> lines = buildLines(chars);
             return new PageText(pageIndex, lines, chars);
+        }
+    }
+
+    /* Extracts the text of a page's annotations that have no appearance stream (FreeText {@code /Contents}, text-widget {@code /V} values): the text viewers synthesise for those annotations. <p>{@link #extractPage} deliberately does not include these texts: it reports page-content characters with positions, which redaction and layout consumers rely on, and annotation text has no page-content origin. Callers producing a plain-text view of the document should append these texts themselves (the CLI {@code text} operation does). @param doc       open PDF document @param pageIndex zero-based page index @return annotation texts in page annotation order */
+    public static List<AnnotationText> extractAnnotationTexts(PdfDocument doc, int pageIndex) {
+        try (PdfPage page = doc.page(pageIndex)) {
+            return page.annotationTexts();
         }
     }
 

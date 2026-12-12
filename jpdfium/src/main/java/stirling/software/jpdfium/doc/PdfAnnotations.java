@@ -96,6 +96,52 @@ public final class PdfAnnotations {
         }
     }
 
+    // FPDF_ANNOT_FLAG_HIDDEN / FPDF_ANNOT_FLAG_NOVIEW (fpdf_annot.h): annotations carrying either flag are not shown, so they contribute no text.
+    private static final int ANNOT_FLAG_HIDDEN = 0x02;
+    private static final int ANNOT_FLAG_NOVIEW = 0x20;
+
+    /* Lists the text of annotations that have no appearance stream ({@code /AP}): FreeText {@code /Contents} and text-widget {@code /V} values. Viewers synthesise these annotations' visible text from those entries, but page-content text extraction never sees them. Annotations with an appearance stream are excluded: their text lives in the appearance, not in {@code /Contents} or {@code /V}. Hidden and NoView annotations, and Link/Popup annotations, are also excluded. @param page raw FPDF_PAGE segment @return annotation texts in page annotation order */
+    public static List<AnnotationText> listTextsWithoutAppearance(MemorySegment page) {
+        int n = count(page);
+        if (n <= 0) return Collections.emptyList();
+
+        List<AnnotationText> result = new ArrayList<>();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment apKey = arena.allocateFrom(AnnotationKeys.AP);
+            for (int i = 0; i < n; i++) {
+                MemorySegment annot;
+                try {
+                    annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(page, i);
+                } catch (Throwable t) { throw new JPDFiumException(t); }
+
+                if (annot.equals(MemorySegment.NULL)) continue;
+                try {
+                    int subtypeCode;
+                    int flags;
+                    try {
+                        subtypeCode = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
+                        flags = (int) AnnotationBindings.FPDFAnnot_GetFlags.invokeExact(annot);
+                    } catch (Throwable t) { throw new JPDFiumException(t); }
+                    AnnotationType type = AnnotationType.fromCode(subtypeCode);
+                    if (type == AnnotationType.LINK || type == AnnotationType.POPUP) continue;
+                    if ((flags & (ANNOT_FLAG_HIDDEN | ANNOT_FLAG_NOVIEW)) != 0) continue;
+                    String text;
+                    switch (type) {
+                        case FREETEXT -> text = getAnnotStringValue(annot, AnnotationKeys.CONTENTS).orElse(null);
+                        case WIDGET -> text = getAnnotStringValue(annot, AnnotationKeys.V).orElse(null);
+                        default -> text = null;
+                    }
+                    if (text == null || text.isBlank()) continue;
+                    if (hasAppearance(annot, apKey)) continue;
+                    result.add(new AnnotationText(type, getAnnotRect(annot), text));
+                } finally {
+                    closeAnnot(annot);
+                }
+            }
+        }
+        return Collections.unmodifiableList(result);
+    }
+
     /**
      * Create a new annotation of the given type.
      *

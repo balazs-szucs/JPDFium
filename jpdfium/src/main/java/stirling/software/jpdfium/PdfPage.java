@@ -1147,6 +1147,11 @@ public final class PdfPage implements AutoCloseable {
         return PdfAnnotations.list(rawHandleForRead());
     }
 
+    /* Lists the text of this page's annotations that have no appearance stream (FreeText {@code /Contents}, text-widget {@code /V} values), which page-content text extraction does not include. See {@link stirling.software.jpdfium.doc.PdfAnnotations#listTextsWithoutAppearance(java.lang.foreign.MemorySegment)}. */
+    public List<stirling.software.jpdfium.doc.AnnotationText> annotationTexts() {
+        return PdfAnnotations.listTextsWithoutAppearance(rawHandleForRead());
+    }
+
     /**
      * List all hyperlinks on this page.
      */
