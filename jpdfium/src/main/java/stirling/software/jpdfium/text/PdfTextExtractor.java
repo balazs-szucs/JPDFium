@@ -325,17 +325,31 @@ public final class PdfTextExtractor {
 
         List<TextLine> lines = new ArrayList<>();
         List<TextChar> currentLineChars = new ArrayList<>();
-        float currentLineY = characters.getFirst().y();
-        float lineThreshold = characters.getFirst().height() * 0.5f;
+        // Group by the centre of each glyph box against the line's average centre. Comparing box
+        // bottoms against half the first glyph's height splits lines whose glyphs have varying ink
+        // boxes on a shared baseline (Arabic descenders, Latin descenders) into fragments.
+        double centreSum = 0;
+        float lineSize = 0;
 
         for (TextChar textChar : characters) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
-                lines.add(buildLine(currentLineChars));
-                currentLineChars.clear();
-                lineThreshold = textChar.height() * 0.5f;
+            float centre = textChar.y() + textChar.height() * 0.5f;
+            if (!currentLineChars.isEmpty()) {
+                float tolerance = 0.6f * Math.max(lineSize, textChar.fontSize());
+                if (tolerance <= 0) {
+                    tolerance = Math.max(textChar.height(), 1f) * 0.5f;
+                }
+                if (Math.abs(centre - centreSum / currentLineChars.size()) > tolerance) {
+                    lines.add(buildLine(currentLineChars));
+                    currentLineChars.clear();
+                    centreSum = 0;
+                    lineSize = 0;
+                }
             }
             currentLineChars.add(textChar);
-            currentLineY = textChar.y();
+            centreSum += centre;
+            if (textChar.fontSize() > lineSize) {
+                lineSize = textChar.fontSize();
+            }
         }
 
         lines.add(buildLine(currentLineChars));
