@@ -1,0 +1,6 @@
+TX06 mathtext fixture — expected PdfTextExtractor plainText() per input (post-fix).
+Spaces between runs are PDFium-inserted space chars (zero-height), as in synth/readingorder.
+
+m01-sup.pdf: x 2 + y
+m03-both-supfirst.pdf: x 2i + y
+m12-subsup-long.pdf: amax 2 + b

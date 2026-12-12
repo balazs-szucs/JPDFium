@@ -111,6 +111,76 @@ class PdfTextExtractorTest {
         assertEquals("7M", lines.get(0).text().replace(" ", ""));
     }
 
+    private static TextChar glyph(int index, char c, float x, float y, float w, float h, float size) {
+        return new TextChar(index, c, x, y, w, h, "Arial", size);
+    }
+
+    @Test
+    void buildLinesKeepsSuperscriptOnHostLine() {
+        // TeX math: script-size glyph raised beside the base glyph.
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph(0, 'x', 72, 700, 4.8f, 5.2f, 10),
+                glyph(1, '2', 77.8f, 704, 3.4f, 4.9f, 7)));
+        assertEquals(1, lines.size());
+        assertEquals("x2", lines.get(0).text());
+    }
+
+    @Test
+    void buildLinesKeepsSubscriptOnHostLine() {
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph(2, 'a', 72, 699.9f, 4.9f, 5.5f, 10),
+                glyph(3, 'i', 78.1f, 697, 0.6f, 5f, 7)));
+        assertEquals(1, lines.size());
+        assertEquals("ai", lines.get(0).text());
+    }
+
+    @Test
+    void buildLinesKeepsStackedSubAndSupOnHostLine() {
+        // Sub and sup share one column beside the base glyph.
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph(4, 'x', 72, 700, 4.8f, 5.2f, 10),
+                glyph(5, '2', 78.2f, 704.5f, 3.4f, 4.9f, 7),
+                glyph(6, 'i', 78.5f, 697, 0.6f, 5f, 7)));
+        assertEquals(1, lines.size());
+        assertEquals("x2i", lines.get(0).text());
+    }
+
+    @Test
+    void buildLinesKeepsNestedScriptOnHostLine() {
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph(7, 'e', 72, 699.9f, 4.8f, 5.5f, 10),
+                glyph(8, 'x', 78, 704, 3.4f, 3.7f, 7),
+                glyph(9, '1', 86.3f, 704, 1.8f, 4.9f, 7),
+                glyph(10, '2', 90, 706.5f, 2.4f, 3.5f, 5)));
+        assertEquals(1, lines.size());
+        assertEquals("ex12", lines.get(0).text());
+    }
+
+    @Test
+    void buildLinesKeepsPrimeOnHostLine() {
+        // Prime: full-size but short glyph raised above the base line.
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph(11, 'x', 72, 700, 4.8f, 5.2f, 10),
+                glyph(18, '\'', 78.6f, 709.6f, 0.7f, 2.5f, 10)));
+        assertEquals(1, lines.size());
+        assertEquals("x'", lines.get(0).text());
+    }
+
+    @Test
+    void buildLinesKeepsFractionRowsSeparate() {
+        List<TextLine> lines = PdfTextExtractor.buildLines(List.of(
+                glyph(12, 'y', 72, 697.9f, 4.8f, 7.4f, 10),
+                glyph(13, '=', 80, 700f, 5.1f, 2.8f, 10),
+                glyph(14, 'a', 104, 708.9f, 3.5f, 3.9f, 7),
+                glyph(15, 'b', 112, 708.9f, 3.2f, 5.1f, 7),
+                glyph(16, 'c', 104, 688.9f, 3.1f, 3.9f, 7),
+                glyph(17, 'd', 111.8f, 688.9f, 3.2f, 5.1f, 7)));
+        assertEquals(3, lines.size());
+        assertEquals("ab", lines.get(0).text());
+        assertEquals("y=", lines.get(1).text());
+        assertEquals("cd", lines.get(2).text());
+    }
+
     @Test
     void parseWhitespaceAndNewline() {
         TextChar space = new TextChar(0, 32, 0, 0, 5, 12, "Arial", 12);

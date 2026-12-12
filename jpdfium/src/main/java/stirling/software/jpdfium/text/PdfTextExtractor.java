@@ -10,6 +10,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -323,12 +324,21 @@ public final class PdfTextExtractor {
 
     /**
      * Groups characters into lines in geometric reading order: lines
-     * top-to-bottom (descending PDF {@code y}), characters within a line
-     * left-to-right (ascending {@code x}). Content order is not trusted:
-     * producers routinely draw runs out of order (footers first,
-     * right-to-left glyph placement, interleaved columns), and PDFium
-     * returns characters in content order. Callers needing logical
-     * (content) order for bidi text should use {@link PageText#chars()}.
+     * top-to-bottom, characters within a line left-to-right (ascending
+     * {@code x}). Content order is not trusted: producers routinely draw
+     * runs out of order (footers first, right-to-left glyph placement,
+     * interleaved columns), and PDFium returns characters in content
+     * order. Callers needing logical (content) order for bidi text should
+     * use {@link PageText#chars()}.
+     *
+     * <p>Grouping is script-aware: glyphs first cluster into rows by
+     * bottom-edge proximity, then script rows (superscripts, subscripts,
+     * primes: smaller or short glyphs raised/lowered beside a host row,
+     * as TeX math sets them) merge into their host row instead of becoming
+     * lines of their own above/below it. Stacked sub+super pairs share one
+     * column beside the base glyph, so a script row may overlap a
+     * host glyph already carrying a script. Fraction numerator/denominator
+     * rows stay separate lines (no horizontal neighbour within reach).
      * Vertical (rotated) runs are not merged into lines here; use
      * {@code PdfColumnExtractor} bounded extraction for those.
      */
@@ -336,43 +346,206 @@ public final class PdfTextExtractor {
         if (characters.isEmpty()) return List.of();
 
         List<TextChar> sorted = new ArrayList<>(characters);
-        sorted.sort((a, b) -> {
-            int byY = Float.compare(b.y(), a.y());
-            return byY != 0 ? byY : Float.compare(a.x(), b.x());
+        sorted.sort(Comparator.comparingDouble(TextChar::y));
+
+        List<Row> rows = new ArrayList<>();
+        for (TextChar c : sorted) {
+            Row row = rows.isEmpty() ? null : rows.getLast();
+            // Tolerance from the row's size only: PDFium inserts zero-height
+            // space chars (size 1) between runs, and letting their size
+            // shrink the tolerance would split the row at every run break.
+            if (row != null && Math.abs(c.y() - row.meanY) <= Math.max(0.8f, ROW_TOLERANCE * row.maxSize)) {
+                row.add(c);
+                continue;
+            }
+            rows.add(new Row(c));
+        }
+        for (Row row : rows) {
+            row.chars.sort(Comparator.comparingDouble(TextChar::x));
+        }
+        mergeScriptRows(rows);
+
+        rows.sort((a, b) -> {
+            int byTop = Float.compare(b.maxY, a.maxY);
+            return byTop != 0 ? byTop : Float.compare(a.minX, b.minX);
         });
 
-        List<TextLine> lines = new ArrayList<>();
-        List<TextChar> currentLineChars = new ArrayList<>();
-        float currentLineY = sorted.getFirst().y();
-        float lineThreshold = thresholdOf(sorted.getFirst());
-
-        for (TextChar textChar : sorted) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
-                lines.add(buildLine(currentLineChars));
-                currentLineChars.clear();
-                currentLineY = textChar.y();
-                lineThreshold = thresholdOf(textChar);
-            }
-            currentLineChars.add(textChar);
-            currentLineY = textChar.y();
+        List<TextLine> lines = new ArrayList<>(rows.size());
+        for (Row row : rows) {
+            lines.add(buildLine(row.chars));
         }
-
-        lines.add(buildLine(currentLineChars));
-
         return lines;
     }
 
-    private static float thresholdOf(TextChar c) {
-        // PDFium inserts zero-height space characters; a 0 threshold would
-        // split every line they lead. Fall back to the font size.
-        float h = c.height() > 0 ? c.height() : c.fontSize();
-        return h * 0.5f;
+    private static final float ROW_TOLERANCE = 0.3f;
+
+    private static final float SCRIPT_MAX_SHARE = 0.86f;
+
+    private static final float SCRIPT_REACH = 0.62f;
+
+    private static float sizeOf(TextChar c) {
+        return c.fontSize() > 0 ? c.fontSize() : Math.max(c.height(), 1f);
+    }
+
+    private static float effHeight(TextChar c) {
+        // PDFium inserts zero-height space characters; treat them as points.
+        return Math.max(c.height(), 0f);
+    }
+
+    private static final class Row {
+        final List<TextChar> chars = new ArrayList<>();
+        float minX = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        float maxSize;
+        float meanY;
+        private double sumY;
+
+        Row(TextChar first) {
+            add(first);
+        }
+
+        void add(TextChar c) {
+            chars.add(c);
+            updateStats(c);
+        }
+
+        private void addAt(int idx, TextChar c) {
+            chars.add(idx, c);
+            updateStats(c);
+        }
+
+        private void updateStats(TextChar c) {
+            sumY += c.y();
+            meanY = (float) (sumY / chars.size());
+            minY = Math.min(minY, c.y());
+            maxY = Math.max(maxY, c.y() + effHeight(c));
+            minX = Math.min(minX, c.x());
+            maxX = Math.max(maxX, c.x() + c.width());
+            maxSize = Math.max(maxSize, sizeOf(c));
+        }
+
+        void absorb(Row other) {
+            // Insert each script cluster as a block beside its anchor glyph
+            // (see insertClusters) instead of appending and re-sorting by
+            // x, which would interleave a stacked script column.
+            float gapLimit = 0.5f * maxSize;
+            float band = 0.25f * maxSize;
+            int start = 0;
+            for (int i = 1; i <= other.chars.size(); i++) {
+                if (i < other.chars.size()
+                        && other.chars.get(i).x() - other.chars.get(i - 1).x() - other.chars.get(i - 1).width()
+                                <= gapLimit) {
+                    continue;
+                }
+                List<TextChar> cluster = other.chars.subList(start, i);
+                float colLeft = cluster.getFirst().x();
+                int idx = chars.size();
+                for (int k = 0; k < chars.size(); k++) {
+                    TextChar h = chars.get(k);
+                    if (h.x() > colLeft + band
+                            || Math.abs(h.x() - colLeft) <= band && h.index() > cluster.getFirst().index()) {
+                        idx = k;
+                        break;
+                    }
+                }
+                for (TextChar c : cluster) {
+                    addAt(idx++, c);
+                }
+                start = i;
+            }
+        }
+    }
+
+    private static void mergeScriptRows(List<Row> rows) {
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            // Top row first (rows are in ascending-y creation order):
+            // superscripts attach before subscripts, so a wide subscript
+            // block later inserts as one block beside its anchor instead of
+            // having a superscript inserted into its middle.
+            for (int i = rows.size() - 1; i >= 0; i--) {
+                Row host = null;
+                for (int j = 0; j < rows.size(); j++) {
+                    if (j == i) {
+                        continue;
+                    }
+                    Row candidate = rows.get(j);
+                    if (isScriptOf(rows.get(i), candidate)
+                            && (host == null || candidate.maxSize > host.maxSize)) {
+                        host = candidate;
+                    }
+                }
+                if (host != null) {
+                    host.absorb(rows.get(i));
+                    rows.remove(i);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    private static boolean isScriptOf(Row s, Row host) {
+        float hostSize = host.maxSize;
+        boolean lonePrime = s.chars.size() == 1 && s.maxSize <= hostSize
+                && s.minY >= host.maxY - 0.25f * effHeight(s.chars.getFirst());
+        if ((s.maxSize > SCRIPT_MAX_SHARE * hostSize && !lonePrime)
+                || s.chars.size() > Math.max(12, host.chars.size())) {
+            return false;
+        }
+        float vGap = Math.max(host.minY - s.maxY, s.minY - host.maxY);
+        if (vGap > SCRIPT_REACH * hostSize) {
+            return false;
+        }
+        List<TextChar> glyphs = new ArrayList<>(s.chars);
+        glyphs.sort(Comparator.comparingDouble(TextChar::x));
+        float gapLimit = 0.5f * hostSize;
+        float clusterLeft = glyphs.getFirst().x();
+        float clusterRight = clusterLeft + glyphs.getFirst().width();
+        for (int i = 1; i <= glyphs.size(); i++) {
+            if (i < glyphs.size() && glyphs.get(i).x() - clusterRight <= gapLimit) {
+                clusterRight = Math.max(clusterRight, glyphs.get(i).x() + glyphs.get(i).width());
+                continue;
+            }
+            if (!touchesHost(clusterLeft, clusterRight, s, host)) {
+                return false;
+            }
+            if (i < glyphs.size()) {
+                clusterLeft = glyphs.get(i).x();
+                clusterRight = clusterLeft + glyphs.get(i).width();
+            }
+        }
+        return true;
+    }
+
+    private static boolean touchesHost(float left, float right, Row s, Row host) {
+        float clusterWidth = right - left;
+        boolean touches = false;
+        for (TextChar g : host.chars) {
+            float overlapX = Math.min(right, g.x() + g.width()) - Math.max(left, g.x());
+            // Main-size host glyphs veto on x-overlap (fraction rows, next
+            // lines, accents over a letter); script-size glyphs already in
+            // the host share the script column, so they do not veto.
+            if (sizeOf(g) > SCRIPT_MAX_SHARE * host.maxSize
+                    && overlapX > Math.min(Math.max(g.width(), 0.01f), clusterWidth) * 0.5f) {
+                return false;
+            }
+            float reach = 0.5f * Math.max(s.maxSize, sizeOf(g)) + 0.5f * Math.max(g.width(), 0f);
+            if (left >= g.x() && left - (g.x() + g.width()) <= reach) {
+                touches = true;
+            }
+        }
+        return touches;
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {
-        List<TextChar> ordered = new ArrayList<>(lineChars);
-        ordered.sort((a, b) -> Float.compare(a.x(), b.x()));
-        List<TextWord> words = buildWords(ordered);
+        // Rows arrive in reading order (x-sorted, script blocks inserted by
+        // absorb); do not re-sort by x here, which would interleave a
+        // stacked script column back apart.
+        List<TextWord> words = buildWords(lineChars);
         if (lineChars.isEmpty()) return new TextLine(words, 0f, 0f, 0f, 0f);
         float minX = Float.POSITIVE_INFINITY;
         float minY = Float.POSITIVE_INFINITY;
