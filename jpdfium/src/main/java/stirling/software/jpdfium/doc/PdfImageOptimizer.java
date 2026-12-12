@@ -153,7 +153,8 @@ public final class PdfImageOptimizer {
 
     /**
      * Downsamples images above {@code maxImageDpi}; JPEG originals are re-encoded as JPEG at
-     * {@code jpegQuality} ({@code <= 0} keeps the flate path). Returns the number rewritten.
+     * {@code jpegQuality} ({@code <= 0} keeps the flate path). JPXDecode images are always
+     * left untouched. Returns the number rewritten.
      */
     public static int optimize(PdfDocument doc, int maxImageDpi, int jpegQuality) {
         if (!isSupported() || maxImageDpi <= 0) return 0;
@@ -223,6 +224,8 @@ public final class PdfImageOptimizer {
         // 1-bit scans go blurry, and CMYK/ICC/Indexed/Separation/Lab would lose
         // their colour space. Only 8-bit DeviceGray/DeviceRGB are re-embedded.
         if (!roundTrippable(meta)) return false;
+        // JPXDecode streams are skipped by filter, never decoded/re-encoded here.
+        if (isJpxEncoded(imgObj)) return false;
 
         ImageSource src = readSource(rawDoc, rawPage, imgObj, meta);
         if (src == null || src.width() <= 0 || src.height() <= 0) return false;
@@ -672,6 +675,15 @@ public final class PdfImageOptimizer {
 
     // True when the image object's stream is JPEG (DCTDecode), so it can be re-encoded as JPEG.
     private static boolean isJpegOriginal(MemorySegment imgObj) {
+        return hasFilter(imgObj, "DCTDecode");
+    }
+
+    // True when the image object's stream is JPXDecode, which is always skipped explicitly.
+    private static boolean isJpxEncoded(MemorySegment imgObj) {
+        return hasFilter(imgObj, "JPXDecode");
+    }
+
+    private static boolean hasFilter(MemorySegment imgObj, String filter) {
         if (ImageObjBindings.FPDFImageObj_GetImageFilterCount == null
                 || ImageObjBindings.FPDFImageObj_GetImageFilter == null) {
             return false;
@@ -683,7 +695,7 @@ public final class PdfImageOptimizer {
                 MemorySegment buf = arena.allocate(16);
                 long n = (long) ImageObjBindings.FPDFImageObj_GetImageFilter.invokeExact(
                         imgObj, i, buf, 16L);
-                if (n > 0 && "DCTDecode".equals(buf.getString(0))) return true;
+                if (n > 0 && filter.equals(buf.getString(0))) return true;
             }
             return false;
         } catch (Throwable t) {
