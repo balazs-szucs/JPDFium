@@ -1812,6 +1812,10 @@ public final class PdfDocument implements AutoCloseable {
         if (closed.get()) throw new IllegalStateException("PdfDocument is already closed");
     }
 
+    boolean isClosed() {
+        return closed.get();
+    }
+
     /**
      * Close the document and release native state. Idempotent; a document backed
      * by an owned temporary spool file deletes it here.
