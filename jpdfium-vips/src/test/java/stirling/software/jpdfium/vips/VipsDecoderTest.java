@@ -124,6 +124,26 @@ class VipsDecoderTest {
         assertTrue(thumbFromBytes.length > 0);
     }
 
+    /**
+     * EXIF orientation 6 on a stored 16x8 JPEG must decode to the displayed
+     * 8x16, matching {@code vips autorot} and the thumbnail path. Fixture is
+     * generated with PIL (orientation tag 274=6) at 722 bytes.
+     */
+    @Test
+    void decodeHonoursExifOrientation() throws IOException {
+        assumeVips();
+        assumeTrue(VipsAvailability.isFormatDecodable(VipsFormat.JPEG), "jpegload unavailable");
+        byte[] jpeg;
+        try (java.io.InputStream in = getClass().getResourceAsStream("/images/vips/rot6.jpg")) {
+            assertNotNull(in, "rot6.jpg fixture must be present");
+            jpeg = in.readAllBytes();
+        }
+        byte[] rgba = VipsDecoder.decodeToRgba(jpeg);
+        assertEquals(8, readLeInt32(rgba, 0), "oriented width must be the stored height");
+        assertEquals(16, readLeInt32(rgba, 4), "oriented height must be the stored width");
+        assertEquals(8 + 8 * 16 * 4L, rgba.length);
+    }
+
     @Test
     void bombProtectionRejectsHugeDimensions() {
         byte[] fakeBombHeader = new byte[8];
