@@ -4,6 +4,7 @@ import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.panama.RepairLib;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -127,7 +128,7 @@ public final class PdfRepair {
         }
 
         byte[] qdf = PdfOptimizer.repair(input);
-        if (qdf != null) {
+        if (qdf != null && !stripsProtection(input, qdf)) {
             try (PdfDocument doc = PdfDocument.open(qdf)) {
                 if (doc.pageCount() > 0) {
                     return new RepairResult(RepairResult.Status.FIXED, qdf, inspect(input));
@@ -187,11 +188,47 @@ public final class PdfRepair {
             }
         }
 
+        if (coreResult.isUsable() && stripsProtection(inputBytes, coreResult.repairedPdf())) {
+            // Fail closed if reconstruction drops /Encrypt on an input that
+            // does not open passwordless (avoids exposing raw ciphertext).
+            return new RepairResult(RepairResult.Status.FAILED, null,
+                    "{\"error\":\"repair would strip password protection\"}");
+        }
+
         if (!writeDiagnostics) {
             return new RepairResult(coreResult.status(), coreResult.repairedPdf(), null);
         }
 
         return coreResult;
+    }
+
+    private static final byte[] ENCRYPT_TOKEN = "/Encrypt".getBytes(StandardCharsets.ISO_8859_1);
+
+    /**
+     * True when {@code repaired} dropped the {@code /Encrypt} entry that {@code input} carried
+     * and the input does not open passwordless (the empty-user case, where stripping protects
+     * nothing that was secret).
+     */
+    private static boolean stripsProtection(byte[] input, byte[] repaired) {
+        if (input == null || repaired == null) return false;
+        if (!contains(input, ENCRYPT_TOKEN) || contains(repaired, ENCRYPT_TOKEN)) return false;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            probe.pageCount();
+            return false;
+        } catch (Exception _) {
+            return true;
+        }
+    }
+
+    private static boolean contains(byte[] haystack, byte[] token) {
+        outer:
+        for (int i = 0; i + token.length <= haystack.length; i++) {
+            for (int j = 0; j < token.length; j++) {
+                if (haystack[i + j] != token[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
     }
 
     /**

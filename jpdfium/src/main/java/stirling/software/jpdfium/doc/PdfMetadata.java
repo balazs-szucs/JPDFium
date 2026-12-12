@@ -110,7 +110,11 @@ public final class PdfMetadata {
     }
 
     /**
-     * Returns the document permissions as a bitmask.
+     * Returns the permission bits effective for the password class that opened the
+     * document, not necessarily the raw {@code /P} word: {@code -1} when unencrypted,
+     * the raw {@code /P} word for a user/empty-password open, and {@code -4} (all
+     * permission bits granted) for an owner-password open. See
+     * {@link stirling.software.jpdfium.PdfDocument#permissions()}.
      * See PDF Reference Table 3.20 for bit definitions.
      */
     public int permissions() {
@@ -126,16 +130,17 @@ public final class PdfMetadata {
     }
 
     /**
-     * Returns the security handler revision, or 0 if the document is not encrypted.
+     * Returns the security handler revision ({@code /R}), or {@code -1} if the document
+     * is not encrypted.
      */
     public int securityHandlerRevision() {
         return PdfiumRuntime.execute(() -> {
             try {
-                if (DocBindings.FPDF_GetSecurityHandlerRevision == null) return 0;
+                if (DocBindings.FPDF_GetSecurityHandlerRevision == null) return -1;
                 return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
-                return 0;
+                return -1;
             }
         });
     }
