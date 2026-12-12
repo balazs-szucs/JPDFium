@@ -12,10 +12,13 @@ import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
 import stirling.software.jpdfium.doc.PdfPageImporter;
+import stirling.software.jpdfium.doc.PdfRepair;
 import stirling.software.jpdfium.doc.PdfSignatures;
+import stirling.software.jpdfium.doc.RepairResult;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.PdfCorruptException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -192,15 +195,93 @@ public final class PdfDocument implements AutoCloseable {
     /**
      * Open a document from a file path.
      *
+     * <p>If the native parser rejects the file as corrupt but the repair cascade
+     * ({@link PdfRepair}) produces an openable document, the repaired bytes are
+     * opened instead (matching MuPDF's repair-on-open behaviour for damaged
+     * headers/trailers); otherwise the original {@link PdfCorruptException} is
+     * rethrown. Password-protected opens never fall back.
+     *
      * @param path path to a PDF file; must not be null
      * @return open document, closed by the caller
      */
     public static PdfDocument open(Path path) {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         Path abs = path.toAbsolutePath();
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
-        doc.sourcePath = abs;
-        return doc;
+        try {
+            PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
+            doc.sourcePath = abs;
+            return doc;
+        } catch (PdfCorruptException e) {
+            return openPathWithRepair(abs, e);
+        }
+    }
+
+    /** Reentrancy guard: repair validation/sanitize opens must stay direct-only. */
+    private static final ThreadLocal<Boolean> REPAIR_FALLBACK_ACTIVE = new ThreadLocal<>();
+
+    /** Largest input the repair fallback will materialise (matches in-memory save cap). */
+    private static final long REPAIR_FALLBACK_MAX_BYTES = 256L * 1024 * 1024;
+
+    private static PdfDocument openPathWithRepair(Path abs, PdfCorruptException original) {
+        if (Boolean.TRUE.equals(REPAIR_FALLBACK_ACTIVE.get())) throw original;
+        try {
+            if (Files.size(abs) > REPAIR_FALLBACK_MAX_BYTES) throw original;
+            return openBytesWithRepair(Files.readAllBytes(abs), abs, original);
+        } catch (PdfCorruptException e) {
+            throw e;
+        } catch (Exception _) {
+            throw original;
+        }
+    }
+
+    private static PdfDocument openBytesWithRepair(byte[] data, Path sourcePath,
+            PdfCorruptException original) {
+        if (Boolean.TRUE.equals(REPAIR_FALLBACK_ACTIVE.get())
+                || data.length > REPAIR_FALLBACK_MAX_BYTES) {
+            throw original;
+        }
+        REPAIR_FALLBACK_ACTIVE.set(Boolean.TRUE);
+        try {
+            for (byte[] repaired : repairCandidates(data)) {
+                if (repaired == null || repaired.length == 0) continue;
+                try {
+                    PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenBytes(repaired));
+                    doc.sourceBytes = repaired;
+                    doc.sourcePath = sourcePath;
+                    return doc;
+                } catch (RuntimeException _) {
+                    // Candidate still unopenable; try the next repair stage.
+                }
+            }
+            throw original;
+        } finally {
+            REPAIR_FALLBACK_ACTIVE.remove();
+        }
+    }
+
+    /** Core qpdf repair first (cheap), then the full cascade minus sanitize. */
+    private static List<byte[]> repairCandidates(byte[] data) {
+        List<byte[]> candidates = new ArrayList<>(2);
+        try {
+            RepairResult core = PdfRepair.builder().input(data)
+                    .forceVersion14(true).normalizeXref(true).fixStartxref(true)
+                    .writeDiagnostics(false).build().execute();
+            if (core.isUsable()) candidates.add(core.repairedPdf());
+        } catch (RuntimeException _) {
+            // Native repair unavailable (e.g. stub natives); cascade may still work.
+        }
+        try {
+            RepairResult full = PdfRepair.builder().input(data).all().sanitize(false)
+                    .writeDiagnostics(false).build().execute();
+            if (full.isUsable()
+                    && (candidates.isEmpty()
+                            || !java.util.Arrays.equals(candidates.get(0), full.repairedPdf()))) {
+                candidates.add(full.repairedPdf());
+            }
+        } catch (RuntimeException _) {
+            // Fall through: caller rethrows the original corruption error.
+        }
+        return candidates;
     }
 
     /**
@@ -210,11 +291,20 @@ public final class PdfDocument implements AutoCloseable {
      * signed document can be returned byte-for-byte; the caller must therefore
      * not modify it until the document is closed. {@link #sourceBytes()} returns
      * a defensive copy for callers that need the open-time bytes.
+     *
+     * <p>On {@link PdfCorruptException} the {@link PdfRepair} cascade is tried
+     * and the repaired bytes opened if possible (see {@link #open(Path)}); in
+     * that case {@code sourceBytes} holds the repaired bytes, not the input.
      */
     public static PdfDocument open(byte[] data) {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        PdfDocument doc;
+        try {
+            doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        } catch (PdfCorruptException e) {
+            return openBytesWithRepair(data, null, e);
+        }
         // Retained by reference (not copied): an eager whole-document copy cost
         // more than the open itself on hot paths and regressed the byte-open
         // benchmark, so the snapshot contract moves to the caller: do not mutate
@@ -233,9 +323,8 @@ public final class PdfDocument implements AutoCloseable {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
         if (password == null) throw new IllegalArgumentException("password must not be null");
-        PdfDocument doc = password.isEmpty()
-                ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
-                : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
+        if (password.isEmpty()) return open(data);
+        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
         doc.sourceBytes = data;
         return doc;
     }
@@ -318,6 +407,21 @@ public final class PdfDocument implements AutoCloseable {
             PdfDocument doc = new PdfDocument(handle, spooled);
             ok = true;
             return doc;
+        } catch (PdfCorruptException first) {
+            // Same repair-on-open fallback as open(Path)/open(byte[]), over the
+            // spooled bytes; password opens never fall back. The finally block
+            // still deletes the spool, which the repaired document does not use.
+            if (password != null) throw first;
+            byte[] data = null;
+            try {
+                if (Files.size(spooled) <= REPAIR_FALLBACK_MAX_BYTES) {
+                    data = Files.readAllBytes(spooled);
+                }
+            } catch (IOException _) {
+                data = null;
+            }
+            if (data == null) throw first;
+            return openBytesWithRepair(data, null, first);
         } finally {
             if (!ok) {
                 // The constructor can still throw (for example while resolving the
@@ -413,7 +517,18 @@ public final class PdfDocument implements AutoCloseable {
             // Heap buffers still copy once via docOpenBytes (jextract downcalls reject them).
             int remaining = buffer.remaining();
             MemorySegment seg = MemorySegment.ofBuffer(buffer.duplicate());
-            long handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            long handle;
+            try {
+                handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            } catch (PdfCorruptException first) {
+                // Repair-on-open fallback (see open(Path)); extract via a duplicate
+                // so a failed fallback leaves the caller's position untouched.
+                byte[] bytes = new byte[remaining];
+                buffer.duplicate().get(bytes);
+                PdfDocument repaired = openBytesWithRepair(bytes, null, first);
+                buffer.position(buffer.position() + remaining);
+                return repaired;
+            }
             // Advance position to match the heap path (buffer.get(bytes) does the same).
             buffer.position(buffer.position() + remaining);
             return new PdfDocument(handle);
