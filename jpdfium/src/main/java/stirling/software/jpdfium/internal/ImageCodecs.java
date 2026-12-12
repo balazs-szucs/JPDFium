@@ -74,17 +74,34 @@ public final class ImageCodecs {
         return Holder.CODEC != null;
     }
 
+    /**
+     * Transpose the first frame of a decoded JPEG by its EXIF orientation, so
+     * user-supplied photo files display upright (see {@link ExifOrientation}).
+     * The in-repo codecs return stored pixels (no autorotation), so this is
+     * applied uniformly after decoding, whichever codec produced the frame.
+     * JPEGs are single-frame, so only frame 0 is transposed.
+     */
+    private static List<byte[]> orientFrames(List<byte[]> frames, int orientation) {
+        if (frames == null || frames.isEmpty() || orientation < 2 || orientation > 8) {
+            return frames;
+        }
+        List<byte[]> out = new ArrayList<>(frames);
+        out.set(0, ExifOrientation.orientFrame(out.get(0), orientation));
+        return out;
+    }
+
     /** Decode every frame of an image file (multi-page TIFF/GIF support, codec, ImageIO fallback). */
     public static List<byte[]> decodeFrames(Path path) throws IOException {
         if (limitsActive() && path.getFileSystem() == FileSystems.getDefault()) {
             checkPathImageLimits(path);
         }
+        int orientation = ExifOrientation.jpegOrientation(path);
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
                 List<byte[]> frames = codec.decodeFrames(path);
                 if (frames != null && !frames.isEmpty()) {
-                    return frames;
+                    return orientFrames(frames, orientation);
                 }
             } catch (IOException | RuntimeException ignored) {
                 // Unsupported by the codec: fall through to ImageIO.
@@ -98,7 +115,7 @@ public final class ImageCodecs {
                 for (BufferedImage img : images) {
                     frames.add(frameFromImage(img));
                 }
-                return frames;
+                return orientFrames(frames, orientation);
             }
         } catch (ImageLimitException limit) {
             throw limit;
@@ -112,7 +129,7 @@ public final class ImageCodecs {
         }
         List<byte[]> frames = new ArrayList<>(1);
         frames.add(frameFromImage(image));
-        return frames;
+        return orientFrames(frames, orientation);
     }
 
     /** Decode all frames from in-memory image bytes (supports multi-page TIFF/GIF). */
@@ -120,13 +137,14 @@ public final class ImageCodecs {
         if (data == null || data.length == 0) {
             throw new IllegalArgumentException("data must not be null or empty");
         }
+        int orientation = ExifOrientation.jpegOrientation(data);
         checkFirstImageDimensions(data);
         ImageCodec codec = Holder.CODEC;
         if (codec != null) {
             try {
                 List<byte[]> frames = codec.decodeFrames(data);
                 if (frames != null && !frames.isEmpty()) {
-                    return frames;
+                    return orientFrames(frames, orientation);
                 }
             } catch (IOException | RuntimeException ignored) {
                 // fall through
@@ -140,7 +158,7 @@ public final class ImageCodecs {
                 for (BufferedImage img : images) {
                     frames.add(frameFromImage(img));
                 }
-                return frames;
+                return orientFrames(frames, orientation);
             }
         } catch (ImageLimitException limit) {
             throw limit;
@@ -155,7 +173,7 @@ public final class ImageCodecs {
         }
         List<byte[]> frames = new ArrayList<>(1);
         frames.add(frameFromImage(image));
-        return frames;
+        return orientFrames(frames, orientation);
     }
 
     /** Decode all frames from an InputStream. */
@@ -166,25 +184,54 @@ public final class ImageCodecs {
 
     /** Decode in-memory image bytes to a single frame (codec first, ImageIO fallback). */
     public static byte[] decodeFrame(byte[] data) throws IOException {
+        return decodeFrame(data, true);
+    }
+
+    /**
+     * Decode in-memory image bytes to a single frame.
+     *
+     * @param applyExifOrientation transpose a JPEG by its EXIF orientation
+     *        (user image files); {@code false} keeps stored pixels, which is
+     *        required for PDF-contained codestreams, where a viewer trusts
+     *        the frame header and ignores EXIF
+     */
+    public static byte[] decodeFrame(byte[] data, boolean applyExifOrientation) throws IOException {
         ImageCodec codec = Holder.CODEC;
+        byte[] frame;
         if (codec != null) {
             try {
-                return codec.decodeFrame(data);
+                frame = codec.decodeFrame(data);
             } catch (IOException | RuntimeException ignored) {
                 // Unsupported by the codec: fall through to ImageIO.
+                frame = null;
             }
+        } else {
+            frame = null;
         }
-        checkFirstImageDimensions(data);
-        BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
-        if (image == null) {
-            throw new IOException("Unsupported or corrupt image data");
+        if (frame == null) {
+            checkFirstImageDimensions(data);
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(data));
+            if (image == null) {
+                throw new IOException("Unsupported or corrupt image data");
+            }
+            frame = frameFromImage(image);
         }
-        return frameFromImage(image);
+        return applyExifOrientation
+                ? ExifOrientation.orientFrame(frame, ExifOrientation.jpegOrientation(data))
+                : frame;
     }
 
     /** Decode image bytes to a {@link BufferedImage} for the AWT-based API surface. */
     public static BufferedImage decodeImage(byte[] data) throws IOException {
-        return imageFromFrame(decodeFrame(data));
+        return imageFromFrame(decodeFrame(data, true));
+    }
+
+    /**
+     * Decode image bytes to a {@link BufferedImage} keeping stored pixels
+     * (no EXIF transposition); for PDF-contained codestreams.
+     */
+    public static BufferedImage decodeImageStored(byte[] data) throws IOException {
+        return imageFromFrame(decodeFrame(data, false));
     }
 
     /**

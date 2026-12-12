@@ -66,7 +66,9 @@ final class RedactImageDecoder {
             if (len <= 0 || len > Integer.MAX_VALUE || outLen <= 8 || outLen > Integer.MAX_VALUE) {
                 return 0;
             }
-            byte[] frame = ImageCodecs.decodeFrame(data.reinterpret(len).toArray(JAVA_BYTE));
+            // Stored pixels: these are PDF-contained codestreams whose
+            // decoded frame must match the PDF image geometry exactly.
+            byte[] frame = ImageCodecs.decodeFrame(data.reinterpret(len).toArray(JAVA_BYTE), false);
             if (frame == null || frame.length != outLen) return 0;
             MemorySegment.copy(frame, 0, out.reinterpret(outLen), JAVA_BYTE, 0, frame.length);
             return 1;
