@@ -7,21 +7,59 @@ plugins {
 dependencies {
     constraints {
         api(project(":jpdfium"))
+        api(project(":jpdfium-fonts"))
         api(project(":jpdfium-spring"))
         api(project(":jpdfium-vips"))
         api(project(":jpdfium-natives:jpdfium-natives-linux-x64"))
         api(project(":jpdfium-natives:jpdfium-natives-linux-arm64"))
-        api(project(":jpdfium-natives:jpdfium-natives-linux-musl-x64"))
-        api(project(":jpdfium-natives:jpdfium-natives-linux-musl-arm64"))
+        // musl legs are experimental and may be skipped; do not constrain an
+        // unpublished artifact. Gated on staged dist, like freebsd below.
+        if (rootProject.file("native/dist/linux-musl-x64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-linux-musl-x64"))
+        }
+        if (rootProject.file("native/dist/linux-musl-arm64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-linux-musl-arm64"))
+        }
         api(project(":jpdfium-natives:jpdfium-natives-darwin-x64"))
         api(project(":jpdfium-natives:jpdfium-natives-darwin-arm64"))
         api(project(":jpdfium-natives:jpdfium-natives-windows-x64"))
         api(project(":jpdfium-natives:jpdfium-natives-windows-arm64"))
-        api(project(":jpdfium-natives:jpdfium-natives-freebsd-x64"))
-        api(project(":jpdfium-natives:jpdfium-natives-vips-linux-x64"))
-        api(project(":jpdfium-natives:jpdfium-natives-vips-linux-arm64"))
-        api(project(":jpdfium-natives:jpdfium-natives-vips-darwin-x64"))
-        api(project(":jpdfium-natives:jpdfium-natives-vips-darwin-arm64"))
+        if (rootProject.file("native/dist/freebsd-x64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-freebsd-x64"))
+        }
+        // Snapshot publishes ship no vips modules; constrain only platforms
+        // whose vips dist was actually staged (same rule as vips-freebsd).
+        if (rootProject.file("native/dist/vips-linux-x64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-vips-linux-x64"))
+        }
+        if (rootProject.file("native/dist/vips-linux-arm64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-vips-linux-arm64"))
+        }
+        if (rootProject.file("native/dist/vips-darwin-x64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-vips-darwin-x64"))
+        }
+        if (rootProject.file("native/dist/vips-darwin-arm64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-vips-darwin-arm64"))
+        }
+        if (rootProject.file("native/dist/vips-freebsd-x64").walkTopDown().any {
+                it.isFile && it.name.matches(Regex(""".*\.(so|dylib|dll)(\..*)?$"""))
+            }) {
+            api(project(":jpdfium-natives:jpdfium-natives-vips-freebsd-x64"))
+        }
         if (rootProject.file("native/vips.version").let { pin ->
                 pin.exists() && pin.readLines().any { it.isNotBlank() && !it.trimStart().startsWith("#") }
             }) {

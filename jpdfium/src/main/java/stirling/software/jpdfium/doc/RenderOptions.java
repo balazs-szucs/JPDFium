@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.ProcessingMode;
 import stirling.software.jpdfium.internal.PixelFormat;
@@ -33,6 +34,7 @@ public final class RenderOptions {
     private static final float POINTS_PER_INCH = 72f;
 
     private RenderOptions(Builder b) {
+        if (b.dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         this.dpi = b.dpi;
         this.grayscale = b.grayscale;
         this.printing = b.printing;
@@ -80,10 +82,23 @@ public final class RenderOptions {
     }
 
     RenderedPageView renderView(MemorySegment rawPage, float pageWidth, float pageHeight) {
-        int w = Math.round(pageWidth * dpi / POINTS_PER_INCH);
-        int h = Math.round(pageHeight * dpi / POINTS_PER_INCH);
-        if (w <= 0 || h <= 0) {
+        if (!(pageWidth > 0) || !(pageHeight > 0)) {
             return emptyView();
+        }
+        // Floor (truncate) to match native measure_raster_target; round()
+        // produced one-pixel-larger images than renderAt for the same DPI.
+        long lw = Math.max(1L, (long) Math.floor(pageWidth * (double) dpi / POINTS_PER_INCH));
+        long lh = Math.max(1L, (long) Math.floor(pageHeight * (double) dpi / POINTS_PER_INCH));
+        if (lw > Integer.MAX_VALUE || lh > Integer.MAX_VALUE) {
+            throw new JPDFiumException("render too large: " + lw + "x" + lh);
+        }
+        int w = (int) lw;
+        int h = (int) lh;
+        long pixelCount = lw * lh;
+        long maxPixels = JpdfiumLib.maxRenderPixels();
+        if (pixelCount > JpdfiumLib.HARD_MAX_RENDER_PIXELS
+                || (maxPixels > 0 && pixelCount > maxPixels)) {
+            throw new JPDFiumException("refusing to render " + lw + "x" + lh + " pixels");
         }
         try {
             MemorySegment bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(w, h, 1);
@@ -118,16 +133,21 @@ public final class RenderOptions {
                 MemorySegment buffer = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
                 int stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
                 MemorySegment pixels;
-                if (stride == w * 4) {
+                if ((long) stride == (long) w * 4) {
                     pixels = buffer.reinterpret((long) stride * h);
                     MemorySegment capturedPixels = pixels;
                     return new RenderedPageView(w, h, stride, 4, PixelFormat.RGBA_STRAIGHT,
                             capturedPixels, () -> {
-                                try { PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap); }
-                                catch (Throwable t) { NativeRuntime.rethrowFatal(t);
+                                try {
+                                    PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
+                                } catch (Throwable t) {
+                                    NativeRuntime.rethrowFatal(t);
                                     // Bitmap cleanup best effort
                                 }
                             });
+                }
+                if ((long) stride * h > Integer.MAX_VALUE || (long) w * h * 4 > Integer.MAX_VALUE) {
+                    throw new JPDFiumException("render too large: " + w + "x" + h);
                 }
                 byte[] tight = buffer.reinterpret((long) stride * h).toArray(ValueLayout.JAVA_BYTE);
                 byte[] packed = new byte[w * h * 4];
@@ -150,8 +170,10 @@ public final class RenderOptions {
                 // Skip when the bitmap was already released above, otherwise a
                 // failure in allocateFrom would destroy the same handle twice.
                 if (!bitmapDestroyed) {
-                    try { PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap); } catch (Throwable cleanupEx) { NativeRuntime.rethrowFatal(cleanupEx);
-                        // Bitmap cleanup on exception
+                    try {
+                        PageEditBindings.FPDFBitmap_Destroy.invokeExact(bitmap);
+                    } catch (Throwable cleanupEx) {
+                        NativeRuntime.rethrowFatal(cleanupEx);
                     }
                 }
                 throw t;
@@ -180,16 +202,44 @@ public final class RenderOptions {
 
         private Builder() {}
 
-        public Builder dpi(int dpi) { this.dpi = dpi; return this; }
-        public Builder grayscale(boolean g) { this.grayscale = g; return this; }
-        public Builder printing(boolean p) { this.printing = p; return this; }
-        public Builder annotations(boolean a) { this.annotations = a; return this; }
-        public Builder lcdText(boolean l) { this.lcdText = l; return this; }
-        public Builder antiAlias(boolean a) { this.antiAlias = a; return this; }
-        public Builder background(int argb) { this.background = argb; return this; }
-        public Builder colorScheme(ColorScheme cs) { this.colorScheme = cs; return this; }
+        public Builder dpi(int dpi) {
+            if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+            this.dpi = dpi;
+            return this;
+        }
+        public Builder grayscale(boolean g) {
+            this.grayscale = g;
+            return this;
+        }
+        public Builder printing(boolean p) {
+            this.printing = p;
+            return this;
+        }
+        public Builder annotations(boolean a) {
+            this.annotations = a;
+            return this;
+        }
+        public Builder lcdText(boolean l) {
+            this.lcdText = l;
+            return this;
+        }
+        public Builder antiAlias(boolean a) {
+            this.antiAlias = a;
+            return this;
+        }
+        public Builder background(int argb) {
+            this.background = argb;
+            return this;
+        }
+        public Builder colorScheme(ColorScheme cs) {
+            this.colorScheme = cs;
+            return this;
+        }
         /** Set processing mode for batch operations (streaming, parallel, or both). */
-        public Builder processingMode(ProcessingMode mode) { this.processingMode = mode; return this; }
+        public Builder processingMode(ProcessingMode mode) {
+            this.processingMode = mode;
+            return this;
+        }
 
         public RenderOptions build() { return new RenderOptions(this); }
     }
