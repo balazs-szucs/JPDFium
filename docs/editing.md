@@ -29,6 +29,10 @@ Two modes are available on `PdfDocument`:
 
 Rasterization invalidates pages you opened beforehand; reopen them afterwards. See [concurrency.md](concurrency.md).
 
+A whole-document `FULL` pass holds the process-wide PDFium domain for the whole document, so every other operation waits for it to finish; use `flattenPage(index, FlattenMode.FULL, dpi)` for interactive work. Repeated `FULL` passes over one document also keep growing the process footprint (roughly 0.5 GB per pass for 100 A4 pages at 150 DPI), so flatten a document once.
+
+Rasterizing a page leaves one scratch bitmap attached to the open document for reuse by later passes, up to 32 MiB; larger frames are released immediately. The retained frame is freed when the document is closed, so bound the number of documents held open at once if resident memory matters.
+
 `PdfSelectiveFlatten` flattens by annotation type rather than all at once. Note that it removes the targeted annotations and regenerates page content without baking their appearance streams, so the removed elements no longer appear. Use it when you intend to drop them, not to preserve their look.
 
 ## Redaction
@@ -176,6 +180,61 @@ Whether an existing signature remains valid across a save is not determined by J
 - Linearization is not retained. If you need a linearized file, run `PdfLinearizer.linearize` as a separate step after saving.
 
 `SaveOptions` exposes `maxOutputBytes` and `verifyReopen`. There are no flags for encryption, PDF version, linearization, or signature handling.
+
+## Color conversion
+
+`PdfColorConverter` rewrites fill and stroke colours on text and path objects.
+Grayscale and DeviceRGB always work. DeviceCMYK and CMYK image conversion need
+the JPDFium PDFium patch, so probe before use:
+
+```java
+if (PdfColorConverter.supportsColorSpace(PdfColorConverter.ColorSpace.CMYK)) {
+    PdfColorConverter.toCmyk(doc);
+}
+```
+
+- Existing DeviceCMYK, DeviceGray, ICC, Separation, DeviceN, Indexed and pattern
+  colours are preserved by default.
+- `ColorConvertOptions` can opt into ICC/spot conversion. Form XObjects are
+  traversed by default when the patched PDFium supports write-back
+  (`convertForms(false)` disables it).
+- DeviceRGB images whose source stream is DCT/JPEG are re-encoded as CMYK
+  JPEGs. Plain Flate line art and screenshots are left untouched unless
+  `convertLosslessImages(true)` is explicitly requested. Images with visible
+  transparency are skipped, and a fully opaque mask is dropped. Builds without
+  `EPDFImageObj_SetJpeg` convert no images
+  (`PdfColorConverter.supportsImageConversion()` returns false).
+- When an ICC profile is supplied, vectors and images share one 33x33x33
+  RGB-to-CMYK lookup table, so identical sRGB components produce identical ink
+  values. Without a profile both use naive black generation.
+- Output intents are written with QPDF, which rewrites the full file. Existing
+  intents with a different `/S` (for example PDF/A `GTS_PDFA1`) are preserved;
+  only intents of the same subtype are replaced. Recheck rendering after
+  changing the print condition.
+
+`PdfXConverter.applyMetadata` converts to PDF/X-1a, -3, -4 or -6. It rewrites
+colours inside the existing content streams through QPDF, so text runs and
+marked content stay as they were and cost grows linearly with page count:
+
+- DeviceRGB vector colours, images (including soft-masked and lossless ones),
+  Indexed lookups and Separation/DeviceN alternates become output-intent CMYK.
+  PDF/X-1a also converts ICCBased, CalRGB, CalGray and Lab.
+- Neutral vector colours become K only (`neutralsToBlack`, on by default).
+- Lossless images stay lossless; JPEG sources are re-encoded as CMYK JPEG.
+- Printable annotations are flattened and JavaScript is removed.
+- Fonts used without an embedded program are embedded with
+  `PdfFontEmbedder.embedMissing` from the system font directories, or from
+  `fontDirectories(...)` (`embedMissingFonts`, on by default).
+- Signed documents are rejected, since the rewrite would invalidate the
+  signature.
+- PDF/X-1a and -3 reject transparency (including image soft masks), hidden
+  optional content and JBIG2/JPX images instead of flattening them.
+
+It does not flatten transparency or apply trapping, and it is not a
+validator; a font that cannot be found stays unembedded unless
+`requireEmbeddedFonts` rejects it. Supply a real printing-condition ICC for production output; the
+bundled compact profile is only a fallback. veraPDF has no PDF/X profiles, so
+run a PDF/X preflight such as Acrobat or callas before claiming compliance.
 
 ## What is not supported
 

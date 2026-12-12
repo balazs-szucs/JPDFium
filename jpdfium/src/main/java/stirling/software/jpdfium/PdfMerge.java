@@ -1,10 +1,13 @@
 package stirling.software.jpdfium;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -14,8 +17,10 @@ import stirling.software.jpdfium.doc.PdfBookmarkEditor;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfPageImporter;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.model.StorageOptions;
+import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 /**
@@ -56,18 +61,16 @@ public final class PdfMerge {
      * Merge multiple open PDF documents with explicit storage control.
      * FILE mode fails loudly when the native file-backed merge is unavailable
      * or fails; live documents are materialized to temp files first.
+     *
+     * <p>Bookmarks from every source are carried into the result with their
+     * page targets remapped to the merged page order.
      */
     public static PdfDocument merge(List<PdfDocument> documents, StorageOptions options) {
         if (documents.isEmpty()) throw new IllegalArgumentException("At least one document is required");
         if (documents.size() == 1) return reopenViaBytes(documents.getFirst());
 
-        List<Bookmark> mergedBookmarks = new ArrayList<>();
         int pageOffset = 0;
         for (PdfDocument sourceDoc : documents) {
-            List<Bookmark> sourceBookmarks = sourceDoc.bookmarks();
-            if (!sourceBookmarks.isEmpty()) {
-                mergedBookmarks.addAll(offsetBookmarks(sourceBookmarks, pageOffset));
-            }
             pageOffset += sourceDoc.pageCount();
         }
 
@@ -89,23 +92,14 @@ public final class PdfMerge {
                     Path tmp = options.createTempFile("jpdfium-merge", ".pdf");
                     cleanup.add(tmp);
                     if (QpdfLib.mergeFiles(filePaths, tmp, false)) {
-                        Path result = tmp;
-                        if (!mergedBookmarks.isEmpty()) {
-                            Path tmpBookmarks = options.createTempFile("jpdfium-merge-bm", ".pdf");
-                            cleanup.add(tmpBookmarks);
-                            try (PdfDocument merged = PdfDocument.open(tmp)) {
-                                PdfBookmarkEditor.setBookmarks(merged, mergedBookmarks, tmpBookmarks, false);
-                            }
-                            result = tmpBookmarks;
-                        }
-                        try (PdfDocument verify = PdfDocument.open(result)) {
+                        try (PdfDocument verify = PdfDocument.open(tmp)) {
                             if (verify.pageCount() == pageOffset) {
-                                cleanup.remove(result);
-                                return PdfDocument.openTemp(result);
+                                cleanup.remove(tmp);
+                                return PdfDocument.openTemp(tmp);
                             }
                         }
                     }
-                } catch (Exception _) {
+                } catch (IOException | RuntimeException _) {
                     // Fall through to the in-memory paths below
                 } finally {
                     for (Path leftover : cleanup) {
@@ -121,9 +115,6 @@ public final class PdfMerge {
         if (PdfMerger.isSupported()) {
             byte[] mergedBytes = PdfMerger.mergeDocuments(documents.toArray(new PdfDocument[0]));
             if (mergedBytes != null) {
-                if (!mergedBookmarks.isEmpty()) {
-                    mergedBytes = PdfBookmarkEditor.setBookmarks(mergedBytes, mergedBookmarks);
-                }
                 PdfDocument candidate = null;
                 try {
                     candidate = PdfDocument.open(mergedBytes);
@@ -147,15 +138,16 @@ public final class PdfMerge {
 
         // FPDF_ImportPages leaves imported pages referencing objects owned by source documents;
         // serialize and reload while sources remain open so the returned document is standalone.
-        return detachWithBookmarks(destinationDoc, mergedBookmarks, options);
+        return detachWithBookmarks(destinationDoc, collectMergedBookmarks(documents), options);
     }
 
     /**
      * Merge PDF files from paths into a new document.
      *
      * <p>Opens each file, imports all pages, closes the sources, and returns a
-     * fully self-contained document. The caller owns the returned document and
-     * must close it.
+     * fully self-contained document. Bookmarks are carried into the result
+     * with their page targets remapped to the merged page order. The caller
+     * owns the returned document and must close it.
      *
      * @param paths file paths to merge
      * @return merged document
@@ -179,6 +171,8 @@ public final class PdfMerge {
         }
 
         if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isMergeFilesSupported()) {
+            // QPDF's error-limit recovery abandons a damaged object as null (e.g. a Resources dictionary with many duplicate keys, which PDFium resolves last-wins); a direct QPDF merge of such an original can drop page resources while still reporting the right page count. So verify the direct merge renders exactly like the inputs, and only then fall back to merging PDFium-normalized inputs (mirroring merge(List)). Clean inputs keep the direct path, including its stream-encoding fidelity.
+            List<Path> cleanup = new ArrayList<>();
             try {
                 int expectedPages = 0;
                 boolean allOpenable = true;
@@ -192,26 +186,55 @@ public final class PdfMerge {
                 }
                 if (allOpenable && expectedPages > 0) {
                     Path tmp = options.createTempFile("jpdfium-merge", ".pdf");
+                    cleanup.add(tmp);
                     boolean done = false;
                     try {
                         if (QpdfLib.mergeFiles(paths, tmp, false)) {
                             try (PdfDocument verify = PdfDocument.open(tmp)) {
-                                if (verify.pageCount() == expectedPages) {
+                                if (verify.pageCount() == expectedPages
+                                        && mergeRendersMatch(paths, tmp)) {
                                     PdfDocument owned = PdfDocument.openTemp(tmp);
                                     done = true;
+                                    cleanup.remove(tmp);
                                     return owned;
+                                }
+                            }
+                            // Direct merge lost labelled content: retry from PDFium-normalized inputs before giving up on QPDF.
+                            List<Path> materialized = new ArrayList<>(paths.size());
+                            for (Path p : paths) {
+                                materialized.add(materializeForQpdf(p, options, cleanup));
+                            }
+                            deleteQuietly(tmp);
+                            cleanup.remove(tmp);
+                            Path retry = options.createTempFile("jpdfium-merge", ".pdf");
+                            cleanup.add(retry);
+                            if (QpdfLib.mergeFiles(materialized, retry, false)) {
+                                try (PdfDocument verify = PdfDocument.open(retry)) {
+                                    if (verify.pageCount() == expectedPages
+                                            && mergeRendersMatch(paths, retry)) {
+                                        PdfDocument owned = PdfDocument.openTemp(retry);
+                                        done = true;
+                                        cleanup.remove(retry);
+                                        return owned;
+                                    }
                                 }
                             }
                         }
                     } finally {
-                        if (!done) deleteQuietly(tmp);
+                        if (!done) {
+                            deleteQuietly(tmp);
+                        }
                     }
                 }
             // A native failure surfaces as JPDFiumException and openTemp() can throw
             // runtime exceptions, so catch Exception: otherwise a file-backed
             // failure escapes instead of falling through to the in-memory paths.
-        } catch (Exception _) {
+        } catch (IOException | RuntimeException _) {
                 // Fall through to the paths below
+            } finally {
+                for (Path leftover : cleanup) {
+                    deleteQuietly(leftover);
+                }
             }
         }
         if (options.mode() == StorageOptions.Mode.FILE) {
@@ -300,10 +323,10 @@ public final class PdfMerge {
      * by native code. Peak heap stays flat regardless of input size, which is
      * what makes multi-gigabyte merges feasible.
      *
-     * <p>No bookmarks are merged by this method. Read source bookmarks first
-     * (via short-lived {@link PdfDocument#open(Path)} handles, which only
-     * parse the catalog) and apply the combined tree afterwards with
-     * {@code PdfBookmarkEditor}.
+     * <p>Bookmarks from every input are merged natively with their titles,
+     * hierarchy and page destinations remapped to the output page order. An
+     * outline item whose source destination is not a page (a URI or file
+     * action) keeps its title and position but loses the action.
      *
      * <p>Falls back to {@link #mergeFiles(List)} plus save when the
      * file-backed native path is unavailable.
@@ -327,24 +350,12 @@ public final class PdfMerge {
         if (paths.size() == 1) {
             // Use staging so the destination is replaced only on success and aliased
             // inputs (src == output) are handled safely, matching the multi-input path.
-            Path staged;
-            try {
-                staged = options.createStagingFile(output);
-            } catch (IOException _) {
-                staged = null;
-            }
-            if (staged != null) {
-                try {
-                    Files.copy(paths.getFirst(), staged, StandardCopyOption.REPLACE_EXISTING);
-                    Files.move(staged, output, StandardCopyOption.REPLACE_EXISTING);
-                    staged = null;
-                    return;
-                } finally {
-                    deleteQuietly(staged);
+            try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
+                try (OutputStream out = Files.newOutputStream(tx.staging(), StandardOpenOption.TRUNCATE_EXISTING)) {
+                    Files.copy(paths.getFirst(), out);
                 }
+                tx.publish(SaveOptions.ephemeral());
             }
-            // Staging unavailable, fall back to direct copy (best-effort).
-            Files.copy(paths.getFirst(), output, StandardCopyOption.REPLACE_EXISTING);
             return;
         }
 
@@ -358,15 +369,11 @@ public final class PdfMerge {
 
         // Save through a staging file so the destination is replaced only after the
         // merge and the save both succeed; a failed save must not truncate it.
-        Path staged = options.createStagingFile(output);
-        try {
+        try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
             try (PdfDocument merged = mergeFiles(paths, options)) {
-                merged.save(staged);
+                merged.saveTo(tx.staging(), SaveOptions.ephemeral());
             }
-            Files.move(staged, output, StandardCopyOption.REPLACE_EXISTING);
-            staged = null;
-        } finally {
-            deleteQuietly(staged);
+            tx.publish(SaveOptions.ephemeral());
         }
     }
 
@@ -378,19 +385,38 @@ public final class PdfMerge {
      */
     private static boolean stageNativeMerge(List<Path> paths, Path output, StorageOptions options)
             throws IOException {
-        Path staged;
+        OutputTransaction tx;
         try {
-            staged = options.createStagingFile(output);
+            tx = OutputTransaction.begin(output, options.durable());
         } catch (IOException _) {
             return false;
         }
-        try {
-            if (!QpdfLib.mergeFiles(paths, staged) || Files.size(staged) == 0) return false;
-            Files.move(staged, output, StandardCopyOption.REPLACE_EXISTING);
-            staged = null;
+        List<Path> cleanup = new ArrayList<>();
+        try (tx) {
+            if (!QpdfLib.mergeFiles(paths, tx.staging(), false) || Files.size(tx.staging()) == 0
+                    || !mergeRendersMatch(paths, tx.staging())) {
+                // Direct merge dropped labelled content (see mergeFiles): retry once from PDFium-normalized inputs.
+                List<Path> materialized = new ArrayList<>(paths.size());
+                try {
+                    for (Path p : paths) {
+                        materialized.add(materializeForQpdf(p, options, cleanup));
+                    }
+                } catch (IOException | RuntimeException _) {
+                    return false;
+                }
+                Files.deleteIfExists(tx.staging());
+                if (!QpdfLib.mergeFiles(materialized, tx.staging(), false)
+                        || Files.size(tx.staging()) == 0
+                        || !mergeRendersMatch(paths, tx.staging())) {
+                    return false;
+                }
+            }
+            tx.publish(SaveOptions.ephemeral());
             return true;
         } finally {
-            deleteQuietly(staged);
+            for (Path leftover : cleanup) {
+                deleteQuietly(leftover);
+            }
         }
     }
 
@@ -420,6 +446,121 @@ public final class PdfMerge {
         }
     }
 
+    /* Serialize an already-open document to a caller-owned temp file for the QPDF file paths, recording the temp in {@code cleanup} so the caller deletes it after QPDF has read it. Normalizing through PDFium resolves damage QPDF tolerates differently (duplicate dictionary keys, rebuilt cross-reference tables) before QPDF sees the bytes. */
+    static Path materializeForQpdf(PdfDocument doc, StorageOptions options, List<Path> cleanup)
+            throws IOException {
+        Path tmp = options.createTempFile("jpdfium-qpdf-src", ".pdf");
+        cleanup.add(tmp);
+        doc.saveTo(tmp, SaveOptions.ephemeral());
+        return tmp;
+    }
+
+    /** Path-taking variant of {@link #materializeForQpdf(PdfDocument, StorageOptions, List)}. */
+    static Path materializeForQpdf(Path input, StorageOptions options, List<Path> cleanup)
+            throws IOException {
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            return materializeForQpdf(doc, options, cleanup);
+        }
+    }
+
+    /* Render-compare a QPDF-produced document against its source(s). QPDF can succeed with the right page count while dropping a damaged object entirely (its error-limit recovery substitutes null), so page count alone cannot validate the file paths. Rendering both sides through PDFium (see {@link #pageRendersEqual}) catches lost images, text and vector content alike, while stream re-encoding (which does not change pixels) still passes. Any failure to render or compare counts as a mismatch, so callers fall back to the normalized/PDFium paths instead of publishing the output. */
+    static boolean mergeRendersMatch(List<Path> inputs, Path merged) {
+        try (RenderBuffers buffers = new RenderBuffers()) {
+            try (PdfDocument out = PdfDocument.open(merged)) {
+                int outPage = 0;
+                for (Path input : inputs) {
+                    try (PdfDocument doc = PdfDocument.open(input)) {
+                        for (int i = 0; i < doc.pageCount(); i++) {
+                            if (outPage >= out.pageCount()
+                                    || !pageRendersEqual(doc, i, out, outPage, buffers)) {
+                                return false;
+                            }
+                            outPage++;
+                        }
+                    }
+                }
+                return outPage == out.pageCount();
+            }
+        } catch (RuntimeException _) {
+            return false;
+        }
+    }
+
+    /** Extract counterpart of {@link #mergeRendersMatch}. */
+    static boolean extractRendersMatch(Path input, int[] pageIndices, Path extracted) {
+        try (RenderBuffers buffers = new RenderBuffers()) {
+            try (PdfDocument in = PdfDocument.open(input);
+                 PdfDocument out = PdfDocument.open(extracted)) {
+                if (out.pageCount() != pageIndices.length) {
+                    return false;
+                }
+                for (int i = 0; i < pageIndices.length; i++) {
+                    if (!pageRendersEqual(in, pageIndices[i], out, i, buffers)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        } catch (RuntimeException _) {
+            return false;
+        }
+    }
+
+    /* Reusable off-heap render buffers for {@link #pageRendersEqual}: one arena and one buffer pair serve every compared page (grown once if a larger page appears), so verification allocates no per-page Java heap and the flat-heap file paths stay flat. */
+    private static final class RenderBuffers implements AutoCloseable {
+        private final Arena arena = Arena.ofConfined();
+        private MemorySegment bufferA;
+        private MemorySegment bufferB;
+        private long capacity;
+
+        void ensureCapacity(long bytes) {
+            if (bytes <= capacity) {
+                return;
+            }
+            bufferA = arena.allocate(bytes);
+            bufferB = arena.allocate(bytes);
+            capacity = bytes;
+        }
+
+        @Override
+        public void close() {
+            arena.close();
+        }
+    }
+
+    /* Compare two pages by rendering both into the reusable native buffers at a capped 256px longest side: enough to see lost images, text and vector content, small enough that verification stays cheap. */
+    private static boolean pageRendersEqual(PdfDocument aDoc, int aPage,
+                                            PdfDocument bDoc, int bPage,
+                                            RenderBuffers buffers) {
+        try (PdfPage pageA = aDoc.page(aPage);
+             PdfPage pageB = bDoc.page(bPage)) {
+            PageSize sizeA = pageA.size();
+            PageSize sizeB = pageB.size();
+            if (sizeA.width() != sizeB.width() || sizeA.height() != sizeB.height()) {
+                return false;
+            }
+            float longest = Math.max(sizeA.width(), sizeA.height());
+            if (!(longest > 0)) {
+                return true;
+            }
+            double scale = Math.min(1.0, 256.0 / longest);
+            int w = Math.max(1, Math.round(sizeA.width() * (float) scale));
+            int h = Math.max(1, Math.round(sizeA.height() * (float) scale));
+            long bytes = (long) w * h * 4;
+            buffers.ensureCapacity(bytes);
+            MemorySegment bufferA = buffers.bufferA;
+            MemorySegment bufferB = buffers.bufferB;
+            pageA.renderInto(bufferA, w, h);
+            pageB.renderInto(bufferB, w, h);
+            for (long i = 0; i < bytes; i++) {
+                if (bufferA.get(ValueLayout.JAVA_BYTE, i) != bufferB.get(ValueLayout.JAVA_BYTE, i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
     /** Best-effort temp cleanup: a failed delete must not mask the real outcome. */
     private static void deleteQuietly(Path path) {
         if (path != null) {
@@ -427,6 +568,19 @@ public final class PdfMerge {
                 Files.deleteIfExists(path);
             } catch (IOException _) {}
         }
+    }
+
+    private static List<Bookmark> collectMergedBookmarks(List<PdfDocument> documents) {
+        List<Bookmark> merged = new ArrayList<>();
+        int pageOffset = 0;
+        for (PdfDocument document : documents) {
+            List<Bookmark> sourceBookmarks = document.bookmarks();
+            if (!sourceBookmarks.isEmpty()) {
+                merged.addAll(offsetBookmarks(sourceBookmarks, pageOffset));
+            }
+            pageOffset += document.pageCount();
+        }
+        return merged;
     }
 
     private static List<Bookmark> offsetBookmarks(List<Bookmark> bookmarks, int pageOffset) {

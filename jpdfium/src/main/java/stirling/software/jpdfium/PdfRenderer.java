@@ -60,6 +60,12 @@ public final class PdfRenderer {
         if (document == null) throw new IllegalArgumentException("document must not be null");
         this.document = document;
     }
+    private static void requirePositiveFinite(float v, String name) {
+        if (!(v > 0) || Float.isNaN(v) || Float.isInfinite(v)) {
+            throw new IllegalArgumentException(name + " must be a positive finite value");
+        }
+    }
+
 
     /**
      * Renders a page to a {@link BufferedImage} at default 72 DPI.
@@ -92,6 +98,7 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImage(int pageIndex, float scale) {
+        requirePositiveFinite(scale, "scale");
         int dpi = Math.max(1, Math.round(DEFAULT_DPI * scale));
         return renderImageWithDPI(pageIndex, dpi);
     }
@@ -105,6 +112,7 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImage(int pageIndex, float scale, ColorType colorType) {
+        requirePositiveFinite(scale, "scale");
         int dpi = Math.max(1, Math.round(DEFAULT_DPI * scale));
         return renderImageWithDPI(pageIndex, dpi, colorType);
     }
@@ -131,6 +139,7 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImageWithDPI(int pageIndex, float dpi, boolean transparent) {
+        requirePositiveFinite(dpi, "dpi");
         try (PdfPage page = document.page(pageIndex)) {
             return page.renderImage(Math.max(1, Math.round(dpi)), transparent);
         }
@@ -147,6 +156,7 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImageWithDPI(int pageIndex, float dpi, ColorType colorType) {
+        requirePositiveFinite(dpi, "dpi");
         try (PdfPage page = document.page(pageIndex)) {
             return page.renderImage(Math.max(1, Math.round(dpi)), colorType);
         }
@@ -228,8 +238,14 @@ public final class PdfRenderer {
         for (int i = 0; i < count; i++) {
             try (PdfPage p = document.page(i)) {
                 PageSize sz = p.size();
-                int w = Math.max(1, Math.round(sz.width() * dpi / 72.0f));
-                int h = Math.max(1, Math.round(sz.height() * dpi / 72.0f));
+                // Floor to match native truncation; rounding sized the canvas up to pageCount pixels taller than the drawn page images.
+                long wl = Math.max(1L, (long) Math.floor(sz.width() * (double) dpi / 72.0));
+                long hl = Math.max(1L, (long) Math.floor(sz.height() * (double) dpi / 72.0));
+                if (wl > Integer.MAX_VALUE || hl > Integer.MAX_VALUE) {
+                    throw new JPDFiumException("render too large: " + wl + "x" + hl);
+                }
+                int w = (int) wl;
+                int h = (int) hl;
                 maxW = Math.max(maxW, w);
                 totalH += h;
             }
@@ -409,8 +425,24 @@ public final class PdfRenderer {
      * @throws IOException if encoding fails
      */
     public byte[] renderToMultiPageTiffBytes(float dpi, ColorType colorType) throws IOException {
-        List<BufferedImage> images = renderImages(dpi, colorType);
-        return PdfImageIO.writeMultiPageTiffToBytes(images);
+        // The byte[] result must be fully materialized, but page images are rendered and released one at a time.
+        int count = document.pageCount();
+        java.util.Iterator<BufferedImage> frames = new java.util.Iterator<>() {
+            private int idx = 0;
+
+            @Override
+            public boolean hasNext() {
+                return idx < count;
+            }
+
+            @Override
+            public BufferedImage next() {
+                return renderImageWithDPI(idx++, dpi, colorType);
+            }
+        };
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        PdfImageIO.writeMultiPageTiffStreaming(frames, baos);
+        return baos.toByteArray();
     }
 
     /**

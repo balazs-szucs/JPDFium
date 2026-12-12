@@ -5,6 +5,7 @@ import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.Bookmark;
 import stirling.software.jpdfium.doc.MetadataTag;
 import stirling.software.jpdfium.doc.PageBoxes;
+import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
 import stirling.software.jpdfium.doc.PdfMerger;
@@ -14,6 +15,7 @@ import stirling.software.jpdfium.doc.PdfPageImporter;
 import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -24,14 +26,25 @@ import stirling.software.jpdfium.panama.DocBindings;
 import stirling.software.jpdfium.panama.EmbedPdfDocumentBindings;
 import stirling.software.jpdfium.panama.EmbedPdfTextBindings;
 import stirling.software.jpdfium.panama.JpdfiumLib;
+import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
@@ -63,7 +76,7 @@ import java.util.function.ObjIntConsumer;
  * <p>Independent {@code PdfDocument} instances may be used from separate threads:
  * PDFium itself is not thread-safe even across independent documents, so every
  * native call is serialised by the
- * {@link stirling.software.jpdfium.panama.PdfiumRuntime} execution domain.
+ * {@link PdfiumRuntime} execution domain.
  * That makes concurrent use safe, but PDFium work does not run in parallel - the
  * throughput ceiling is roughly one thread's worth of PDFium time.
  */
@@ -110,8 +123,20 @@ public final class PdfDocument implements AutoCloseable {
 
     PdfDocument(long handle, Path ownedTempFile) {
         this.handle = handle;
-        this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         this.ownedTempFile = ownedTempFile;
+        try {
+            this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        } catch (Throwable t) {
+            // Native open already succeeded and registered the document; a failed raw query must not leak the handle (mirrors openStream).
+            if (handle != 0) {
+                try {
+                    JpdfiumLib.docClose(handle);
+                } catch (Throwable ignored) {
+                    t.addSuppressed(ignored);
+                }
+            }
+            throw t;
+        }
     }
 
     /**
@@ -138,6 +163,7 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        ensureOpen();
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
@@ -703,13 +729,13 @@ public final class PdfDocument implements AutoCloseable {
             if (result != null) return result;
         }
         List<PdfDocument> docs = new ArrayList<>(inputs.size());
-        try {
-            for (byte[] b : inputs) docs.add(PdfDocument.open(b));
+        try {  // NOPMD - documents are owned by the list and closed below
+            for (byte[] b : inputs) docs.add(open(b));
             try (PdfDocument merged = PdfMerge.merge(docs)) {
                 return merged.saveBytes();
             }
         } finally {
-            for (PdfDocument d : docs) {
+            for (PdfDocument d : docs) {  // NOPMD - each document is closed in this loop
                 try { d.close(); } catch (Exception _) {}
             }
         }
@@ -1032,34 +1058,121 @@ public final class PdfDocument implements AutoCloseable {
      * Flatten all pages using the specified mode.
      *
      * <ul>
-     *   <li>{@link FlattenMode#ANNOTATIONS}: bakes annotations and form fields into
-     *       the content stream. Text remains selectable. Uses native PDFium
-     *       {@code jpdfium_page_flatten}.</li>
+     *   <li>{@link FlattenMode#ANNOTATIONS}: bakes every drawable annotation, including
+     *       no-view markup, and form fields into the content stream. Text remains
+     *       selectable. Runs {@code jpdfium_doc_flatten_annotations}.</li>
      *   <li>{@link FlattenMode#FULL}: rasterizes each page at the given DPI,
-     *       replacing all content with an image. Nothing is selectable. Uses native
-     *       PDFium {@code jpdfium_page_to_image}.</li>
+     *       replacing all content with an image. Nothing is selectable. Follows the
+     *       on-screen view: screen-only markup is baked, while no-view, hidden and
+     *       invisible annotations are left out. Runs {@code
+     *       jpdfium_doc_flatten_to_images}.</li>
      * </ul>
+     *
+     * <p>A whole-document pass holds the process-wide PDFium domain for its whole
+     * duration, so other operations wait for it to finish; use
+     * {@link #flattenPage(int, int)} for interactive work.
      *
      * @param mode what to flatten (see {@link FlattenMode})
      * @param dpi  render resolution for {@link FlattenMode#FULL} (ignored for other modes)
      */
     public void flatten(FlattenMode mode, int dpi) {
+        flatten(mode, dpi, true);
+    }
+
+    /* Flatten all pages using the specified mode, DPI, and annotation visibility behavior. @param mode                           what to flatten (see {@link FlattenMode}) @param dpi                            render resolution for {@link FlattenMode#FULL} (ignored for other modes) @param includeNonPrintableAnnotations {@code true} for PDFBox behavior (render all visible annotations and form fields); {@code false} for PDFium print behavior ({@code FPDF_PRINTING}, skipping non-printable annotations) */
+    public void flatten(FlattenMode mode, int dpi, boolean includeNonPrintableAnnotations) {
         ensureOpen();
-        int count = pageCount();
-        for (int i = 0; i < count; i++) {
-            switch (mode) {
-                case ANNOTATIONS -> {
-                    long pageHandle = JpdfiumLib.pageOpen(handle, i);
-                    try {
-                        JpdfiumLib.pageFlatten(pageHandle);
-                    } finally {
-                        JpdfiumLib.pageClose(pageHandle);
-                    }
+        if (mode == null) throw new IllegalArgumentException("mode must not be null");
+        switch (mode) {
+            case ANNOTATIONS -> {
+                // Flatten rewrites page content in place and keeps every open page valid, so a partial pass only needs the content flag.
+                try {
+                    JpdfiumLib.docFlattenAnnotationsDisplay(handle);
+                } finally {
+                    // A failed pass can still have baked the pages before it.
                     markContentModified();
                 }
-                case FULL -> convertPageToImage(i, dpi);
+            }
+            case FULL -> {
+                if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+                if (securityHandlerRevision() > 0) {
+                    throw new JPDFiumException(
+                            "full flatten would remove encryption; decrypt the document first");
+                }
+                // Flatten form widgets and annotations into page content before rasterizing. FPDF_ANNOT alone does not draw widgets; they only reach the bitmap after FPDFPage_Flatten bakes their appearances.
+                boolean hadAnnotations = hasAnnotations();
+                try {
+                    JpdfiumLib.docFlattenAnnotations(handle);
+                } finally {
+                    if (hadAnnotations) markContentModified();
+                }
+                int count = pageCount();
+                List<byte[]> jpegs = new ArrayList<>(count);
+                float[] widths = new float[count];
+                float[] heights = new float[count];
+                for (int i = 0; i < count; i++) {
+                    try (PdfPage p = page(i)) {
+                        var sz = p.size();
+                        widths[i] = sz.width();
+                        heights[i] = sz.height();
+                        int renderFlags = includeNonPrintableAnnotations ? 0x01 : (0x01 | 0x800);
+                        BufferedImage img =
+                                p.renderAtFlags(dpi, renderFlags).toBufferedImage();
+                        jpegs.add(encodeJpeg(img, 0.85f));
+                    }
+                }
+                for (int i = 0; i < count; i++) {
+                    JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i], heights[i]);
+                }
+                JpdfiumLib.docRebuildClean(handle);
+                invalidateOpenPages();
+                markContentModified();
             }
         }
+    }
+
+    void replacePageWithJpeg(int pageIndex, byte[] jpegBytes, float wPt, float hPt) {
+        JpdfiumLib.pageReplaceWithJpeg(handle, pageIndex, jpegBytes, wPt, hPt);
+    }
+
+    static byte[] encodeJpeg(BufferedImage image, float quality) {
+        try {
+            BufferedImage rgb = new BufferedImage(
+                    image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = rgb.createGraphics();
+            try {
+                g.setColor(Color.WHITE);
+                g.fillRect(0, 0, rgb.getWidth(), rgb.getHeight());
+                g.drawImage(image, 0, 0, null);
+            } finally {
+                g.dispose();
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+            try (ImageOutputStream ios = ImageIO.createImageOutputStream(baos)) {
+                writer.setOutput(ios);
+                ImageWriteParam param = writer.getDefaultWriteParam();
+                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                param.setCompressionQuality(quality);
+                writer.write(null, new IIOImage(rgb, null, null), param);
+            } finally {
+                writer.dispose();
+            }
+            return baos.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to encode flattened page as JPEG", e);
+        }
+    }
+
+    /** True when any page still carries an annotation for the bake pass to consume. */
+    private boolean hasAnnotations() {
+        int pages = pageCount();
+        for (int i = 0; i < pages; i++) {
+            try (PdfPage open = page(i)) {
+                if (PdfAnnotations.count(open.rawHandleForRead()) > 0) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1200,7 +1313,62 @@ public final class PdfDocument implements AutoCloseable {
      */
     public byte[] saveBytes() {
         ensureOpen();
-        return JpdfiumLib.docSaveBytes(handle);
+        return normalizeDocumentId(JpdfiumLib.docSaveBytes(handle));
+    }
+
+     /* PDFium regenerates the second /ID element on every save (per-revision identifier), so repeat saves of unchanged content differ in those bytes. saveBytes() rewrites the second element to match the first, keeping the length unchanged. File and incremental saves are not normalized. */
+    private static byte[] normalizeDocumentId(byte[] bytes) {
+        if (bytes == null || bytes.length < 76) return bytes;
+        byte[] needle = {'/', 'I', 'D', '[', '<'};
+        int pairStart = -1;
+        int pairFirst = -1;
+        int pairSecond = -1;
+        for (int i = bytes.length - needle.length - 68; i >= 0; i--) {
+            boolean match = true;
+            for (int k = 0; k < needle.length; k++) {
+                if (bytes[i + k] != needle[k]) { match = false; break; }
+            }
+            if (!match) continue;
+            int first = i + needle.length;
+            int sep = first + 32;
+            int second = sep + 2;
+            if (second + 32 <= bytes.length
+                    && bytes[sep] == '>' && bytes[sep + 1] == '<'
+                    && bytes[second + 32] == '>'
+                    && isHex(bytes, first, 32) && isHex(bytes, second, 32)) {
+                pairStart = i;
+                pairFirst = first;
+                pairSecond = second;
+                break;
+            }
+        }
+        if (pairStart < 0) return bytes;
+        byte[] firstHex = java.util.Arrays.copyOfRange(bytes, pairFirst, pairFirst + 32);
+        // Rewrite every occurrence of this exact pair (linearized files carry the same /ID in two trailers).
+        for (int i = 0; i + needle.length + 68 <= bytes.length; i++) {
+            if (bytes[i] != '/' || bytes[i + 1] != 'I' || bytes[i + 2] != 'D'
+                    || bytes[i + 3] != '[' || bytes[i + 4] != '<') {
+                continue;
+            }
+            int first = i + needle.length;
+            int second = first + 34;
+            if (bytes[first + 32] == '>' && bytes[first + 33] == '<'
+                    && bytes[second + 32] == '>' && bytes[second + 33] == ']'
+                    && java.util.Arrays.equals(bytes, first, first + 32, firstHex, 0, 32)
+                    && isHex(bytes, second, 32)) {
+                System.arraycopy(firstHex, 0, bytes, second, 32);
+            }
+        }
+        return bytes;
+    }
+
+    private static boolean isHex(byte[] b, int off, int len) {
+        for (int i = off; i < off + len; i++) {
+            byte c = b[i];
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     /**
@@ -1370,8 +1538,14 @@ public final class PdfDocument implements AutoCloseable {
     public void convertPageToImage(int pageIndex, int dpi) {
         ensureOpen();
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+        // Page rasterization has no form environment; bake widget appearances into the page before rasterizing so field values are not dropped. The bake follows the on-screen view, so no-view markup stays out.
+        try (PdfPage page = page(pageIndex)) {
+            page.flattenForDisplay();
+        }
         JpdfiumLib.pageToImage(handle, pageIndex, dpi);
+        // The page is replaced by an image, so the document no longer matches the bytes it was opened with.
         invalidateOpenPages();
+        markContentModified();
     }
 
     /**
@@ -1395,6 +1569,58 @@ public final class PdfDocument implements AutoCloseable {
         JpdfiumLib.docSetSanitizeOnSave(handle, enable);
     }
 
+    /** Set a document information metadata value through the EmbedPDF extension. */
+    public void setMetadata(String tag, String value) {
+        ensureOpen();
+        if (DocBindings.EPDF_SetMetaText == null) {
+            throw new JPDFiumException("EPDF_SetMetaText is not available in this PDFium build");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment tagSeg = arena.allocateFrom(tag);
+            MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
+            int ok = (int) DocBindings.EPDF_SetMetaText.invokeExact(
+                    rawHandle(), tagSeg, valueSeg);
+            if (ok == 0) {
+                throw new JPDFiumException("EPDF_SetMetaText failed for " + tag);
+            }
+            markContentModified();
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw t instanceof JPDFiumException jpe ? jpe
+                    : new JPDFiumException("Failed to set metadata " + tag, t);
+        }
+    }
+
+    /** Get /Trapped status matching {@link DocBindings} constants. */
+    public int getTrapped() {
+        ensureOpen();
+        if (DocBindings.EPDF_GetMetaTrapped == null) return DocBindings.PDFTRAPPED_NOTSET;
+        try {
+            return (int) DocBindings.EPDF_GetMetaTrapped.invokeExact(rawHandleForRead());
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to get /Trapped status", t);
+        }
+    }
+
+    /** Set /Trapped to false. */
+    public void setTrappedFalse() {
+        ensureOpen();
+        if (DocBindings.EPDF_SetMetaTrapped == null) {
+            throw new JPDFiumException("EPDF_SetMetaTrapped is not available in this PDFium build");
+        }
+        try {
+            int ok = (int) DocBindings.EPDF_SetMetaTrapped.invokeExact(
+                    rawHandle(), DocBindings.PDFTRAPPED_FALSE);
+            if (ok == 0) throw new JPDFiumException("EPDF_SetMetaTrapped failed");
+            markContentModified();
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw t instanceof JPDFiumException jpe ? jpe
+                    : new JPDFiumException("Failed to set /Trapped", t);
+        }
+    }
+
     /**
      * Returns the raw FPDF_DOCUMENT MemorySegment for direct PDFium FFM calls.
      *
@@ -1405,7 +1631,7 @@ public final class PdfDocument implements AutoCloseable {
      *
      * <p><strong>Outside the execution-domain guarantee:</strong> direct use of
      * this handle bypasses the admission, batching, and lifecycle ordering that
-     * {@link stirling.software.jpdfium.panama.PdfiumRuntime} enforces for all
+     * {@link PdfiumRuntime} enforces for all
      * built-in operations. It keeps working, but the domain makes no promise
      * about it; prefer the typed API, which is the migration target for scoped
      * advanced access in a future major version.

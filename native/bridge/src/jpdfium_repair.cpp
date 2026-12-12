@@ -1,6 +1,7 @@
 // jpdfium_repair.cpp - PDF structural repair pipeline.
 
 #if !defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
+// NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp)
 #define _FILE_OFFSET_BITS 64
 #endif
 
@@ -110,7 +111,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
     struct stat st;
     std::memset(&st, 0, sizeof(st));
     if (::stat(destination, &st) == 0) {
-        // Keep the destination's mode. chmod on our own staging file should not
+        // Keep the destination's mode. chmod on the staging file should not
         // fail; if it does, publishing would silently change the destination's
         // permissions, so drop the staging file and report failure instead.
         if (::chmod(staging.c_str(), st.st_mode & 07777) != 0) {
@@ -159,6 +160,11 @@ bool publish_staged(const std::string& staging, const char* destination) {
     std::string staging;
     FILE* f = open_staging_sibling(path, staging);
     if (!f) return false;
+    if (len < 0) {
+        std::fclose(f);
+        std::remove(staging.c_str());
+        return false;
+    }
     const size_t wrote = std::fwrite(data, 1, static_cast<size_t>(len), f);
     const bool flushed = std::fclose(f) == 0;
     if (!flushed || wrote != static_cast<size_t>(len) || !publish_staged(staging, path)) {
@@ -177,6 +183,8 @@ bool publish_staged(const std::string& staging, const char* destination) {
 #include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFWriter.hh>
+
+#include "jpdfium_qpdf_writer_lock.h"
 
 // Helper: serialize qpdf warnings to JSON array
 static std::string warnings_to_json(const std::vector<QPDFExc>& warnings) {
@@ -230,6 +238,7 @@ static int try_qpdf_repair(const uint8_t* input, int64_t inputLen, uint8_t** out
             writer.forcePDFVersion("1.4");
         }
 
+        jpdfium_qpdf_internal::WriterLock lock{-1};
         writer.write();
 
         auto warnings = pdf.getWarnings();
@@ -258,7 +267,7 @@ static int try_qpdf_repair(const uint8_t* input, int64_t inputLen, uint8_t** out
 static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, int32_t flags,
                                 std::string& errorMsg) {
     // Keep the owner-only staging handle open and hand it to qpdf so the bytes
-    // are written through the exact inode we secured at 0600. Reopening it by
+    // are written through the exact inode secured at 0600. Reopening it by
     // name (setOutputFilename) would let another principal in a writable
     // directory swap the entry before qpdf opens it.
     std::string staging;
@@ -273,7 +282,7 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
             pdf.processFile(inputPath);
 
             QPDFWriter writer(pdf);
-            // qpdf writes to our fd and leaves closure to us (close_file=false).
+            // qpdf writes to the fd and leaves closure to the caller (close_file=false).
             writer.setOutputFile(staging.c_str(), probe, false);
 
             if (flags & JPDFIUM_REPAIR_NORMALIZE_XREF) {
@@ -285,6 +294,7 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
                 writer.forcePDFVersion("1.4");
             }
 
+            jpdfium_qpdf_internal::WriterLock lock{-1};
             writer.write();
             const bool closed = std::fclose(probe) == 0;
             probe = nullptr;
@@ -494,11 +504,23 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
         os << "\"xref_valid\":false,";
         os << "\"trailer_valid\":false,";
         os << "\"issues\":[{\"message\":\"" << escaped << "\"}]";
+    } catch (...) {
+        // Non-QPDF exceptions (bad_alloc, std::exception from qpdf internals) must not cross the FFI boundary either.
+        os.str("");
+        os.clear();
+        os << "{";
+        os << "\"status\":\"fatal\",";
+        os << "\"warning_count\":0,";
+        os << "\"page_count\":0,";
+        os << "\"xref_valid\":false,";
+        os << "\"trailer_valid\":false,";
+        os << "\"issues\":[{\"message\":\"inspect failed with unknown error\"}]";
     }
 
     os << "}";
 
     *diagnosticJson = strdup(os.str().c_str());
+    if (!*diagnosticJson) return JPDFIUM_ERR_NATIVE;
     return 0;
 }
 
