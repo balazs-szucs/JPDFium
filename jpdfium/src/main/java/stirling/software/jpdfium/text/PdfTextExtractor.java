@@ -10,7 +10,12 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * High-level structured text extraction from PDF documents.
@@ -70,6 +75,18 @@ public final class PdfTextExtractor {
             results.add(extractPage(doc, i));
         }
         return results;
+    }
+
+    /* Extracts every page, then strips running heads/feet (repeated header/footer furniture) via {@link RunningHeadDetector}. Opt-in only: {@link #extractAll} remains faithful and never removes lines. Page size is taken from page 0, so this assumes a uniform page size. */
+    public static List<PageText> extractAllWithoutRunningHeads(PdfDocument doc) {
+        List<PageText> pages = extractAll(doc);
+        if (pages.size() < 2) return pages;
+        try (PdfPage first = doc.page(0)) {
+            var size = first.size();
+            return RunningHeadDetector.strip(pages, size.width(), size.height());
+        } catch (RuntimeException _) {
+            return pages;
+        }
     }
 
     /**
@@ -320,27 +337,207 @@ public final class PdfTextExtractor {
         return json.substring(start, end);
     }
 
+    private record Row(List<TextChar> chars, float minX, float maxX, float y, int firstSeen) {}
+
+    private record Gutter(float left, float right) {}
+
     static List<TextLine> buildLines(List<TextChar> characters) {
         if (characters.isEmpty()) return List.of();
 
-        List<TextLine> lines = new ArrayList<>();
-        List<TextChar> currentLineChars = new ArrayList<>();
-        float currentLineY = characters.getFirst().y();
-        float lineThreshold = characters.getFirst().height() * 0.5f;
-
-        for (TextChar textChar : characters) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
-                lines.add(buildLine(currentLineChars));
-                currentLineChars.clear();
-                lineThreshold = textChar.height() * 0.5f;
-            }
-            currentLineChars.add(textChar);
-            currentLineY = textChar.y();
+        Map<TextChar, Integer> seen = new IdentityHashMap<>();
+        for (int i = 0; i < characters.size(); i++) {
+            seen.put(characters.get(i), i);
         }
 
-        lines.add(buildLine(currentLineChars));
+        List<TextChar> byY = new ArrayList<>(characters);
+        byY.sort(Comparator.comparingDouble(TextChar::y));
 
+        List<Row> rows = new ArrayList<>();
+        List<TextChar> current = new ArrayList<>();
+        TextChar previous = null;
+        for (TextChar textChar : byY) {
+            if (previous != null && textChar.y() - previous.y() > previous.height() * 0.5f) {
+                rows.add(row(current, seen));
+                current = new ArrayList<>();
+            }
+            current.add(textChar);
+            previous = textChar;
+        }
+        if (!current.isEmpty()) {
+            rows.add(row(current, seen));
+        }
+
+        Gutter gutter = rows.size() > 400 ? null : findGutter(rows, characters);
+        if (gutter == null) {
+            rows.sort(Comparator.comparingInt(Row::firstSeen));
+            List<TextLine> lines = new ArrayList<>(rows.size());
+            for (Row row : rows) {
+                List<TextChar> ordered = new ArrayList<>(row.chars());
+                ordered.sort(Comparator.comparingInt(seen::get));
+                lines.add(buildLine(ordered));
+            }
+            return lines;
+        }
+        return columnOrder(rows, gutter, seen);
+    }
+
+    private static Row row(List<TextChar> chars, Map<TextChar, Integer> seen) {
+        float minX = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        int firstSeen = Integer.MAX_VALUE;
+        for (TextChar textChar : chars) {
+            minX = Math.min(minX, textChar.x());
+            maxX = Math.max(maxX, textChar.x() + textChar.width());
+            firstSeen = Math.min(firstSeen, seen.get(textChar));
+        }
+        return new Row(chars, minX, maxX, chars.getFirst().y(), firstSeen);
+    }
+
+    // The widest vertical strip that no character sits in, with at least three rows worth of text on each side. A row drawn across the strip (a running head over two columns) does not disqualify it; such rows stay full width between the column segments they bound.
+    private static Gutter findGutter(List<Row> rows, List<TextChar> characters) {
+        double[] heights = characters.stream().map(TextChar::height).sorted().mapToDouble(Float::doubleValue).toArray();
+        float medianHeight = heights.length == 0 ? 0f : (float) heights[heights.length / 2];
+        float minWidth = Math.max(5f, 0.8f * medianHeight);
+
+        List<Gutter> candidates = new ArrayList<>();
+        for (Row a : rows) {
+            for (Row b : rows) {
+                if (b.minX() - a.maxX() >= minWidth) {
+                    candidates.add(new Gutter(a.maxX(), b.minX()));
+                }
+            }
+        }
+        for (Row row : rows) {
+            List<TextChar> ordered = new ArrayList<>(row.chars());
+            ordered.sort(Comparator.comparingDouble(TextChar::x));
+            for (int i = 1; i < ordered.size(); i++) {
+                float gapLeft = ordered.get(i - 1).x() + ordered.get(i - 1).width();
+                float gapRight = ordered.get(i).x();
+                if (gapRight - gapLeft >= minWidth) {
+                    candidates.add(new Gutter(gapLeft, gapRight));
+                }
+            }
+        }
+        candidates.sort(Comparator.comparingDouble((Gutter g) -> g.right() - g.left()).reversed());
+
+        Set<Long> tried = new HashSet<>();
+        for (Gutter gutter : candidates) {
+            long key = ((long) Float.floatToIntBits(gutter.left()) << 32) | Float.floatToIntBits(gutter.right()) & 0xffffffffL;
+            if (!tried.add(key)) {
+                continue;
+            }
+            int left = 0;
+            int right = 0;
+            int both = 0;
+            int crossing = 0;
+            for (Row row : rows) {
+                boolean inStrip = false;
+                boolean before = false;
+                boolean after = false;
+                for (TextChar textChar : row.chars()) {
+                    float charRight = textChar.x() + textChar.width();
+                    if (textChar.x() < gutter.right() && charRight > gutter.left()) {
+                        inStrip = true;
+                    } else if (charRight <= gutter.left()) {
+                        before = true;
+                    } else if (textChar.x() >= gutter.right()) {
+                        after = true;
+                    }
+                }
+                if (inStrip) {
+                    crossing++;
+                } else if (before && after) {
+                    both++;
+                } else if (before) {
+                    left++;
+                } else if (after) {
+                    right++;
+                }
+            }
+            int leftSide = left + both;
+            int rightSide = right + both;
+            int placed = left + right + both;
+            if (leftSide >= 3 && rightSide >= 3 && placed * 5 >= rows.size() * 3 && crossing * 4 <= rows.size()) {
+                return gutter;
+            }
+        }
+        return null;
+    }
+
+    private static List<TextLine> columnOrder(List<Row> rows, Gutter gutter, Map<TextChar, Integer> seen) {
+        List<Row> byFirstSeen = new ArrayList<>(rows);
+        byFirstSeen.sort(Comparator.comparingInt(Row::firstSeen));
+        int rising = 0;
+        int falling = 0;
+        for (int i = 1; i < byFirstSeen.size(); i++) {
+            float delta = byFirstSeen.get(i).y() - byFirstSeen.get(i - 1).y();
+            if (delta > 0) {
+                rising++;
+            } else if (delta < 0) {
+                falling++;
+            }
+        }
+        float direction = rising >= falling ? 1f : -1f;
+        Comparator<Row> reading = Comparator.comparingDouble(row -> row.y() * direction);
+
+        List<Row> crossing = new ArrayList<>();
+        List<Row> placed = new ArrayList<>();
+        for (Row row : rows) {
+            boolean inStrip = false;
+            for (TextChar textChar : row.chars()) {
+                if (textChar.x() < gutter.right() && textChar.x() + textChar.width() > gutter.left()) {
+                    inStrip = true;
+                    break;
+                }
+            }
+            (inStrip ? crossing : placed).add(row);
+        }
+        crossing.sort(reading);
+
+        List<TextLine> lines = new ArrayList<>();
+        for (int s = 0; s <= crossing.size(); s++) {
+            float from = s == 0 ? Float.NEGATIVE_INFINITY : crossing.get(s - 1).y() * direction;
+            float to = s == crossing.size() ? Float.POSITIVE_INFINITY : crossing.get(s).y() * direction;
+            List<Row> segment = new ArrayList<>();
+            for (Row row : placed) {
+                float key = row.y() * direction;
+                if (key > from && key < to) {
+                    segment.add(row);
+                }
+            }
+            segment.sort(reading);
+            for (Row row : segment) {
+                List<TextChar> leftChars = side(row, gutter, true, seen);
+                if (!leftChars.isEmpty()) {
+                    lines.add(buildLine(leftChars));
+                }
+            }
+            for (Row row : segment) {
+                List<TextChar> rightChars = side(row, gutter, false, seen);
+                if (!rightChars.isEmpty()) {
+                    lines.add(buildLine(rightChars));
+                }
+            }
+            if (s < crossing.size()) {
+                List<TextChar> ordered = new ArrayList<>(crossing.get(s).chars());
+                ordered.sort(Comparator.comparingInt(seen::get));
+                lines.add(buildLine(ordered));
+            }
+        }
         return lines;
+    }
+
+    private static List<TextChar> side(Row row, Gutter gutter, boolean leftSide, Map<TextChar, Integer> seen) {
+        List<TextChar> chars = new ArrayList<>();
+        for (TextChar textChar : row.chars()) {
+            boolean before = textChar.x() + textChar.width() <= gutter.left();
+            boolean after = textChar.x() >= gutter.right();
+            if (leftSide ? before : after) {
+                chars.add(textChar);
+            }
+        }
+        chars.sort(Comparator.comparingInt(seen::get));
+        return chars;
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {
