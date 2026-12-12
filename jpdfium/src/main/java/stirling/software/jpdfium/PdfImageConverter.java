@@ -373,6 +373,7 @@ public final class PdfImageConverter {
      * Internal implementation for images to PDF conversion.
      */
     private static PdfDocument imagesToPdfInternal(List<BufferedImage> images, ImageToPdfOptions options) {
+        if (images == null) throw new IllegalArgumentException("images must not be null");
         if (images.isEmpty()) {
             throw new IllegalArgumentException("At least one image is required");
         }

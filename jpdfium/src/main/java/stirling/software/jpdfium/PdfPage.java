@@ -392,9 +392,11 @@ public final class PdfPage implements AutoCloseable {
      * @param flags        PDFium render flags
      */
     public void renderInto(MemorySegment targetBitmap, int width, int height, int flags) {
-        ensureOpen();
-        JpdfiumLib.checkRenderIntoArgs(targetBitmap, width, height);
-        JpdfiumLib.renderPageIntoSegment(rawPageSegment, targetBitmap, width, height, flags);
+        synchronized (this) {
+            ensureOpen();
+            JpdfiumLib.checkRenderIntoArgs(targetBitmap, width, height);
+            JpdfiumLib.renderPageIntoSegment(rawPageSegment, targetBitmap, width, height, flags);
+        }
     }
 
     /**
@@ -760,7 +762,13 @@ public final class PdfPage implements AutoCloseable {
      * @return extracted plain text from the page
      */
     public String extractText() {
-        ensureOpen();
+        synchronized (this) {
+            ensureOpen();
+            return extractTextLocked();
+        }
+    }
+
+    private String extractTextLocked() {
         if (TextPageBindings.FPDFText_LoadPage == null) {
             return "";
         }
@@ -1245,8 +1253,10 @@ public final class PdfPage implements AutoCloseable {
      * @return {@link PageBoxes} containing MediaBox, CropBox, BleedBox, TrimBox, and ArtBox
      */
     public PageBoxes boxes() {
-        ensureOpen();
-        return PdfPageBoxes.getAll(rawPageSegment);
+        synchronized (this) {
+            ensureOpen();
+            return PdfPageBoxes.getAll(rawPageSegment);
+        }
     }
 
     /**
@@ -1275,12 +1285,14 @@ public final class PdfPage implements AutoCloseable {
      * Get the rotation of this page (0=0, 1=90, 2=180, 3=270 degrees).
      */
     public int rotation() {
-        ensureOpen();
-        try {
-            return (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPageSegment);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            return 0;
+        synchronized (this) {
+            ensureOpen();
+            try {
+                return (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPageSegment);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return 0;
+            }
         }
     }
 
@@ -1288,30 +1300,40 @@ public final class PdfPage implements AutoCloseable {
      * Get the CropBox of this page.
      */
     public Optional<Rect> getCropBox() {
-        ensureOpen();
-        Optional<Rect> direct = PdfPageBoxes.getCropBox(rawPageSegment);
-        if (direct.isPresent()) {
-            return direct;
+        synchronized (this) {
+            ensureOpen();
+            Optional<Rect> direct = PdfPageBoxes.getCropBox(rawPageSegment);
+            if (direct.isPresent()) {
+                return direct;
+            }
+            if (ownerDoc != null) {
+                return ownerDoc.getPageBoxes(pageIndex).cropBox();
+            }
+            return Optional.empty();
         }
-        if (ownerDoc != null) {
-            return ownerDoc.getPageBoxes(pageIndex).cropBox();
-        }
-        return Optional.empty();
     }
 
     /**
      * Set the CropBox of this page.
      */
     public void setCropBox(Rect box) {
-        ensureOpen();
-        PdfPageBoxes.setCropBox(rawPageSegment, box);
-        ownerDoc.markContentModified();
+        synchronized (this) {
+            ensureOpen();
+            PdfPageBoxes.setCropBox(rawPageSegment, box);
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
      * Get the MediaBox of this page.
      */
     public Rect getMediaBox() {
+        synchronized (this) {
+            return getMediaBoxLocked();
+        }
+    }
+
+    private Rect getMediaBoxLocked() {
         ensureOpen();
         Optional<Rect> direct = PdfPageBoxes.getMediaBox(rawPageSegment);
         if (direct.isPresent()) {
@@ -1337,60 +1359,74 @@ public final class PdfPage implements AutoCloseable {
      * Set the MediaBox of this page.
      */
     public void setMediaBox(Rect box) {
-        ensureOpen();
-        PdfPageBoxes.setMediaBox(rawPageSegment, box);
-        ownerDoc.markContentModified();
+        synchronized (this) {
+            ensureOpen();
+            PdfPageBoxes.setMediaBox(rawPageSegment, box);
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
      * Get the BleedBox of this page, if set.
      */
     public Optional<Rect> getBleedBox() {
-        ensureOpen();
-        return PdfPageBoxes.getBleedBox(rawPageSegment);
+        synchronized (this) {
+            ensureOpen();
+            return PdfPageBoxes.getBleedBox(rawPageSegment);
+        }
     }
 
     /**
      * Set the BleedBox of this page.
      */
     public void setBleedBox(Rect box) {
-        ensureOpen();
-        PdfPageBoxes.setBleedBox(rawPageSegment, box);
-        ownerDoc.markContentModified();
+        synchronized (this) {
+            ensureOpen();
+            PdfPageBoxes.setBleedBox(rawPageSegment, box);
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
      * Get the TrimBox of this page, if set.
      */
     public Optional<Rect> getTrimBox() {
-        ensureOpen();
-        return PdfPageBoxes.getTrimBox(rawPageSegment);
+        synchronized (this) {
+            ensureOpen();
+            return PdfPageBoxes.getTrimBox(rawPageSegment);
+        }
     }
 
     /**
      * Set the TrimBox of this page.
      */
     public void setTrimBox(Rect box) {
-        ensureOpen();
-        PdfPageBoxes.setTrimBox(rawPageSegment, box);
-        ownerDoc.markContentModified();
+        synchronized (this) {
+            ensureOpen();
+            PdfPageBoxes.setTrimBox(rawPageSegment, box);
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
      * Get the ArtBox of this page, if set.
      */
     public Optional<Rect> getArtBox() {
-        ensureOpen();
-        return PdfPageBoxes.getArtBox(rawPageSegment);
+        synchronized (this) {
+            ensureOpen();
+            return PdfPageBoxes.getArtBox(rawPageSegment);
+        }
     }
 
     /**
      * Set the ArtBox of this page.
      */
     public void setArtBox(Rect box) {
-        ensureOpen();
-        PdfPageBoxes.setArtBox(rawPageSegment, box);
-        ownerDoc.markContentModified();
+        synchronized (this) {
+            ensureOpen();
+            PdfPageBoxes.setArtBox(rawPageSegment, box);
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
@@ -1398,6 +1434,12 @@ public final class PdfPage implements AutoCloseable {
      * Defaults to 1.0 (72 points per inch) per PDF specification.
      */
     public float getUserUnit() {
+        synchronized (this) {
+            return getUserUnitLocked();
+        }
+    }
+
+    private float getUserUnitLocked() {
         ensureOpen();
         MethodHandle getUnit = EmbedPdfDocumentBindings.EPDF_GetPageUserUnitByIndex;
         if (getUnit != null) {
@@ -1423,6 +1465,12 @@ public final class PdfPage implements AutoCloseable {
      * @return true if redaction succeeded
      */
     public boolean redactInRect(Rect rect, boolean recurseForms, boolean drawBlackBoxes) {
+        synchronized (this) {
+            return redactInRectLocked(rect, recurseForms, drawBlackBoxes);
+        }
+    }
+
+    private boolean redactInRectLocked(Rect rect, boolean recurseForms, boolean drawBlackBoxes) {
         ensureOpen();
         if (rect == null) throw new IllegalArgumentException("rect must not be null");
         MethodHandle redactHandle = EmbedPdfTextBindings.EPDFText_RedactInRect;
@@ -1472,8 +1520,10 @@ public final class PdfPage implements AutoCloseable {
      * @return count of non-redact annotations removed as a side effect
      */
     public int applyRedaction(int annotIndex) {
-        ensureOpen();
-        return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        synchronized (this) {
+            ensureOpen();
+            return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        }
     }
 
     /**
@@ -1482,8 +1532,10 @@ public final class PdfPage implements AutoCloseable {
      * @return true if any redactions were applied
      */
     public boolean applyRedactions() {
-        ensureOpen();
-        return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        synchronized (this) {
+            ensureOpen();
+            return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        }
     }
 
     /**
