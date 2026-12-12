@@ -13,7 +13,6 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.io.ByteArrayOutputStream;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
-import stirling.software.jpdfium.exception.PdfCorruptException;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -54,7 +53,10 @@ class RenderBoundsTest {
         byte[] pdf = hugePagePdf();
         try (PdfDocument doc = PdfDocument.open(pdf)) {
             try (PdfPage page = doc.page(0)) {
-                assertThrows(PdfCorruptException.class, () -> page.renderAt(300));
+                // Refused Java-side against the hard ceiling, before any allocation is
+                // sized; previously this surfaced only as a native refusal.
+                JPDFiumException e = assertThrows(JPDFiumException.class, () -> page.renderAt(300));
+                assertTrue(e.getMessage().contains("ceiling"), e.getMessage());
             }
         }
     }

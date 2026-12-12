@@ -235,13 +235,17 @@ public final class PdfRenderer {
             }
         }
         // Same budget as single-page renders; fail loudly instead of OOM in allocation.
-        long maxPixels = JpdfiumLib.maxRenderPixels();
-        long totalPixels = maxW * totalH;
-        if (maxPixels > 0 && totalPixels > maxPixels) {
+        // The hard ceiling applies even with jpdfium.maxRenderPixels=0: without it the
+        // product below wraps int and the stitch canvas allocation overflows
+        // (measured: NegativeArraySizeException on a 5000-page document).
+        long maxPixels = JpdfiumLib.renderPixelCap();
+        if (maxW > 0 && totalH > maxPixels / maxW) {
             throw new JPDFiumException(String.format(
-                    "refusing to stitch %dx%d pixels - exceeds jpdfium.maxRenderPixels=%d. "
-                            + "Reduce the DPI or raise -Djpdfium.maxRenderPixels (0 disables the bound)",
-                    maxW, totalH, maxPixels));
+                    "refusing to stitch %dx%d pixels - exceeds the render ceiling of %d pixels "
+                            + "(jpdfium.maxRenderPixels, hard ceiling %d). "
+                            + "Reduce the DPI or raise -Djpdfium.maxRenderPixels "
+                            + "(0 disables the bound below the hard ceiling)",
+                    maxW, totalH, maxPixels, JpdfiumLib.HARD_MAX_RENDER_PIXELS));
         }
         if (totalH > Integer.MAX_VALUE) {
             throw new JPDFiumException(
