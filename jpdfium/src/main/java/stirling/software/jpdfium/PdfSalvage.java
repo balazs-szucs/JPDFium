@@ -33,6 +33,10 @@ final class PdfSalvage {
     private static final Pattern CATALOG_TYPE = Pattern.compile("/Type\\s*/Catalog(?![A-Za-z])");
     private static final Pattern STANDARD_FILTER = Pattern.compile("/Filter\\s*/Standard(?![A-Za-z0-9])");
 
+    /** A signature dictionary announces itself with a four-integer /ByteRange array. */
+    private static final Pattern SIGNATURE_BYTE_RANGE =
+            Pattern.compile("/ByteRange\\s*\\[\\s*\\d+\\s+\\d+\\s+\\d+\\s+\\d+\\s*\\]");
+
     /** Object numbers at or above this bound are treated as scan accidents, not objects. */
     private static final int MAX_OBJECT_NUMBER = 8_000_000;
     private static final Pattern TRAILER_REF =
@@ -48,7 +52,8 @@ final class PdfSalvage {
 
     /**
      * Returns rebuilt bytes with a synthesised xref section and trailer, or
-     * {@code null} when no catalog object can be located.
+     * {@code null} when no catalog object can be located, or when the file is
+     * both signed (/ByteRange present) and encrypted (see the guard below).
      */
     static byte[] rebuild(byte[] data) {
         if (data == null || data.length < 8) {
@@ -98,6 +103,15 @@ final class PdfSalvage {
                 int endstream = text.indexOf("endstream", streamKw);
                 skipUntil = endstream == -1 ? bodyEnd : endstream + "endstream".length();
             }
+        }
+        if (SIGNATURE_BYTE_RANGE.matcher(text).find()
+                && (encryptCandidate != null || text.contains("/Encrypt"))) {
+            // Signed+encrypted: the rebuilt xref/trailer appended below sits outside
+            // the signature's /ByteRange coverage, so opening the result would
+            // present a document whose seal no longer covers the file; dropping
+            // /Encrypt instead would open still-encrypted strings as garble.
+            // Refuse the rebuild so callers rethrow the original typed failure.
+            return null;
         }
         if (catalog == null || objects.isEmpty()) {
             return null;
