@@ -33,6 +33,7 @@ public final class CompressOptions {
     private final boolean removeMetadata;
     private final PreservationMode preservationMode;
     private final ProcessingMode processingMode;
+    private final boolean compressCatalogMetadata;
     private final boolean useZopfliDeflate;  // Rust: zopfli post-processing pass
     private final int zopfliIterations;      // Rust: zopfli iteration count
     private final int zopfliMaxInputBytes;   // Rust: skip zopfli above this size, 0 = unlimited
@@ -51,6 +52,7 @@ public final class CompressOptions {
         this.removeMetadata = b.removeMetadata;
         this.preservationMode = b.preservationMode;
         this.processingMode = b.processingMode;
+        this.compressCatalogMetadata = b.compressCatalogMetadata;
         this.useZopfliDeflate = b.useZopfliDeflate;
         this.zopfliIterations = b.zopfliIterations;
         this.zopfliMaxInputBytes = b.zopfliMaxInputBytes;
@@ -123,6 +125,17 @@ public final class CompressOptions {
      */
     public boolean useZopfliDeflate() { return useZopfliDeflate; }
     /**
+     * Whether to FlateDecode-compress the document-level catalog {@code /Metadata}
+     * (XMP) stream. Both PDFium saves and qpdf deliberately leave that stream
+     * stored, so a large XMP packet otherwise survives every pass uncompressed.
+     * The decoded packet is preserved byte-for-byte; the pass rewrites the
+     * document compactly and is adopted only when smaller and reopen-validated.
+     * Skipped for PDF/A claims, signed and encrypted documents. The threshold
+     * is a saving of at least 1 KiB and 25%, so typical small packets stay in
+     * plain text. Default: {@code false}; the {@code LOSSLESS} preset sets it.
+     */
+    public boolean compressCatalogMetadata() { return compressCatalogMetadata; }
+    /**
      * Number of zopfli iterations for the DEFLATE recompression pass.
      * Higher values produce smaller output at the cost of more CPU time.
      * Typical values: 5 (fast), 15 (default), 100 (maximum quality).
@@ -166,6 +179,7 @@ public final class CompressOptions {
         private boolean removeMetadata;
         private PreservationMode preservationMode = PreservationMode.VISUALLY_CONSTRAINED;
         private ProcessingMode processingMode = ProcessingMode.DEFAULT;
+        private boolean compressCatalogMetadata;
         private boolean useZopfliDeflate;
         private int zopfliIterations = 15;
         private int zopfliMaxInputBytes;
@@ -261,12 +275,23 @@ public final class CompressOptions {
             this.removeMetadata = preset.removeMetadata();
             this.preservationMode = preset.preservationMode();
             this.useZopfliDeflate = preset.useZopfliDeflate();
+            this.compressCatalogMetadata = preset == CompressPreset.LOSSLESS;
             return this;
         }
 
         /** Set processing mode for batch operations (streaming, parallel, or both). */
         public Builder processingMode(ProcessingMode mode) {
             this.processingMode = mode;
+            return this;
+        }
+
+        /**
+         * Enable FlateDecode compression of the catalog {@code /Metadata} stream
+         * (see {@link CompressOptions#compressCatalogMetadata()}). Default:
+         * {@code false}, except the {@code LOSSLESS} preset which enables it.
+         */
+        public Builder compressCatalogMetadata(boolean v) {
+            this.compressCatalogMetadata = v;
             return this;
         }
 
