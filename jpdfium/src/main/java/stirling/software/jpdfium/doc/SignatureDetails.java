@@ -14,7 +14,12 @@ import java.util.Optional;
  * @param coverage            0 = whole revision, 1 = partial, 2 = malformed
  * @param revisionIndex       revision the signature seals, -1 unless coverage is whole
  * @param byteRange           the four /ByteRange integers, or null when absent
- * @param docMdpPermission    DocMDP permission (1..3), 0 when none
+ * @param docMdpPermission    DocMDP permission (1..3); 2 when a DocMDP
+ *                            transform exists without /P; 0 when there is
+ *                            no readable DocMDP transform (absent, or its
+ *                            /P or /Reference garbled) -- combine with
+ *                            {@code catalogCertification} before concluding
+ *                            that no certification transform exists
  * @param catalogCertification whether /Perms /DocMDP points at this signature
  * @param revisionChainValid  whether the document's revision chain was valid
  * @param filter              /Filter text

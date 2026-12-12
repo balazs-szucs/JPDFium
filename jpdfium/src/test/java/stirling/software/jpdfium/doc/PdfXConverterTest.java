@@ -826,6 +826,97 @@ class PdfXConverterTest {
                 "refusal must name the signature: " + refused.getMessage());
     }
 
+    /**
+     * Hand-built PDF whose signature dictionary carries the given raw
+     * /ByteRange array text. When {@code referenced} is set the dictionary
+     * is the /V of an AcroForm signature field; otherwise it is an orphan
+     * no widget references.
+     */
+    private static byte[] pdfWithSignatureDictionary(String byteRangeArray, boolean referenced) {
+        String catalog = referenced
+                ? "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> >>"
+                : "<< /Type /Catalog /Pages 2 0 R >>";
+        String[] objects = referenced
+                ? new String[] {
+                    catalog,
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+                    "<< /FT /Sig /T (Signature1) /Type /Annot /Subtype /Widget "
+                            + "/Rect [0 0 100 30] /P 3 0 R /V 5 0 R >>",
+                    "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached "
+                            + "/ByteRange " + byteRangeArray + " /Contents (deadbeef) >>",
+                }
+                : new String[] {
+                    catalog,
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+                    "<< /Type /Sig /ByteRange " + byteRangeArray + " /Contents (deadbeef) >>",
+                };
+        StringBuilder out = new StringBuilder("%PDF-1.4\n");
+        int[] offsets = new int[objects.length + 1];
+        for (int i = 0; i < objects.length; i++) {
+            offsets[i + 1] = out.length();
+            out.append(i + 1).append(" 0 obj\n").append(objects[i]).append("\nendobj\n");
+        }
+        int xrefPos = out.length();
+        out.append("xref\n0 ").append(offsets.length).append("\n0000000000 65535 f \n");
+        for (int i = 1; i < offsets.length; i++) {
+            out.append(String.format("%010d 00000 n \n", offsets[i]));
+        }
+        out.append("trailer\n<< /Size ").append(offsets.length)
+                .append(" /Root 1 0 R >>\nstartxref\n").append(xrefPos).append("\n%%EOF\n");
+        return out.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static PdfXOptions pdfXOptionsForSignatureTest() {
+        return PdfXOptions.builder()
+                .standard(PdfXStandard.PDF_X_4)
+                .useCompactCmyk()
+                .title("Garbled ByteRange")
+                .build();
+    }
+
+    /**
+     * A negative /ByteRange integer leaves the signature field signed but
+     * with no parseable byte range. The conversion must still refuse:
+     * treating the field as unsigned would rewrite a signed document.
+     */
+    @Test
+    void negativeByteRangeSignedFieldRefusesConversion() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        byte[] input = pdfWithSignatureDictionary("[-1 100 200 50]", true);
+        JPDFiumException refused = assertThrows(JPDFiumException.class,
+                () -> PdfXConverter.applyMetadata(input, pdfXOptionsForSignatureTest()));
+        assertTrue(refused.getMessage().contains("signature"),
+                "refusal must name the signature: " + refused.getMessage());
+    }
+
+    /** Same garbled-range field, refused on the PdfDocument path too. */
+    @Test
+    void truncatedByteRangeSignedFieldRefusesConversionOnDocumentPath() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        byte[] input = pdfWithSignatureDictionary("[0 100 200]", true);
+        PdfXOptions options = pdfXOptionsForSignatureTest();
+        JPDFiumException refused;
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            refused = assertThrows(JPDFiumException.class,
+                    () -> PdfXConverter.applyMetadata(doc, options));
+        }
+        assertTrue(refused.getMessage().contains("signature"),
+                "refusal must name the signature: " + refused.getMessage());
+    }
+
+    /** An orphan dictionary with a garbled (real-valued) range is refused by the raw scan. */
+    @Test
+    void orphanRealValuedByteRangeRefusesConversion() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        byte[] input = pdfWithSignatureDictionary("[0.0 100 200 50]", false);
+        JPDFiumException refused = assertThrows(JPDFiumException.class,
+                () -> PdfXConverter.applyMetadata(input, pdfXOptionsForSignatureTest()));
+        assertTrue(refused.getMessage().contains("signature"),
+                "refusal must name the signature: " + refused.getMessage());
+    }
+
     @Test
     void markerTextIsNotTreatedAsSignature() throws Exception {
         assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
