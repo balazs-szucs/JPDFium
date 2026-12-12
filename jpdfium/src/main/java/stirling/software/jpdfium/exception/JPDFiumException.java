@@ -6,6 +6,9 @@ public class JPDFiumException extends RuntimeException {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    /** Native code {@code JPDFIUM_ERR_NOT_FOUND} (-4): feature/symbol unavailable in this bridge build. */
+    public static final int NOT_FOUND = -4;
+
     /** Native code {@code JPDFIUM_ERR_REDACTED_SAVE} (-5). */
     public static final int REDACTED_SAVE = -5;
 
@@ -49,6 +52,11 @@ public class JPDFiumException extends RuntimeException {
     /** The native {@code JPDFIUM_ERR_*} code, or 0 when not applicable. */
     public int nativeCode() {
         return nativeCode;
+    }
+
+    /** True when the requested feature is not available in this native bridge build. */
+    public boolean isNotFound() {
+        return nativeCode == NOT_FOUND;
     }
 
     /** True when an incremental save was refused after content redaction. */

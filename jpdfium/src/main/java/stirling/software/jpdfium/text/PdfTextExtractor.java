@@ -72,6 +72,167 @@ public final class PdfTextExtractor {
         return results;
     }
 
+    public static PageText extractPageIncludingActualText(PdfDocument doc, int pageIndex) {
+        PageText nativePage = extractPage(doc, pageIndex);
+        ActualTextRecovery recovery = recoveryFor(doc);
+        if (recovery == null) return nativePage;
+        try {
+            return mergeSynthetic(nativePage, recovery.syntheticChars(pageIndex));
+        } catch (RuntimeException _) {
+            return nativePage;
+        }
+    }
+
+    public static List<PageText> extractAllIncludingActualText(PdfDocument doc) {
+        ActualTextRecovery recovery = recoveryFor(doc);
+        List<PageText> results = new ArrayList<>();
+        for (int i = 0; i < doc.pageCount(); i++) {
+            PageText nativePage = extractPage(doc, i);
+            if (recovery == null) {
+                results.add(nativePage);
+                continue;
+            }
+            try {
+                results.add(mergeSynthetic(nativePage, recovery.syntheticChars(i)));
+            } catch (RuntimeException _) {
+                results.add(nativePage);
+            }
+        }
+        return results;
+    }
+
+    public static PageText extractPageIncludingAnnotations(PdfDocument doc, int pageIndex) {
+        PageText nativePage = extractPage(doc, pageIndex);
+        byte[] bytes = sourceBytesIfUnmodified(doc);
+        if (bytes == null) return nativePage;
+        try {
+            var recovery = new AnnotationTextRecovery(PdfRawObjects.parse(bytes));
+            return mergeSynthetic(nativePage, annotationChars(doc, pageIndex, recovery));
+        } catch (RuntimeException _) {
+            return nativePage;
+        }
+    }
+
+    public static List<PageText> extractAllIncludingAnnotations(PdfDocument doc) {
+        byte[] bytes = sourceBytesIfUnmodified(doc);
+        AnnotationTextRecovery recovery = bytes == null ? null
+                : new AnnotationTextRecovery(PdfRawObjects.parse(bytes));
+        List<PageText> results = new ArrayList<>();
+        for (int i = 0; i < doc.pageCount(); i++) {
+            PageText nativePage = extractPage(doc, i);
+            if (recovery == null) {
+                results.add(nativePage);
+                continue;
+            }
+            try {
+                results.add(mergeSynthetic(nativePage, annotationChars(doc, i, recovery)));
+            } catch (RuntimeException _) {
+                results.add(nativePage);
+            }
+        }
+        return results;
+    }
+
+    public static PageText extractPageIncludingActualTextAndAnnotations(PdfDocument doc, int pageIndex) {
+        PageText nativePage = extractPage(doc, pageIndex);
+        byte[] bytes = sourceBytesIfUnmodified(doc);
+        if (bytes == null) return nativePage;
+        List<TextChar> synthetic = new ArrayList<>();
+        try {
+            PdfRawObjects objects = PdfRawObjects.parse(bytes);
+            synthetic.addAll(ActualTextRecovery.fromObjects(objects).syntheticChars(pageIndex));
+            synthetic.addAll(annotationChars(doc, pageIndex, new AnnotationTextRecovery(objects)));
+        } catch (RuntimeException _) {
+            return nativePage;
+        }
+        return mergeSynthetic(nativePage, synthetic);
+    }
+
+    public static List<PageText> extractAllIncludingActualTextAndAnnotations(PdfDocument doc) {
+        byte[] bytes = sourceBytesIfUnmodified(doc);
+        PdfRawObjects objects = bytes == null ? null : PdfRawObjects.parse(bytes);
+        ActualTextRecovery actual = objects == null ? null : ActualTextRecovery.fromObjects(objects);
+        AnnotationTextRecovery annotations = objects == null ? null
+                : new AnnotationTextRecovery(objects);
+        List<PageText> results = new ArrayList<>();
+        for (int i = 0; i < doc.pageCount(); i++) {
+            PageText nativePage = extractPage(doc, i);
+            if (actual == null) {
+                results.add(nativePage);
+                continue;
+            }
+            try {
+                List<TextChar> synthetic = new ArrayList<>(actual.syntheticChars(i));
+                synthetic.addAll(annotationChars(doc, i, annotations));
+                results.add(mergeSynthetic(nativePage, synthetic));
+            } catch (RuntimeException _) {
+                results.add(nativePage);
+            }
+        }
+        return results;
+    }
+
+    private static List<TextChar> annotationChars(PdfDocument doc, int pageIndex,
+                                                  AnnotationTextRecovery recovery) {
+        try (PdfPage page = doc.page(pageIndex)) {
+            return recovery.syntheticChars(page.rawHandleForRead(), pageIndex);
+        }
+    }
+
+    private static ActualTextRecovery recoveryFor(PdfDocument doc) {
+        byte[] bytes = sourceBytesIfUnmodified(doc);
+        return bytes == null ? null : ActualTextRecovery.parse(bytes);
+    }
+
+    private static byte[] sourceBytesIfUnmodified(PdfDocument doc) {
+        try {
+            if (doc == null || doc.isContentModified() || doc.contentGeneration() != 0) return null;
+            byte[] bytes = doc.sourceBytes();
+            if (bytes == null && doc.sourcePath() != null) {
+                bytes = java.nio.file.Files.readAllBytes(doc.sourcePath());
+            }
+            return bytes;
+        } catch (Exception _) {
+            return null;
+        }
+    }
+
+    static PageText mergeSynthetic(PageText nativePage, List<TextChar> synthetic) {
+        if (synthetic == null || synthetic.isEmpty()) return nativePage;
+        List<TextChar> combined = new ArrayList<>(nativePage.chars().size() + synthetic.size());
+        combined.addAll(nativePage.chars());
+        combined.addAll(synthetic);
+        combined = readingOrder(combined);
+        List<TextChar> reindexed = new ArrayList<>(combined.size());
+        for (int i = 0; i < combined.size(); i++) {
+            TextChar c = combined.get(i);
+            reindexed.add(new TextChar(i, c.unicode(), c.x(), c.y(), c.width(), c.height(),
+                    c.fontName(), c.fontSize()));
+        }
+        return new PageText(nativePage.pageIndex(), buildLines(reindexed), reindexed);
+    }
+
+    private static List<TextChar> readingOrder(List<TextChar> chars) {
+        List<TextChar> byY = new ArrayList<>(chars);
+        byY.sort((a, b) -> Float.compare(b.y(), a.y()));
+        List<TextChar> out = new ArrayList<>(chars.size());
+        int i = 0;
+        while (i < byY.size()) {
+            float refY = byY.get(i).y();
+            float tolerance = Math.max(2f, 0.4f * byY.get(i).height());
+            int j = i + 1;
+            while (j < byY.size() && Math.abs(byY.get(j).y() - refY) <= tolerance) {
+                tolerance = Math.max(tolerance, 0.4f * byY.get(j).height());
+                j++;
+            }
+            List<TextChar> cluster = new ArrayList<>(byY.subList(i, j));
+            cluster.sort((a, b) -> Float.compare(a.x(), b.x()));
+            out.addAll(cluster);
+            i = j;
+        }
+        return out;
+    }
+
     /**
      * Extract structured text from a file path.
      *
@@ -243,41 +404,42 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            for (int i = start; i < end; i++) {
-                char c = s.charAt(i);
-                if (c == 'e' || c == 'E') {
+        // The bridge can emit scientific notation, and "-0.x" lost its sign
+        // via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
                     return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
-            }
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
-                }
-            }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            boolean negative = start < end && s.charAt(start) == '-';
-            int digitsStart = negative ? start + 1 : start;
-            int intPart = parseIntFast(s, digitsStart, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            float value = intPart + frac;
-            return negative ? -value : value;
-        } catch (NumberFormatException | IndexOutOfBoundsException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
             }
         }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
+            }
+        }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {

@@ -287,6 +287,13 @@ if(JPDFIUM_USE_PDFIUM)
     else()
         target_compile_options(jpdfium PRIVATE -Wall -Wextra -Wpedantic -Werror
                                -Wno-ignored-qualifiers)
+        # Reproducible builds: strip absolute source paths from __FILE__/
+        # debug info so identical inputs produce identical binaries anywhere.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(jpdfium PRIVATE
+                "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+                "-ffile-prefix-map=${CMAKE_BINARY_DIR}=.")
+        endif()
     endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT APPLE)
         target_compile_options(jpdfium PRIVATE -fno-gnu-unique)

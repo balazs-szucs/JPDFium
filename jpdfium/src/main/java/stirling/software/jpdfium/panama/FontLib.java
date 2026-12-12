@@ -182,8 +182,8 @@ public final class FontLib {
                 JpdfiumLib.check(JpdfiumH.jpdfium_font_get_data(page, fontIndex, ptrSeg, lenSeg), "fontGetData");
                 MemorySegment nativePtr = ptrSeg.get(ADDRESS, 0);
                 long len = lenSeg.get(JAVA_LONG, 0);
-                byte[] result = nativePtr.reinterpret(len).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(nativePtr);
+                byte[] result;
+                try { result = nativePtr.reinterpret(len).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(nativePtr); }
                 return result;
             }
         });
@@ -196,44 +196,64 @@ public final class FontLib {
                 JpdfiumLib.check(JpdfiumH.jpdfium_font_classify(
                         a.allocateFrom(JAVA_BYTE, fontData), fontData.length, ptrSeg), "fontClassify");
                 MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
+                String result;
+                try { result = FfmHelper.readNativeString(strPtr); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
                 return result;
             }
         });
     }
 
+    // These exports are unimplemented stubs returning ERR_NOT_FOUND.
+    // Treat that code as a zero result; propagate everything else.
     public static int fixToUnicode(long doc, int pageIndex) {
-        return PdfiumRuntime.execute(() -> {
-            try (Arena a = Arena.ofConfined()) {
-                MemorySegment cSeg = a.allocate(JAVA_INT);
-                JpdfiumLib.check(JpdfiumH.jpdfium_font_fix_tounicode(doc, pageIndex, cSeg), "fontFixToUnicode");
-                return cSeg.get(JAVA_INT, 0);
-            }
-        });
+        try {
+            return PdfiumRuntime.execute(() -> {
+                try (Arena a = Arena.ofConfined()) {
+                    MemorySegment cSeg = a.allocate(JAVA_INT);
+                    JpdfiumLib.check(JpdfiumH.jpdfium_font_fix_tounicode(doc, pageIndex, cSeg), "fontFixToUnicode");
+                    return cSeg.get(JAVA_INT, 0);
+                }
+            });
+        } catch (stirling.software.jpdfium.exception.JPDFiumException e) {
+            if (e.isNotFound()) return 0;
+            throw e;
+        }
     }
 
     public static int repairWidths(long doc, int pageIndex) {
-        return PdfiumRuntime.execute(() -> {
-            try (Arena a = Arena.ofConfined()) {
-                MemorySegment cSeg = a.allocate(JAVA_INT);
-                JpdfiumLib.check(JpdfiumH.jpdfium_font_repair_widths(doc, pageIndex, cSeg), "fontRepairWidths");
-                return cSeg.get(JAVA_INT, 0);
-            }
-        });
+        try {
+            return PdfiumRuntime.execute(() -> {
+                try (Arena a = Arena.ofConfined()) {
+                    MemorySegment cSeg = a.allocate(JAVA_INT);
+                    JpdfiumLib.check(JpdfiumH.jpdfium_font_repair_widths(doc, pageIndex, cSeg), "fontRepairWidths");
+                    return cSeg.get(JAVA_INT, 0);
+                }
+            });
+        } catch (stirling.software.jpdfium.exception.JPDFiumException e) {
+            if (e.isNotFound()) return 0;
+            throw e;
+        }
     }
 
     public static String normalizePage(long doc, int pageIndex) {
-        return PdfiumRuntime.execute(() -> {
-            try (Arena a = Arena.ofConfined()) {
-                MemorySegment ptrSeg = a.allocate(ADDRESS);
-                JpdfiumLib.check(JpdfiumH.jpdfium_font_normalize_page(doc, pageIndex, ptrSeg), "fontNormalizePage");
-                MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
-                return result;
+        try {
+            return PdfiumRuntime.execute(() -> {
+                try (Arena a = Arena.ofConfined()) {
+                    MemorySegment ptrSeg = a.allocate(ADDRESS);
+                    JpdfiumLib.check(JpdfiumH.jpdfium_font_normalize_page(doc, pageIndex, ptrSeg), "fontNormalizePage");
+                    MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
+                    String result;
+                    try { result = FfmHelper.readNativeString(strPtr); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
+                    return result;
+                }
+            });
+        } catch (stirling.software.jpdfium.exception.JPDFiumException e) {
+            if (e.isNotFound()) {
+                return "{\"fonts_processed\":0,\"tounicode_fixed\":0,"
+                        + "\"widths_repaired\":0,\"type1_converted\":0,\"resubset\":0}";
             }
-        });
+            throw e;
+        }
     }
 
     /**
@@ -271,8 +291,8 @@ public final class FontLib {
                         ptrSeg, lenSeg), "fontSubset");
                 MemorySegment nativePtr = ptrSeg.get(ADDRESS, 0);
                 long len = lenSeg.get(JAVA_LONG, 0);
-                byte[] result = nativePtr.reinterpret(len).toArray(JAVA_BYTE);
-                JpdfiumH.jpdfium_free_buffer(nativePtr);
+                byte[] result;
+                try { result = nativePtr.reinterpret(len).toArray(JAVA_BYTE); } finally { JpdfiumH.jpdfium_free_buffer(nativePtr); }
                 return result;
             }
         });

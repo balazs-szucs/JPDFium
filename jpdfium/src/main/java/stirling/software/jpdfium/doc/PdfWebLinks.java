@@ -225,7 +225,9 @@ public final class PdfWebLinks {
                 return "";
             MemorySegment buf = arena.allocate((long) charCount * 2);
             int written = (int) WebLinkBindings.FPDFLink_GetURL.invokeExact(webLinks, index, buf, charCount);
-            return FfmHelper.fromWideString(buf, written);
+            // FPDFLink_GetURL returns UTF-16 code units; fromWideString wants a byte
+            // length, so scale by 2. Unscaled, URLs truncate by half.
+            return FfmHelper.fromWideString(buf, (long) written * 2L);
         } catch (Throwable t) {
             return "";
         }

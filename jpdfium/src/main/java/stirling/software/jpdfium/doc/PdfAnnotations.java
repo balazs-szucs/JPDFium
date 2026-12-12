@@ -284,6 +284,36 @@ public final class PdfAnnotations {
         return out;
     }
 
+    public static boolean hasAppearance(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            return hasAppearance(annot, arena.allocateFrom("AP"));
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
+    public static Optional<String> getStringValue(MemorySegment page, int index, String key) {
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            return getAnnotStringValue(annot, key);
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
+    public static int objectNumber(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            if (EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber == null) return 0;
+            try {
+                return (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber.invokeExact(annot);
+            } catch (Throwable t) { throw new JPDFiumException(t); }
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
     private static boolean hasAppearance(MemorySegment annot, MemorySegment apKey) {
         if (AnnotationBindings.FPDFAnnot_HasKey == null) return true;
         try {

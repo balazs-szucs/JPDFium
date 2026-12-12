@@ -86,12 +86,20 @@ public final class PdfFormRenderer {
         int stride = Math.multiplyExact(width, 4);
         long required = (long) stride * height;
         long maxPixels = JpdfiumLib.maxRenderPixels();
+        if ((long) width * height > JpdfiumLib.HARD_MAX_RENDER_PIXELS) {
+            throw new FormFillException("render size " + width + "x" + height
+                    + " exceeds the hard ceiling of " + JpdfiumLib.HARD_MAX_RENDER_PIXELS
+                    + " pixels");
+        }
         if (maxPixels > 0 && (long) width * height > maxPixels) {
             throw new FormFillException("render size " + width + "x" + height
                     + " exceeds jpdfium.maxRenderPixels=" + maxPixels);
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment buffer = arena.allocate(required);
+            // The bridge paints no background, so untouched pixels would stay
+            // transparent black. Fill white first.
+            buffer.fill((byte) 0xFF);
             try {
                 FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, env.formHandle());
             } catch (Throwable t) {
