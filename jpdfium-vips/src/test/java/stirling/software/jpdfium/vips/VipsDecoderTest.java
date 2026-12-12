@@ -125,6 +125,30 @@ class VipsDecoderTest {
     }
 
     @Test
+    void thumbnailPdfDocumentPage(@TempDir Path tempDir) throws IOException {
+        assumeVips();
+        assumeTrue(VipsAvailability.isFormatDecodable(VipsFormat.PNG), "pngload unavailable");
+        try {
+            NativeLoader.ensureLoaded();
+        } catch (Throwable t) {
+            assumeTrue(false, "JPDFium native not loadable: " + t.getMessage());
+        }
+        Path pdf = tempDir.resolve("basic-text.pdf");
+        try (java.io.InputStream in = getClass().getResourceAsStream("/pdfs/general/basic-text.pdf")) {
+            assertNotNull(in, "basic-text.pdf fixture must be present");
+            Files.copy(in, pdf);
+        }
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            byte[] thumb = VipsImageConverter.thumbnail(doc, 0, 64, VipsFormat.PNG);
+            assertNotNull(thumb);
+            byte[] rgba = VipsDecoder.decodeToRgba(thumb);
+            int w = readLeInt32(rgba, 0);
+            int h = readLeInt32(rgba, 4);
+            assertTrue(w > 0 && h > 0, "thumbnail dimensions must be positive: " + w + "x" + h);
+        }
+    }
+
+    @Test
     void bombProtectionRejectsHugeDimensions() {
         byte[] fakeBombHeader = new byte[8];
         writeLeInt32(fakeBombHeader, 0, 50_000);

@@ -67,7 +67,7 @@ class NativeLoaderTest {
         String previous = System.getProperty("jpdfium.natives.allowUnsigned");
         System.setProperty("jpdfium.natives.allowUnsigned", "true");
         try {
-            NativeLoader.failClosedOnMissingChecksums("linux-x64");
+            assertDoesNotThrow(() -> NativeLoader.failClosedOnMissingChecksums("linux-x64"));
         } finally {
             if (previous == null) {
                 System.clearProperty("jpdfium.natives.allowUnsigned");
@@ -96,7 +96,7 @@ class NativeLoaderTest {
             assertFalse(checksums.isEmpty(), "natives jar ships libraries without checksums");
             for (String lib : libs) {
                 assertTrue(checksums.containsKey(lib), "library not in checksum manifest: " + lib);
-                assertNotNull(NativeLoader.class.getResource(base + lib), "missing: " + lib);
+                assertNotNull(NativeLoader.findResource(base + lib), "missing: " + lib);
             }
         }
     }
