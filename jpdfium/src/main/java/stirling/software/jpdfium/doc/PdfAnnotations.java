@@ -51,6 +51,13 @@ public final class PdfAnnotations {
     /**
      * List all annotations on a page.
      *
+     * <p>/Annots entries that are not annotation dictionaries (no
+     * {@code /Subtype} key, e.g. a stray reference to the page dictionary
+     * itself) are skipped: the native layer reports them, but reading
+     * annotation fields from them yields garbage (a page's {@code /Contents}
+     * stream bytes surface as annotation text). Surviving annotations keep
+     * their native index in {@link Annotation#index()}.
+     *
      * @param page raw FPDF_PAGE segment
      * @return all annotations with their properties
      */
@@ -59,17 +66,22 @@ public final class PdfAnnotations {
         if (n <= 0) return Collections.emptyList();
 
         List<Annotation> result = new ArrayList<>(n);
-        for (int i = 0; i < n; i++) {
-            MemorySegment annot;
-            try {
-                annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(page, i);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment subtypeKey = arena.allocateFrom("Subtype");
+            for (int i = 0; i < n; i++) {
+                MemorySegment annot;
+                try {
+                    annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(page, i);
+                } catch (Throwable t) { throw new JPDFiumException(t); }
 
-            if (annot.equals(MemorySegment.NULL)) continue;
-            try {
-                result.add(readAnnotation(annot, i));
-            } finally {
-                closeAnnot(annot);
+                if (annot.equals(MemorySegment.NULL)) continue;
+                try {
+                    if (hasSubtype(annot, subtypeKey)) {
+                        result.add(readAnnotation(annot, i));
+                    }
+                } finally {
+                    closeAnnot(annot);
+                }
             }
         }
         return Collections.unmodifiableList(result);
@@ -90,6 +102,9 @@ public final class PdfAnnotations {
 
         if (annot.equals(MemorySegment.NULL)) return Optional.empty();
         try {
+            try (Arena arena = Arena.ofConfined()) {
+                if (!hasSubtype(annot, arena.allocateFrom("Subtype"))) return Optional.empty();
+            }
             return Optional.of(readAnnotation(annot, index));
         } finally {
             closeAnnot(annot);
@@ -284,6 +299,18 @@ public final class PdfAnnotations {
         return out;
     }
 
+    /**
+     * True when the annotation dictionary carries a {@code /Subtype} key.
+     * Without {@code FPDFAnnot_HasKey} this conservatively returns true so
+     * real annotations are never dropped.
+     */
+    private static boolean hasSubtype(MemorySegment annot, MemorySegment subtypeKey) {
+        if (AnnotationBindings.FPDFAnnot_HasKey == null) return true;
+        try {
+            return (int) AnnotationBindings.FPDFAnnot_HasKey.invokeExact(annot, subtypeKey) != 0;
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+    }
+
     private static boolean hasAppearance(MemorySegment annot, MemorySegment apKey) {
         if (AnnotationBindings.FPDFAnnot_HasKey == null) return true;
         try {
@@ -320,7 +347,11 @@ public final class PdfAnnotations {
             float top = rectSeg.get(ValueLayout.JAVA_FLOAT, 4);
             float right = rectSeg.get(ValueLayout.JAVA_FLOAT, 8);
             float bottom = rectSeg.get(ValueLayout.JAVA_FLOAT, 12);
-            return new Rect(left, bottom, right - left, top - bottom);
+            // Corrupt inputs can carry an inverted /Rect (x1 > x2 or y1 > y2);
+            // normalize so width/height are never negative for consumers.
+            float x0 = Math.min(left, right);
+            float y0 = Math.min(bottom, top);
+            return new Rect(x0, y0, Math.max(left, right) - x0, Math.max(bottom, top) - y0);
         }
     }
 

@@ -237,7 +237,7 @@ public final class PdfLayers {
                 for (int i = annots.size() - 1; i >= 0; i--) {
                     Annotation a = annots.get(i);
                     if (a.contents().isPresent() && a.contents().get().contains("[OCG:" + layerName + "]")) {
-                        PdfAnnotations.remove(page.rawHandle(), i);
+                        PdfAnnotations.remove(page.rawHandle(), a.index());
                         deleted++;
                     }
                 }

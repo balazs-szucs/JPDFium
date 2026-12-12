@@ -478,7 +478,7 @@ public final class PdfSecurity {
             AnnotationType type = annots.get(i).type();
             if (type != AnnotationType.WIDGET && type != AnnotationType.LINK
                     && type != AnnotationType.REDACT) {
-                PdfAnnotations.remove(rawPage, i);
+                PdfAnnotations.remove(rawPage, annots.get(i).index());
                 removed++;
             }
         }
@@ -560,7 +560,7 @@ public final class PdfSecurity {
             AnnotationType type = annots.get(i).type();
             for (AnnotationType t : types) {
                 if (type == t) {
-                    PdfAnnotations.remove(rawPage, i);
+                    PdfAnnotations.remove(rawPage, annots.get(i).index());
                     removed++;
                     break;
                 }

@@ -1,0 +1,43 @@
+%PDF-1.5
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R  >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R] >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 41 >>
+stream
+BT /F1 12 Tf 72 720 Td (HelloBody) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Text /Rect [100 700 220 720] /Contents (apnote) /AP << /N 7 0 R >> >>
+endobj
+7 0 obj
+<< /Length 37 /Type /XObject /Subtype /Form /BBox [0 0 120 20] /Matrix [1 0 0 1 0 0] >>
+stream
+BT /F1 24 Tf 10 10 Td (APTEXT) Tj ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000059 00000 n 
+0000000116 00000 n 
+0000000258 00000 n 
+0000000328 00000 n 
+0000000418 00000 n 
+0000000529 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+686
+%%EOF
