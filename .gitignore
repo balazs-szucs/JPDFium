@@ -126,3 +126,10 @@ native/build-cost/
 docs/images/*-source.zip
 __pycache__/
 *.pyc
+
+# Jazzer grown corpus from JAZZER_FUZZ=1 runs (committed seeds stay in src/fuzz/resources)
+.cifuzz-corpus/
+# jazzer-junit writes fuzz findings to src/test/resources/.../PdfJazzerFuzzTestInputs/crash-*
+# even though this project's regression seeds live in src/fuzz/resources; move and
+# minimize findings by hand instead of committing files from that path.
+jpdfium/src/test/resources/stirling/software/jpdfium/fuzz/PdfJazzerFuzzTestInputs/

@@ -555,3 +555,35 @@ tasks.register<Test>("cliTest") {
         showCauses = true
     }
 }
+
+// Run: ./gradlew :jpdfium:fuzzTest          (replays the committed corpus)
+// Run: JAZZER_FUZZ=1 ./gradlew :jpdfium:fuzzTest   (coverage-guided fuzzing, 5m per target)
+// Jazzer fuzz harness for the Java API. It lives in its own source set
+// (src/fuzz) rather than src/test: the Jazzer agent instruments the whole
+// JVM, so the fuzz tests must not share the unit-test JVM, and keeping them
+// outside src/test makes them visible to security scanners that skip test
+// sources. Shape mirrors Stirling-Office-Convert's PdfFuzzTest.
+val fuzz by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+
+configurations[fuzz.implementationConfigurationName].extendsFrom(configurations.testImplementation.get())
+configurations[fuzz.runtimeOnlyConfigurationName].extendsFrom(configurations.testRuntimeOnly.get())
+
+dependencies {
+    "fuzzImplementation"(libs.jazzer.junit)
+}
+
+val fuzzTest by tasks.registering(Test::class) {
+    description = "Replays the fuzz corpus; set JAZZER_FUZZ=1 to fuzz"
+    group = "verification"
+    testClassesDirs = fuzz.output.classesDirs
+    classpath = fuzz.runtimeClasspath
+    // Bound rendering so a crafted page size cannot turn one fuzz input into
+    // an out-of-memory test; the native hard ceiling still applies beneath it.
+    systemProperty("jpdfium.maxRenderPixels", "1000000")
+    systemProperty("jazzer.instrument", listOf("stirling.software.jpdfium.**").joinToString(","))
+}
+
+tasks.check { dependsOn(fuzzTest) }

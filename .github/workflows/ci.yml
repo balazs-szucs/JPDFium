@@ -188,7 +188,7 @@ jobs:
         run: bash native/build-stub.sh
 
       - name: Run Unit Tests
-        run: ./gradlew :jpdfium:test --no-daemon --stacktrace
+        run: ./gradlew :jpdfium:test :jpdfium:fuzzTest --no-daemon --stacktrace
 
   # -------------------------------------------------------------------------
   # Job 2b: Natural upstream libvips and Stirling-PDF downstream integration
