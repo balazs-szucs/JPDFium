@@ -252,6 +252,32 @@ public final class PdfSignatures {
      * @param algorithm 0=SHA1, 1=SHA256, 2=SHA384, 3=SHA512
      */
     public static byte[] digest(long docHandle, int index, int algorithm) {
+        // Reject degenerate ranges before digesting: [0 0 0 0] (which is also
+        // how integers that overflow the native parser surface) would
+        // otherwise return the digest of zero bytes, and an empty or reversed
+        // /Contents hole (hole smaller than "<>") cannot be the range a signer
+        // hashed. Partial but non-degenerate ranges still digest mechanically;
+        // coverage in SignatureDetails remains the authority on whole-revision.
+        long[] range = details(docHandle, index).byteRange();
+        if (range == null) {
+            throw new JPDFiumException("signature " + index + " has no /ByteRange to digest");
+        }
+        long holeStart;
+        try {
+            holeStart = Math.addExact(range[0], range[1]);
+        } catch (ArithmeticException overflow) {
+            throw new JPDFiumException(
+                    "signature " + index + " has a degenerate /ByteRange: "
+                            + java.util.Arrays.toString(range));
+        }
+        if (range[0] < 0 || range[1] < 0 || range[2] < 0 || range[3] < 0
+                || holeStart < 0 || range[2] - holeStart < 2) {
+            throw new JPDFiumException(
+                    "signature "
+                            + index
+                            + " has a degenerate /ByteRange (empty or reversed contents hole): "
+                            + java.util.Arrays.toString(range));
+        }
         return JpdfiumLib.signatureDigest(docHandle, index, algorithm);
     }
 }
