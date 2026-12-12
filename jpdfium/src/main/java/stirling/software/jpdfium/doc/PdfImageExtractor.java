@@ -4,6 +4,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.model.ColorSpaceType;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.ImageObjBindings;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 
@@ -62,10 +63,17 @@ public final class PdfImageExtractor {
         return Collections.unmodifiableList(images);
     }
 
+    /** @deprecated the document handle is unused; use {@link #stats(MemorySegment)}. */
+    @Deprecated(since = "1.3.3", forRemoval = true)
+    @SuppressWarnings("unused")
+    public static ImageStats stats(MemorySegment rawDoc, MemorySegment rawPage) {
+        return stats(rawPage);
+    }
+
     /**
      * Get image statistics for a page without extracting pixel data.
      */
-    public static ImageStats stats(MemorySegment rawDoc, MemorySegment rawPage) {
+    public static ImageStats stats(MemorySegment rawPage) {
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
@@ -104,10 +112,25 @@ public final class PdfImageExtractor {
     private static ExtractedImage extractOne(MemorySegment rawDoc, MemorySegment rawPage,
                                               MemorySegment obj, int imgIndex, int pageIndex, int objIndex) {
         try (Arena arena = Arena.ofConfined()) {
-            int width = 0, height = 0, bpp = 0;
+            int width = 0;
+            int height = 0;
+            int bpp = 0;
             ColorSpaceType colorSpace = ColorSpaceType.UNKNOWN;
             byte[] decodedBytes = null;
             byte[] rawBytes = null;
+
+            try {
+                MemorySegment metaSeg = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
+                int metaOk = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, metaSeg);
+                if (metaOk != 0) {
+                    int declaredW = metaSeg.get(ValueLayout.JAVA_INT, 0);
+                    int declaredH = metaSeg.get(ValueLayout.JAVA_INT, 4);
+                    long cap = JpdfiumLib.renderPixelCap();
+                    if (declaredW > 0 && declaredH > 0 && declaredW > cap / declaredH) {
+                        return null;
+                    }
+                }
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
             // Primary method: use FPDFImageObj_GetRenderedBitmap for reliable pixel extraction
             try {
@@ -148,12 +171,6 @@ public final class PdfImageExtractor {
                     int cs = metaSeg.get(ValueLayout.JAVA_INT, 20);
                     colorSpace = ColorSpaceType.fromCode(cs);
                 }
-
-                // Bounds
-                Rect bounds = getObjBounds(obj);
-
-                // Filter name
-                String filter = getFirstFilter(obj);
 
                 // Raw data
                 try {

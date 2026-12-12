@@ -77,11 +77,16 @@ public final class PdfiumBuffers {
             throw new IllegalArgumentException("width and height must be > 0");
         }
         long pixels = (long) width * height;
-        long maxPixels = JpdfiumLib.maxRenderPixels();
-        if (maxPixels > 0 && pixels > maxPixels) {
+        long maxPixels = JpdfiumLib.renderPixelCap();
+        if (pixels > maxPixels) {
+            long configured = JpdfiumLib.maxRenderPixels();
             throw new JPDFiumException(
                     "refusing to allocate " + width + "x" + height
-                            + " render target - exceeds jpdfium.maxRenderPixels=" + maxPixels);
+                            + " render target - exceeds "
+                            + (configured > 0
+                                    ? "jpdfium.maxRenderPixels=" + configured
+                                            + " (hard ceiling " + JpdfiumLib.HARD_MAX_RENDER_PIXELS + ")"
+                                    : "the hard ceiling of " + JpdfiumLib.HARD_MAX_RENDER_PIXELS + " pixels"));
         }
         int stride = JpdfiumLib.checkedRgbaStride(width);
         long byteSize = Math.multiplyExact((long) stride, height);

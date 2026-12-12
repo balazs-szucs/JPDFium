@@ -1,0 +1,36 @@
+odd page size 555.50x777.70 pt
+renderAt dpi=72 -> 555x777 expected 555x777
+renderImage dpi=72 -> 555x777
+RenderOptions dpi=72 -> 555x777
+renderAt dpi=150 -> 1157x1620 expected 1157x1620
+renderImage dpi=150 -> 1157x1620
+RenderOptions dpi=150 -> 1157x1620
+renderAt dpi=300 -> 2314x3240 expected 2314x3240
+renderImage dpi=300 -> 2314x3240
+RenderOptions dpi=300 -> 2314x3240
+linearity w72=555 w300=2314 ratio=4.1694 (300/72=4.1667)
+allocateRenderBuffer(20000x20000) refused in 4ms: refusing to allocate 20000x20000 render target - exceeds the hard ceiling of 268435456 pixels
+startProgressiveRender(20000x20000) refused: refusing to render 20000x20000 pixels - exceeds the hard ceiling of 268435456 pixels
+renderInto(20000x20000) refused: refusing to render 20000x20000 pixels - exceeds the hard ceiling of 268435456 pixels
+huge page renderAt(72) refused in 0ms: refusing to render 20000x14400 pixels (page 20000,0x14400,0 pt at 72 dpi) - exceeds the hard ceiling of 268435456 pixels
+huge page RenderOptions refused in 0ms: refusing to render 20000x14400 pixels
+configured cap: allocateRenderBuffer(2000x2000) refused
+configured cap: renderAt(300) on letter refused
+configured cap: startProgressiveRender(2550x3300) refused
+cropbox page size 300.0x300.0
+cropbox render dpi=150 -> 625x625 expected 625x625
+cropbox region vs full crop dpi=150 offset=(200,625) overlap=625x625 diffPx=34 (0.0087%) interiorDiff=32 maxDelta=18
+rot=0 pageReportedSize=612.0x792.0 pdfRot=0
+rot=0 render150 -> 1275x1650 expectedFromReported 1275x1650
+rot=90 pageReportedSize=792.0x612.0 pdfRot=90
+rot=90 render150 -> 1650x1275 expectedFromReported 1650x1275
+rot=180 pageReportedSize=612.0x792.0 pdfRot=180
+rot=180 render150 -> 1275x1650 expectedFromReported 1275x1650
+rot=270 pageReportedSize=792.0x612.0 pdfRot=270
+rot=270 render150 -> 1650x1275 expectedFromReported 1650x1275
+progressive(prefillWhite=false) vs one-shot dpi=150 1275x1650 steps=0 diffPx=162086/2103750 (7.7046%) maxDelta=255 alphaOnlyDiff=28 opaqueBothDiff=0
+progressive(prefillWhite=true) vs one-shot dpi=150 1275x1650 steps=0 diffPx=0/2103750 (0.0000%) maxDelta=0 alphaOnlyDiff=0 opaqueBothDiff=0
+renderInto vs one-shot dpi=150 diffPx=0/2103750 (0.0000%) maxDelta=0
+dpi=72 612x792 (0.48 MP) renderMs=1 retainedBytes=3145728 (6.49 MB/MP, array=4.00 MB/MP)
+dpi=150 1275x1650 (2.10 MP) renderMs=3 retainedBytes=11460760 (5.45 MB/MP, array=4.00 MB/MP)
+dpi=300 2550x3300 (8.42 MP) renderMs=275 retainedBytes=37287448 (4.43 MB/MP, array=4.00 MB/MP)

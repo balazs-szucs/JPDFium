@@ -1,0 +1,12 @@
+odd-72 jp=555x777 mu=556x778 overlapDiffPct=5.3319 meanAbs=4.037 maxDelta=255 dimsMatch=False
+letter-72 jp=612x792 mu=612x792 overlapDiffPct=1.7957 meanAbs=1.436 maxDelta=205 dimsMatch=True
+odd-150 jp=1157x1620 mu=1158x1621 overlapDiffPct=2.4798 meanAbs=1.793 maxDelta=255 dimsMatch=False
+letter-150 jp=1275x1650 mu=1275x1650 overlapDiffPct=2.1991 meanAbs=1.656 maxDelta=243 dimsMatch=True
+odd-300 jp=2314x3240 mu=2315x3241 overlapDiffPct=1.3304 meanAbs=1.050 maxDelta=255 dimsMatch=False
+letter-300 jp=2550x3300 mu=2550x3300 overlapDiffPct=1.1859 meanAbs=1.026 maxDelta=255 dimsMatch=True
+cropbox96-150 jp=625x625 mu=625x625 overlapDiffPct=1.2073 meanAbs=0.821 maxDelta=178 dimsMatch=True
+rot0-150 jp=1275x1650 mu=1275x1650 overlapDiffPct=2.1991 meanAbs=1.656 maxDelta=243 dimsMatch=True
+rot90-150 jp=1650x1275 mu=1650x1275 overlapDiffPct=2.1910 meanAbs=1.634 maxDelta=240 dimsMatch=True
+rot180-150 jp=1275x1650 mu=1275x1650 overlapDiffPct=2.1596 meanAbs=1.635 maxDelta=242 dimsMatch=True
+rot270-150 jp=1650x1275 mu=1650x1275 overlapDiffPct=2.2047 meanAbs=1.646 maxDelta=241 dimsMatch=True
+userunit2-72 jp=612x792 mu=1224x1584 overlapDiffPct=93.1862 meanAbs=92.811 maxDelta=255 dimsMatch=False

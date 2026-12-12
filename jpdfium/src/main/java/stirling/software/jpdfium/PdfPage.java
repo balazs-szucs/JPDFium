@@ -29,6 +29,7 @@ import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.PdfiumBuffers;
 import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.TextPageBindings;
 import stirling.software.jpdfium.transform.PdfPageBoxes;
 
@@ -58,7 +59,6 @@ public final class PdfPage implements AutoCloseable {
 
     private final PdfDocument ownerDoc;
     private final int ownerEpoch;
-    private final long docHandle;
     private final long handle;
     private final int pageIndex;
     private final MemorySegment rawPageSegment;
@@ -67,18 +67,30 @@ public final class PdfPage implements AutoCloseable {
     private final AtomicBoolean progressiveActive = new AtomicBoolean(false);
     private final AtomicReference<ProgressiveSession> activeSession = new AtomicReference<>();
 
-    private PdfPage(PdfDocument ownerDoc, long docHandle, long handle, int pageIndex) {
+    private PdfPage(PdfDocument ownerDoc, long handle, int pageIndex) {
         this.ownerDoc = ownerDoc;
         this.ownerEpoch = ownerDoc.structureEpoch();
-        this.docHandle = docHandle;
         this.handle = handle;
         this.pageIndex = pageIndex;
-        this.rawPageSegment = JpdfiumLib.pageRawHandle(handle);
-        this.rawDocSegment = JpdfiumLib.pageDocRawHandle(handle);
+        try {
+            this.rawPageSegment = JpdfiumLib.pageRawHandle(handle);
+            this.rawDocSegment = JpdfiumLib.pageDocRawHandle(handle);
+        } catch (Throwable t) {
+            // Native page open already succeeded and registered the page; a
+            // failed raw query must not leak it (mirrors PdfDocument.openStream).
+            if (handle != 0) {
+                try {
+                    JpdfiumLib.pageClose(handle);
+                } catch (Throwable ignored) {
+                    t.addSuppressed(ignored);
+                }
+            }
+            throw t;
+        }
     }
 
     static PdfPage open(PdfDocument ownerDoc, long docHandle, int index) {
-        return new PdfPage(ownerDoc, docHandle, JpdfiumLib.pageOpen(docHandle, index), index);
+        return new PdfPage(ownerDoc, JpdfiumLib.pageOpen(docHandle, index), index);
     }
 
     /** True once a structural document operation freed this page's native state. */
@@ -115,6 +127,11 @@ public final class PdfPage implements AutoCloseable {
      * @param dpi render resolution in DPI; must be positive
      * @return rendered pixels and the resulting dimensions
      */
+    RenderResult renderAtFlags(int dpi, int flags) {
+        ensureOpen();
+        return JpdfiumLib.renderPage(handle, dpi, false, flags);
+    }
+
     public RenderResult renderAt(int dpi) {
         return renderAt(dpi, false, null);
     }
@@ -273,12 +290,13 @@ public final class PdfPage implements AutoCloseable {
         requirePositiveDpi(dpi);
         boolean transparent = (colorType == ColorType.ARGB);
         boolean keepAlpha = transparent && format.supportsTransparency();
-        if (ImageCodecs.canEncode(format) && (colorType == null || colorType == ColorType.RGB || colorType == ColorType.ARGB)) {
+        boolean encodable = ImageCodecs.canEncode(format);
+        if (encodable && (colorType == null || colorType == ColorType.RGB || colorType == ColorType.ARGB)) {
             try (RenderedPageView view = JpdfiumLib.renderPageView(handle, dpi, keepAlpha)) {
                 return ImageCodecs.encodeView(view, format, quality);
             }
         }
-        if (ImageCodecs.canEncode(format)) {
+        if (encodable) {
             RenderResult result = renderAt(dpi, keepAlpha);
             byte[] frame = result.toFrame(keepAlpha, colorType);
             return ImageCodecs.encodeFrame(frame, format, quality);
@@ -357,6 +375,12 @@ public final class PdfPage implements AutoCloseable {
      * Guarantees zero Java heap allocation in steady state when the same cached
      * {@code targetBitmap} view is reused (wrapping per call allocates a view object).
      *
+     * <p>The page is scaled to fill {@code width x height} exactly (no margin,
+     * no aspect preservation, and no sub-region/clip offset - crop a full
+     * render or set the page CropBox for region renders). The target is not
+     * background-filled: pre-fill with {@code 0xFF} for opaque white, matching
+     * one-shot renders.
+     *
      * @param targetBitmap pre-allocated MemorySegment (at least width * height * 4 bytes)
      * @param width        render width in pixels
      * @param height       render height in pixels
@@ -434,6 +458,13 @@ public final class PdfPage implements AutoCloseable {
      * segment's arena alive until the session closes, and must not close this
      * page before the session completes. Only one session may be active per
      * page at a time.
+     *
+     * <p>Background: unlike one-shot renders (which fill opaque white first),
+     * this path renders over the caller's existing buffer contents. Pre-fill
+     * the target with {@code 0xFF} for an opaque-white background matching
+     * {@link #renderAt(int)}, or leave it zeroed for a transparent background.
+     * Covered pixels are identical either way (verified pixel-exact against
+     * one-shot renders); only uncovered page background differs.
      */
     public ProgressiveSession startProgressiveRender(MemorySegment targetBitmap, int width, int height, int flags) {
         ensureOpen();
@@ -711,7 +742,7 @@ public final class PdfPage implements AutoCloseable {
          *                      the native abandon backstop
          */
         private void retireAll(Retirement retirement, boolean ownerClosing) {
-            try {
+            try {  // NOPMD - custom native teardown order
                 // A stale owner already had its native page freed by the
                 // structural operation that invalidated it, so there is
                 // nothing left to close; every other case (session open,
@@ -723,10 +754,10 @@ public final class PdfPage implements AutoCloseable {
                     JpdfiumLib.renderPageProgressiveClose(rawPage);
                 }
             } finally {
-                try {
+                try {  // NOPMD - custom native teardown order
                     JpdfiumLib.releaseProgressiveSession();
                 } finally {
-                    try {
+                    try {  // NOPMD - lease release order matters
                         if (bufferLease != null) {
                             bufferLease.close();
                         }
@@ -737,7 +768,7 @@ public final class PdfPage implements AutoCloseable {
                             try {
                                 owner.releaseProgressive();
                             } finally {
-                                owner.clearSession(ProgressiveSession.this);
+                                owner.clearSession(this);
                             }
                         }
                     }
@@ -780,7 +811,7 @@ public final class PdfPage implements AutoCloseable {
                         if (written > 1) {
                             return FfmHelper.fromWideString(buf, written * 2L);
                         }
-                    } else if (req <= 1) {
+                    } else {
                         return "";
                     }
                 } catch (Throwable t) {
@@ -810,6 +841,15 @@ public final class PdfPage implements AutoCloseable {
                 }
             }
         }
+    }
+
+    /**
+     * Returns the characters {@link #extractTextJson()} describes in the packed little-endian
+     * layout of {@code jpdfium_text_get_chars_packed}, or null when the native bundle predates it.
+     */
+    public byte[] extractTextCharsPacked() {
+        ensureOpen();
+        return JpdfiumLib.textGetCharsPacked(handle);
     }
 
     /** Returns raw character data as JSON: [{i,u,x,y,w,h,font,size}, ...] */
@@ -1158,7 +1198,7 @@ public final class PdfPage implements AutoCloseable {
     /**
      * Get the embedded thumbnail for this page as a {@link BufferedImage}.
      *
-     * <p>Preferred over {@link #thumbnail()} when you need a viewable image -
+     * <p>Preferred over {@link #thumbnail()} when a viewable image is needed -
      * dimensions are resolved via {@code FPDFPage_GetThumbnailAsBitmap} so the
      * result can be written directly to a PNG/JPEG file.
      *
@@ -1168,10 +1208,20 @@ public final class PdfPage implements AutoCloseable {
         return PdfThumbnails.getAsImage(rawHandleForRead());
     }
 
-    /** Flatten all annotations (including applied redactions) into page content. */
+    /**
+     * Flatten all drawable annotations (including applied redactions and no-view markup) into page
+     * content. Hidden and invisible annotations are not drawn.
+     */
     public void flatten() {
         ensureOpen();
         JpdfiumLib.pageFlatten(handle);
+        ownerDoc.markContentModified();
+    }
+
+    /** Bake the annotations a viewer draws, leaving no-view markup out. */
+    void flattenForDisplay() {
+        ensureOpen();
+        JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
     }
 
@@ -1186,13 +1236,15 @@ public final class PdfPage implements AutoCloseable {
      * Flatten this page using the specified mode.
      *
      * <ul>
-     *   <li>{@link FlattenMode#ANNOTATIONS} - bakes annotations and form fields into the
-     *       page content stream. Text remains selectable.</li>
+     *   <li>{@link FlattenMode#ANNOTATIONS} - bakes every drawable annotation, including
+     *       no-view markup, and form fields into the page content stream. Text remains
+     *       selectable.</li>
      *   <li>{@link FlattenMode#FULL} - rasterizes the page into an image-based page
-     *       at the given DPI. Invalidates this {@link PdfPage} instance <strong>and
-     *       every other open page</strong> on the document, because the native
-     *       page is deleted and replaced; callers must reopen pages via
-     *       {@link PdfDocument#page(int)} for subsequent operations.</li>
+     *       at the given DPI. Follows the on-screen view, so no-view markup stays out.
+     *       Invalidates this {@link PdfPage} instance <strong>and every other open
+     *       page</strong> on the document, because the native page is deleted and
+     *       replaced; callers must reopen pages via {@link PdfDocument#page(int)} for
+     *       subsequent operations.</li>
      * </ul>
      */
     public void flatten(FlattenMode mode, int dpi) {
@@ -1202,9 +1254,14 @@ public final class PdfPage implements AutoCloseable {
             case ANNOTATIONS -> flatten();
             case FULL -> {
                 if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+                var sz = size();
+                float wPt = sz.width();
+                float hPt = sz.height();
+                byte[] jpegBytes = PdfDocument.encodeJpeg(renderAt(dpi).toBufferedImage(), 0.85f);
                 close();
-                JpdfiumLib.pageToImage(docHandle, pageIndex, dpi);
+                ownerDoc.replacePageWithJpeg(pageIndex, jpegBytes, wPt, hPt);
                 ownerDoc.invalidateOpenPages();
+                ownerDoc.markContentModified();
             }
         }
     }
@@ -1242,11 +1299,31 @@ public final class PdfPage implements AutoCloseable {
     }
 
     /**
-     * Get the CropBox of this page, if set.
+     * Get the rotation of this page (0=0, 1=90, 2=180, 3=270 degrees).
+     */
+    public int rotation() {
+        ensureOpen();
+        try {
+            return (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPageSegment);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return 0;
+        }
+    }
+
+    /**
+     * Get the CropBox of this page.
      */
     public Optional<Rect> getCropBox() {
         ensureOpen();
-        return PdfPageBoxes.getCropBox(rawPageSegment);
+        Optional<Rect> direct = PdfPageBoxes.getCropBox(rawPageSegment);
+        if (direct.isPresent()) {
+            return direct;
+        }
+        if (ownerDoc != null) {
+            return ownerDoc.getPageBoxes(pageIndex).cropBox();
+        }
+        return Optional.empty();
     }
 
     /**
@@ -1263,8 +1340,24 @@ public final class PdfPage implements AutoCloseable {
      */
     public Rect getMediaBox() {
         ensureOpen();
-        return PdfPageBoxes.getMediaBox(rawPageSegment)
-                .orElseGet(() -> new Rect(0, 0, size().width(), size().height()));
+        Optional<Rect> direct = PdfPageBoxes.getMediaBox(rawPageSegment);
+        if (direct.isPresent()) {
+            return direct.get();
+        }
+        if (ownerDoc != null) {
+            PageBoxes boxes = ownerDoc.getPageBoxes(pageIndex);
+            if (boxes.mediaBox() != null) {
+                return boxes.mediaBox();
+            }
+        }
+        int rot = rotation();
+        PageSize sz = size();
+        float w = sz.width();
+        float h = sz.height();
+        if (rot == 1 || rot == 3) {
+            return new Rect(0, 0, h, w);
+        }
+        return new Rect(0, 0, w, h);
     }
 
     /**
@@ -1371,12 +1464,21 @@ public final class PdfPage implements AutoCloseable {
             rectSeg.set(ValueLayout.JAVA_FLOAT, EmbedPdfTextBindings.FS_RECTF_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("top")), rect.y() + rect.height());
             int ok = (int) redactHandle.invokeExact(rawPageSegment, rectSeg, recurseForms ? 1 : 0, drawBlackBoxes ? 1 : 0);
             if (ok != 0) {
-                PdfPageEditor.generateContent(rawPageSegment);
-                return true;
+                ownerDoc.markContentModified();
+                markRedacted();
+                return PdfPageEditor.generateContent(rawPageSegment);
             }
             return false;
         } catch (Throwable t) {
-            throw new JPDFiumException("EPDFText_RedactInRect failed", t);
+            NativeRuntime.rethrowFatal(t);
+            JPDFiumException failure = new JPDFiumException("EPDFText_RedactInRect failed", t);
+            try {
+                markRedacted();
+            } catch (Throwable markFailure) {
+                NativeRuntime.rethrowFatal(markFailure);
+                failure.addSuppressed(markFailure);
+            }
+            throw failure;
         }
     }
 
@@ -1428,6 +1530,30 @@ public final class PdfPage implements AutoCloseable {
     }
 
     /**
+     * Mark that content on this page has been redacted, refusing subsequent incremental saves.
+     */
+    public void markRedacted() {
+        ensureOpen();
+        ownerDoc.markContentModified();
+        JpdfiumLib.pageMarkRedacted(handle);
+    }
+
+    public void markRedactionIncomplete() {
+        ensureOpen();
+        ownerDoc.markContentModified();
+        JpdfiumLib.pageMarkRedactionIncomplete(handle);
+    }
+
+    /**
+     * Clear the strict-crop failure marker after a full strict-crop audit passes.
+     * Other unresolved redaction areas on this page stay recorded.
+     */
+    public void clearRedactionIncomplete() {
+        ensureOpen();
+        JpdfiumLib.pageClearRedactionIncomplete(handle);
+    }
+
+    /**
      * Returns true if this page has been closed or invalidated.
      */
     public boolean isClosed() {
@@ -1463,7 +1589,7 @@ public final class PdfPage implements AutoCloseable {
             // depending on the abandon backstop. A session failure is
             // aggregated, never silently dropped, but native page retirement
             // still proceeds.
-            ProgressiveSession session = activeSession.getAndSet(null);
+            ProgressiveSession session = activeSession.getAndSet(null);  // NOPMD - closed by closeForOwnerTeardown below
             Throwable sessionFailure = null;
             if (session != null) {
                 try {

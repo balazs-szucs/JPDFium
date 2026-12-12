@@ -7,6 +7,19 @@ import java.awt.Graphics2D;
 
 public record RenderResult(int width, int height, byte[] rgba) {
 
+    public RenderResult {
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("width/height must be > 0: " + width + "x" + height);
+        }
+        if (rgba == null) {
+            throw new IllegalArgumentException("rgba must not be null");
+        }
+        if ((long) width * height * 4L != rgba.length) {
+            throw new IllegalArgumentException("rgba length " + rgba.length
+                    + " does not match " + width + "x" + height + "x4");
+        }
+    }
+
     /**
      * Converts the RGBA bytes into a {@link BufferedImage} of type {@link BufferedImage#TYPE_INT_ARGB}.
      *
