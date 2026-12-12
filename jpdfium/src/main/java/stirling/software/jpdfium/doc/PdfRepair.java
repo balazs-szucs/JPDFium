@@ -155,7 +155,21 @@ public final class PdfRepair {
             }
         }
 
-        RepairResult coreResult = RepairLib.repair(current, flags);
+        // Salvage pre-pass: drop garbage tails/prefixes and, when the xref tail is bogus
+        // or its entries disagree with a token scan of the objects actually present,
+        // append a rebuilt xref - so qpdf's own reconstruction scan cannot be poisoned
+        // by fake "N G obj" headers inside stream data or trailing garbage. The
+        // untouched bytes remain the fallback when the salvaged core repair fails.
+        RepairResult coreResult;
+        byte[] salvaged = SalvageScan.normalize(current);
+        if (salvaged != current) {
+            RepairResult salvagedResult = RepairLib.repair(salvaged, flags);
+            coreResult = salvagedResult.isUsable()
+                    ? salvagedResult
+                    : RepairLib.repair(current, flags);
+        } else {
+            coreResult = RepairLib.repair(current, flags);
+        }
 
         if (usePdfioFallback && !coreResult.isUsable()) {
             RepairResult pdfioResult = RepairLib.pdfioRepair(current);
