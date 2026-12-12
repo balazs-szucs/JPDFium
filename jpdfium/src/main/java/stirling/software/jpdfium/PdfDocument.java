@@ -1536,6 +1536,13 @@ public final class PdfDocument implements AutoCloseable {
      * <p>This is the recommended save mode during annotation-based redaction
      * workflows where the document stays open between mark/commit cycles.
      *
+     * <p>An incremental save of a linearized ("fast web view") document
+     * appends a new revision and so delinearizes the file: the result is a
+     * valid PDF that readers open from the last cross-reference, but it is
+     * no longer linearized (the stale linearization dictionary's {@code /L}
+     * no longer matches the file length). Run {@code PdfLinearizer} on the
+     * result when linearized output is required.
+     *
      * @return byte array containing the incrementally-saved PDF
      */
     public byte[] saveBytesIncremental() {
