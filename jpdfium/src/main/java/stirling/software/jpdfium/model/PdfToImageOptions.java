@@ -34,7 +34,8 @@ public final class PdfToImageOptions {
     private PdfToImageOptions(Builder builder) {
         this.format = builder.format;
         this.dpi = builder.dpi;
-        this.pages = builder.pages.isEmpty() ? null : Collections.unmodifiableSet(builder.pages);
+        this.pages = builder.pages.isEmpty() ? null
+                : Collections.unmodifiableSet(new LinkedHashSet<>(builder.pages));
         this.pageRange = builder.pageRange;
         this.transparent = builder.transparent;
         this.quality = builder.quality;

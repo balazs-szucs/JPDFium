@@ -78,7 +78,7 @@ public final class PdfDeskew {
             int bmpH = (int) (pageHeight * dpi / 72.0f);
             if (bmpW <= 10 || bmpH <= 10) return new DeskewResult(0, 0, false);
 
-            MemorySegment rawPage = page.rawHandle();
+            MemorySegment rawPage = page.rawHandleForRead();
             MemorySegment bitmap;
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
@@ -306,13 +306,18 @@ public final class PdfDeskew {
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
 
-            // Regenerate content
+            // Keep the failure check outside the try: rethrowFatal only rethrows
+            // Errors, so a throw inside would be swallowed and misreported.
+            int ok;
             try {
-                int ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage);
+                ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
+            }
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPage_GenerateContent failed");
             }
-            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
     }
 }
