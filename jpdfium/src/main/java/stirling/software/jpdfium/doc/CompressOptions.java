@@ -31,6 +31,8 @@ public final class CompressOptions {
     private final boolean useZopfliDeflate;  // Rust: zopfli post-processing pass
     private final int zopfliIterations;      // Rust: zopfli iteration count
     private final int zopfliMaxInputBytes;   // Rust: skip zopfli above this size, 0 = unlimited
+    private final boolean subsetFonts;       // Subset already-embedded TrueType/OpenType fonts
+    private final boolean reSubsetTaggedFonts; // Re-subset fonts that already carry a subset tag
 
     private CompressOptions(Builder b) {
         this.imageQuality = b.imageQuality;
@@ -44,6 +46,8 @@ public final class CompressOptions {
         this.useZopfliDeflate = b.useZopfliDeflate;
         this.zopfliIterations = b.zopfliIterations;
         this.zopfliMaxInputBytes = b.zopfliMaxInputBytes;
+        this.subsetFonts = b.subsetFonts;
+        this.reSubsetTaggedFonts = b.reSubsetTaggedFonts;
     }
 
     public int imageQuality() { return imageQuality; }
@@ -83,6 +87,10 @@ public final class CompressOptions {
      * files. Only used when {@link #useZopfliDeflate()} is {@code true}.
      */
     public int zopfliMaxInputBytes() { return zopfliMaxInputBytes; }
+    /* Whether to subset already-embedded TrueType/OpenType fonts in-place. Default: {@code false}. This pass rewrites font programs, so callers opt in after deciding their text/render contract. */
+    public boolean subsetFonts() { return subsetFonts; }
+    /* Whether to re-subset fonts that already carry a subset tag (e.g. {@code ABCDEF+FontName}). Default: {@code false}. */
+    public boolean reSubsetTaggedFonts() { return reSubsetTaggedFonts; }
 
     /**
      * @deprecated the option was removed; the lossless path no longer recompresses
@@ -112,6 +120,8 @@ public final class CompressOptions {
         private boolean useZopfliDeflate = false;
         private int zopfliIterations = 15;
         private int zopfliMaxInputBytes = 0;
+        private boolean subsetFonts = false;
+        private boolean reSubsetTaggedFonts = false;
 
         private Builder() {}
 
@@ -142,6 +152,7 @@ public final class CompressOptions {
             this.removeMetadata = preset.removeMetadata();
             this.preservationMode = preset.preservationMode();
             this.useZopfliDeflate = preset.useZopfliDeflate();
+            this.subsetFonts = preset.subsetFonts();
             return this;
         }
 
@@ -184,6 +195,18 @@ public final class CompressOptions {
          */
         public Builder zopfliMaxInputBytes(int bytes) {
             this.zopfliMaxInputBytes = Math.max(0, bytes);
+            return this;
+        }
+
+        /* Subset already-embedded TrueType/OpenType fonts. Default {@code false}: the pass rewrites font programs, so callers opt in after their own text/render contract. */
+        public Builder subsetFonts(boolean v) {
+            this.subsetFonts = v;
+            return this;
+        }
+
+        /* Whether to re-subset fonts that already carry a subset tag (e.g. {@code ABCDEF+FontName}). Default {@code false}. */
+        public Builder reSubsetTaggedFonts(boolean v) {
+            this.reSubsetTaggedFonts = v;
             return this;
         }
 

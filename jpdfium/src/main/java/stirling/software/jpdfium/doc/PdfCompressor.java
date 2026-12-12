@@ -1,7 +1,9 @@
 package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.QpdfLib;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
 
 import java.awt.image.BufferedImage;
@@ -13,6 +15,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
@@ -62,14 +65,17 @@ public final class PdfCompressor {
     private static final byte[][] PDFA_MARKERS = {
             "pdfaid:part>".getBytes(StandardCharsets.US_ASCII),
             "pdfaid:part=\"".getBytes(StandardCharsets.US_ASCII),
+            "pdfaid:part='".getBytes(StandardCharsets.US_ASCII),
             "pdfaid:conformance>".getBytes(StandardCharsets.US_ASCII),
             "pdfaid:conformance=\"".getBytes(StandardCharsets.US_ASCII),
+            "pdfaid:conformance='".getBytes(StandardCharsets.US_ASCII),
             "GTS_PDFA1".getBytes(StandardCharsets.US_ASCII),
     };
     // PDF/A-1 forbids object streams and cross-reference streams; later parts allow them.
     private static final byte[][] PDFA_PART1_MARKERS = {
             "pdfaid:part>1<".getBytes(StandardCharsets.US_ASCII),
             "pdfaid:part=\"1\"".getBytes(StandardCharsets.US_ASCII),
+            "pdfaid:part='1'".getBytes(StandardCharsets.US_ASCII),
             "GTS_PDFA1".getBytes(StandardCharsets.US_ASCII),
     };
     // Catalog /Metadata reference. XMP streams are often Flate-compressed, so a
@@ -98,17 +104,20 @@ public final class PdfCompressor {
     // instead of a full pass per marker.
     private static final int N_PDFA_PART = 0;
     private static final int N_PDFA_PART_ATTR = 1;
-    private static final int N_PDFA_CONF = 2;
-    private static final int N_PDFA_CONF_ATTR = 3;
-    private static final int N_GTS_PDFA1 = 4;
-    private static final int N_PDFA1_PART = 5;
-    private static final int N_PDFA1_PART_ATTR = 6;
-    private static final int N_METADATA = 7;
-    private static final int N_BYTE_RANGE = 8;
-    private static final int N_TYPE_SIG = 9;
-    private static final int N_TYPE_SPACE_SIG = 10;
-    private static final int N_SUBFILTER = 11;
-    private static final int N_NEEDLES = 12;
+    private static final int N_PDFA_PART_SQ = 2;
+    private static final int N_PDFA_CONF = 3;
+    private static final int N_PDFA_CONF_ATTR = 4;
+    private static final int N_PDFA_CONF_SQ = 5;
+    private static final int N_GTS_PDFA1 = 6;
+    private static final int N_PDFA1_PART = 7;
+    private static final int N_PDFA1_PART_ATTR = 8;
+    private static final int N_PDFA1_PART_SQ = 9;
+    private static final int N_METADATA = 10;
+    private static final int N_BYTE_RANGE = 11;
+    private static final int N_TYPE_SIG = 12;
+    private static final int N_TYPE_SPACE_SIG = 13;
+    private static final int N_SUBFILTER = 14;
+    private static final int N_NEEDLES = 15;
 
     // The /ID key is matched byte-by-byte and its range is packed into a long, so the
     // signed fast path performs no allocation of its own.
@@ -125,8 +134,11 @@ public final class PdfCompressor {
             PDFA_MARKERS[2],
             PDFA_MARKERS[3],
             PDFA_MARKERS[4],
+            PDFA_MARKERS[5],
+            PDFA_MARKERS[6],
             PDFA_PART1_MARKERS[0],
             PDFA_PART1_MARKERS[1],
+            PDFA_PART1_MARKERS[2],
             METADATA_MARKER,
             BYTE_RANGE,
             SIG_MARKERS[0],
@@ -353,14 +365,38 @@ public final class PdfCompressor {
         }
         boolean streamsOptimized = false;
 
-        // 5. qpdf pass: recompress streams, generate object/xref streams.
+        // 5. Subset already-embedded TrueType/OpenType programs. Run before the structural pass so qpdf recompresses the smaller font streams.
+        if (!preserve && opts.subsetFonts() && QpdfLib.isSubsetFontsSupported()) {
+            try {
+                QpdfLib.FontSubsetResult sub = QpdfLib.subsetFonts(resultBytes,
+                        opts.reSubsetTaggedFonts());
+                if (sub != null && sub.fontsSubset() > 0 && sub.pdf() != null
+                        && sub.pdf().length < resultBytes.length) {
+                    // A smaller file is not enough: the subset must keep the same text and the same rendered page, otherwise the caller's original bytes stay authoritative.
+                    boolean sameText = sameText(resultBytes, sub.pdf(), expectedPages);
+                    double mad = sameText
+                            ? maxPreviewMeanAbsDiff(resultBytes, sub.pdf(), expectedPages)
+                            : Double.POSITIVE_INFINITY;
+                    if (valid(sub.pdf(), expectedPages) && sameText && mad <= 0.0) {
+                        resultBytes = sub.pdf();
+                        actions.add("Subsetted %d embedded font(s)".formatted(sub.fontsSubset()));
+                    } else {
+                        warnings.add("font subsetting rolled back: text or render changed");
+                    }
+                }
+            } catch (Exception e) {
+                warnings.add("font subsetting failed; kept original bytes: " + e.getMessage());
+            }
+        }
+
+        // 6. qpdf pass: recompress streams, generate object/xref streams.
         //    Only adopt when strictly smaller so small PDFs are never inflated.
         if (!signed && opts.optimizeStreams()) {
             // PDF/A-1 forbids object streams and cross-reference streams, so a
             // generated-xref result would break the conformance it claims.
             byte[] opt = pdfA1
                     ? PdfOptimizer.optimize(resultBytes, PdfOptimizer.DEFAULT, 9,
-                            PdfOptimizer.OBJECT_STREAMS_PRESERVE,
+                            PdfOptimizer.OBJECT_STREAMS_DISABLE,
                             PdfOptimizer.STREAM_DATA_COMPRESS,
                             PdfOptimizer.DECODE_LEVEL_GENERALIZED)
                     : PdfOptimizer.compress(resultBytes, 9, false, false);
@@ -368,18 +404,17 @@ public final class PdfCompressor {
                 resultBytes = opt;
                 streamsOptimized = true;
                 actions.add(pdfA1
-                        ? "qpdf: recompressed streams (object streams preserved for PDF/A-1)"
+                        ? "qpdf: recompressed streams (object streams disabled for PDF/A-1)"
                         : "qpdf: recompressed streams and generated object streams");
             } else {
                 warnings.add("qpdf stream pass did not reduce size; kept original bytes");
             }
         } else if (!signed && opts.removeUnusedObjects()) {
-            // Compact without restructuring object streams. Explicit flags are
-            // required: the all-DEFAULT form measured worse than the source on
-            // some inputs (inflating streams instead of recompressing them).
+            // Compact without restructuring object streams (disable for PDF/A-1). Explicit flags are required: the all-DEFAULT form measured worse than the source on some inputs (inflating streams instead of recompressing them).
             byte[] opt = PdfOptimizer.optimize(resultBytes,
                     PdfOptimizer.RECOMPRESS_FLATE | PdfOptimizer.COMPRESS_STREAMS, 9,
-                    PdfOptimizer.OBJECT_STREAMS_PRESERVE,
+                    pdfA1 ? PdfOptimizer.OBJECT_STREAMS_DISABLE
+                            : PdfOptimizer.OBJECT_STREAMS_PRESERVE,
                     PdfOptimizer.STREAM_DATA_COMPRESS,
                     PdfOptimizer.DECODE_LEVEL_GENERALIZED);
             if (opt != null && opt.length < resultBytes.length) {
@@ -391,7 +426,7 @@ public final class PdfCompressor {
             }
         }
 
-        // 6. Rust/zopfli post-processing pass (optional opt-in).
+        // 7. Rust/zopfli post-processing pass (optional opt-in).
         if (!signed && opts.useZopfliDeflate()) {
             if (opts.zopfliMaxInputBytes() <= 0
                     || resultBytes.length <= opts.zopfliMaxInputBytes()) {
@@ -416,7 +451,7 @@ public final class PdfCompressor {
             }
         }
 
-        // 7. Monotonic guarantee: never return more than the live document. Fall back
+        // 8. Monotonic guarantee: never return more than the live document. Fall back
         //    to the in-memory snapshot, never the open-time bytes, so an edit survives.
         if (resultBytes.length > originalSize) {
             if (resultBytes.length > openStateBytes.length) {
@@ -547,7 +582,8 @@ public final class PdfCompressor {
             return -1;
         }
         boolean rawPdfa = m.first[N_PDFA_PART] >= 0 || m.first[N_PDFA_PART_ATTR] >= 0
-                || m.first[N_PDFA_CONF] >= 0 || m.first[N_PDFA_CONF_ATTR] >= 0
+                || m.first[N_PDFA_PART_SQ] >= 0 || m.first[N_PDFA_CONF] >= 0
+                || m.first[N_PDFA_CONF_ATTR] >= 0 || m.first[N_PDFA_CONF_SQ] >= 0
                 || m.first[N_GTS_PDFA1] >= 0;
         byte[] xmp = null;
         if (!rawPdfa) {
@@ -557,7 +593,7 @@ public final class PdfCompressor {
             }
         }
         boolean part1 = m.first[N_PDFA1_PART] >= 0 || m.first[N_PDFA1_PART_ATTR] >= 0
-                || m.first[N_GTS_PDFA1] >= 0
+                || m.first[N_PDFA1_PART_SQ] >= 0 || m.first[N_GTS_PDFA1] >= 0
                 || (xmp != null && containsAny(xmp, PDFA_PART1_MARKERS));
         return part1 ? 1 : 2;
     }
@@ -900,6 +936,24 @@ public final class PdfCompressor {
         return count == 0 ? 0.0 : (double) sum / count;
     }
 
+    // Reopens both documents and requires identical extracted text on every page.
+    private static boolean sameText(byte[] before, byte[] after, int expectedPages) {
+        try (PdfDocument db = PdfDocument.open(before);
+             PdfDocument da = PdfDocument.open(after)) {
+            if (db.pageCount() != expectedPages || da.pageCount() != expectedPages) return false;
+            for (int i = 0; i < expectedPages; i++) {
+                try (PdfPage beforePage = db.page(i); PdfPage afterPage = da.page(i)) {
+                    if (!Objects.equals(beforePage.extractText(), afterPage.extractText()))
+                        return false;
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
+    }
+
     // Reopens the candidate and checks it still parses with the expected page count.
     private static boolean valid(byte[] candidate, int expectedPages) {
         try (PdfDocument check = PdfDocument.open(candidate)) {
@@ -935,6 +989,30 @@ public final class PdfCompressor {
         return compress(doc, CompressOptions.builder()
                 .preset(CompressPreset.MAXIMUM)
                 .build()).bytes();
+    }
+
+    /* Progressive compression: steps through presets (LOSSLESS -> WEB -> SCREEN -> MAXIMUM with font subsetting) until the output is at or below {@code targetBytes}, returning the smallest result achieved. */
+    public static byte[] compressToTargetSize(PdfDocument doc, long targetBytes) {
+        CompressPreset[] ladder = {
+                CompressPreset.LOSSLESS,
+                CompressPreset.WEB,
+                CompressPreset.SCREEN,
+                CompressPreset.MAXIMUM
+        };
+        byte[] best = null;
+        for (CompressPreset preset : ladder) {
+            byte[] candidate = compress(doc, CompressOptions.builder()
+                    .preset(preset)
+                    .subsetFonts(preset != CompressPreset.LOSSLESS)
+                    .build()).bytes();
+            if (best == null || candidate.length < best.length) {
+                best = candidate;
+            }
+            if (best.length <= targetBytes) {
+                return best;
+            }
+        }
+        return best;
     }
 
     /**

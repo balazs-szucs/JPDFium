@@ -5,6 +5,7 @@ import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.Bookmark;
 import stirling.software.jpdfium.doc.MetadataTag;
 import stirling.software.jpdfium.doc.PageBoxes;
+import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
 import stirling.software.jpdfium.doc.PdfMerger;
@@ -14,6 +15,7 @@ import stirling.software.jpdfium.doc.PdfPageImporter;
 import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -24,8 +26,10 @@ import stirling.software.jpdfium.panama.DocBindings;
 import stirling.software.jpdfium.panama.EmbedPdfDocumentBindings;
 import stirling.software.jpdfium.panama.EmbedPdfTextBindings;
 import stirling.software.jpdfium.panama.JpdfiumLib;
+import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
+import stirling.software.jpdfium.panama.PdfiumRuntime;
 
 import java.awt.image.BufferedImage;
 import java.io.File;
@@ -63,7 +67,7 @@ import java.util.function.ObjIntConsumer;
  * <p>Independent {@code PdfDocument} instances may be used from separate threads:
  * PDFium itself is not thread-safe even across independent documents, so every
  * native call is serialised by the
- * {@link stirling.software.jpdfium.panama.PdfiumRuntime} execution domain.
+ * {@link PdfiumRuntime} execution domain.
  * That makes concurrent use safe, but PDFium work does not run in parallel - the
  * throughput ceiling is roughly one thread's worth of PDFium time.
  */
@@ -1032,34 +1036,75 @@ public final class PdfDocument implements AutoCloseable {
      * Flatten all pages using the specified mode.
      *
      * <ul>
-     *   <li>{@link FlattenMode#ANNOTATIONS}: bakes annotations and form fields into
-     *       the content stream. Text remains selectable. Uses native PDFium
-     *       {@code jpdfium_page_flatten}.</li>
+     *   <li>{@link FlattenMode#ANNOTATIONS}: bakes every drawable annotation, including
+     *       no-view markup, and form fields into the content stream. Text remains
+     *       selectable. Runs {@code jpdfium_doc_flatten_annotations}.</li>
      *   <li>{@link FlattenMode#FULL}: rasterizes each page at the given DPI,
-     *       replacing all content with an image. Nothing is selectable. Uses native
-     *       PDFium {@code jpdfium_page_to_image}.</li>
+     *       replacing all content with an image. Nothing is selectable. Follows the
+     *       on-screen view: screen-only markup is baked, while no-view, hidden and
+     *       invisible annotations are left out. Runs {@code
+     *       jpdfium_doc_flatten_to_images}.</li>
      * </ul>
+     *
+     * <p>A whole-document pass holds the process-wide PDFium domain for its whole
+     * duration, so other operations wait for it to finish; use
+     * {@link #flattenPage(int, int)} for interactive work.
      *
      * @param mode what to flatten (see {@link FlattenMode})
      * @param dpi  render resolution for {@link FlattenMode#FULL} (ignored for other modes)
      */
     public void flatten(FlattenMode mode, int dpi) {
         ensureOpen();
-        int count = pageCount();
-        for (int i = 0; i < count; i++) {
-            switch (mode) {
-                case ANNOTATIONS -> {
-                    long pageHandle = JpdfiumLib.pageOpen(handle, i);
-                    try {
-                        JpdfiumLib.pageFlatten(pageHandle);
-                    } finally {
-                        JpdfiumLib.pageClose(pageHandle);
-                    }
+        if (mode == null) throw new IllegalArgumentException("mode must not be null");
+        switch (mode) {
+            case ANNOTATIONS -> {
+                // Flatten rewrites page content in place and keeps every open page valid, so a partial pass only needs the content flag.
+                try {
+                    JpdfiumLib.docFlattenAnnotations(handle);
+                } finally {
+                    // A failed pass can still have baked the pages before it.
                     markContentModified();
                 }
-                case FULL -> convertPageToImage(i, dpi);
+            }
+            case FULL -> {
+                // Validate before the try: the Java guard in JpdfiumLib throws for a non-positive dpi before any native work, and the finally below would otherwise mark pages stale for an untouched document.
+                if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+                // Widget values often exist only as annotation appearances. PDFium's raster pass does not initialize a form-fill environment, so bake widgets into page content first; the raster then contains the same values a viewer shows.
+                boolean hadAnnotations = hasAnnotations();
+                try {
+                    JpdfiumLib.docFlattenAnnotationsDisplay(handle);
+                } finally {
+                    // The bake rewrites page content and keeps open pages valid. A later raster failure only rolls back the raster pass, so the annotation edit must stay visible as a modified document.
+                    if (hadAnnotations) markContentModified();
+                }
+                // The native pass rolls back any failure it can still undo and reports CONTENT_MUTATED only once the replaced pages can no longer be restored.
+                boolean replacedPages = false;
+                try {
+                    JpdfiumLib.docFlattenToImages(handle, dpi);
+                    // An empty document leaves nothing replaced, so nothing is stale.
+                    replacedPages = pageCount() > 0;
+                } catch (JPDFiumException e) {
+                    replacedPages = e.isContentMutated();
+                    throw e;
+                } finally {
+                    if (replacedPages) {
+                        invalidateOpenPages();
+                        markContentModified();
+                    }
+                }
             }
         }
+    }
+
+    /** True when any page still carries an annotation for the bake pass to consume. */
+    private boolean hasAnnotations() {
+        int pages = pageCount();
+        for (int i = 0; i < pages; i++) {
+            try (PdfPage open = page(i)) {
+                if (PdfAnnotations.count(open.rawHandleForRead()) > 0) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1370,8 +1415,14 @@ public final class PdfDocument implements AutoCloseable {
     public void convertPageToImage(int pageIndex, int dpi) {
         ensureOpen();
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+        // Page rasterization has no form environment; bake widget appearances into the page before rasterizing so field values are not dropped. The bake follows the on-screen view, so no-view markup stays out.
+        try (PdfPage page = page(pageIndex)) {
+            page.flattenForDisplay();
+        }
         JpdfiumLib.pageToImage(handle, pageIndex, dpi);
+        // The page is replaced by an image, so the document no longer matches the bytes it was opened with.
         invalidateOpenPages();
+        markContentModified();
     }
 
     /**
@@ -1395,6 +1446,58 @@ public final class PdfDocument implements AutoCloseable {
         JpdfiumLib.docSetSanitizeOnSave(handle, enable);
     }
 
+    /** Set a document information metadata value through the EmbedPDF extension. */
+    public void setMetadata(String tag, String value) {
+        ensureOpen();
+        if (DocBindings.EPDF_SetMetaText == null) {
+            throw new JPDFiumException("EPDF_SetMetaText is not available in this PDFium build");
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment tagSeg = arena.allocateFrom(tag);
+            MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
+            int ok = (int) DocBindings.EPDF_SetMetaText.invokeExact(
+                    rawHandle(), tagSeg, valueSeg);
+            if (ok == 0) {
+                throw new JPDFiumException("EPDF_SetMetaText failed for " + tag);
+            }
+            markContentModified();
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw t instanceof JPDFiumException jpe ? jpe
+                    : new JPDFiumException("Failed to set metadata " + tag, t);
+        }
+    }
+
+    /** Get /Trapped status matching {@link DocBindings} constants. */
+    public int getTrapped() {
+        ensureOpen();
+        if (DocBindings.EPDF_GetMetaTrapped == null) return DocBindings.PDFTRAPPED_NOTSET;
+        try {
+            return (int) DocBindings.EPDF_GetMetaTrapped.invokeExact(rawHandleForRead());
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to get /Trapped status", t);
+        }
+    }
+
+    /** Set /Trapped to false. */
+    public void setTrappedFalse() {
+        ensureOpen();
+        if (DocBindings.EPDF_SetMetaTrapped == null) {
+            throw new JPDFiumException("EPDF_SetMetaTrapped is not available in this PDFium build");
+        }
+        try {
+            int ok = (int) DocBindings.EPDF_SetMetaTrapped.invokeExact(
+                    rawHandle(), DocBindings.PDFTRAPPED_FALSE);
+            if (ok == 0) throw new JPDFiumException("EPDF_SetMetaTrapped failed");
+            markContentModified();
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw t instanceof JPDFiumException jpe ? jpe
+                    : new JPDFiumException("Failed to set /Trapped", t);
+        }
+    }
+
     /**
      * Returns the raw FPDF_DOCUMENT MemorySegment for direct PDFium FFM calls.
      *
@@ -1405,7 +1508,7 @@ public final class PdfDocument implements AutoCloseable {
      *
      * <p><strong>Outside the execution-domain guarantee:</strong> direct use of
      * this handle bypasses the admission, batching, and lifecycle ordering that
-     * {@link stirling.software.jpdfium.panama.PdfiumRuntime} enforces for all
+     * {@link PdfiumRuntime} enforces for all
      * built-in operations. It keeps working, but the domain makes no promise
      * about it; prefer the typed API, which is the migration target for scoped
      * advanced access in a future major version.

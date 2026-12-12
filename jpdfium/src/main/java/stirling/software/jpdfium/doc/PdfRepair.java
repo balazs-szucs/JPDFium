@@ -82,6 +82,11 @@ public final class PdfRepair {
     public boolean validateIcc() { return validateIcc; }
     public boolean validateJpx() { return validateJpx; }
 
+    /** True when the core qpdf-backed repair stage is available. */
+    public static boolean isSupported() {
+        return PdfOptimizer.isSupported();
+    }
+
     /** Create a new repair builder. */
     public static Builder builder() {
         return new Builder();
@@ -107,6 +112,26 @@ public final class PdfRepair {
     public static RepairResult.Status repairFile(Path input, Path output, int flags)
             throws IOException {
         return RepairLib.repairToFile(input, output, flags);
+    }
+
+    /* QDF repair with PDFium validation and the native repair cascade on failure. @return the first usable result, or {@link RepairResult.Status#FAILED} */
+    public static RepairResult repairQdf(byte[] input) {
+        if (input == null || input.length == 0) {
+            return new RepairResult(RepairResult.Status.FAILED, null,
+                    "{\"error\":\"empty input\"}");
+        }
+
+        byte[] qdf = PdfOptimizer.repair(input);
+        if (qdf != null) {
+            try (PdfDocument doc = PdfDocument.open(qdf)) {
+                if (doc.pageCount() > 0) {
+                    return new RepairResult(RepairResult.Status.FIXED, qdf, inspect(input));
+                }
+            } catch (Exception _) {
+                // QDF output is not openable by PDFium; let the cascade try.
+            }
+        }
+        return builder().input(input).all().build().execute();
     }
 
     /**
@@ -140,6 +165,20 @@ public final class PdfRepair {
             RepairResult rustResult = RepairLib.rustRepair(current);
             if (rustResult.isUsable()) {
                 coreResult = rustResult;
+            }
+        }
+
+        // Truncated PDF salvage: trim partial trailing object after last 'endobj' and append %%EOF
+        if (!coreResult.isUsable()) {
+            byte[] salvaged = salvageTruncatedPdf(current);
+            if (salvaged != null) {
+                RepairResult salvagedResult = RepairLib.repair(salvaged, flags);
+                if (!salvagedResult.isUsable() && useLopdfFallback) {
+                    salvagedResult = RepairLib.rustRepair(salvaged);
+                }
+                if (salvagedResult.isUsable()) {
+                    coreResult = salvagedResult;
+                }
             }
         }
 
@@ -310,5 +349,44 @@ public final class PdfRepair {
                     doUsePdfioFallback, doUseLopdfFallback, doTranscodeBrotli,
                     doValidateIcc, doValidateJpx, doWriteDiagnostics, doSanitize);
         }
+    }
+
+    private static byte[] salvageTruncatedPdf(byte[] input) {
+        if (input == null || input.length < 16) {
+            return null;
+        }
+        // Check %PDF- header within first 1024 bytes
+        int headerLimit = Math.min(input.length - 5, 1024);
+        boolean hasPdfHeader = false;
+        for (int i = 0; i <= headerLimit; i++) {
+            if (input[i] == '%' && input[i + 1] == 'P' && input[i + 2] == 'D'
+                    && input[i + 3] == 'F' && input[i + 4] == '-') {
+                hasPdfHeader = true;
+                break;
+            }
+        }
+        if (!hasPdfHeader) {
+            return null;
+        }
+
+        // Find last 'endobj' token
+        byte[] endobj = {'e', 'n', 'd', 'o', 'b', 'j'};
+        int lastEndObj = -1;
+        for (int i = input.length - endobj.length; i >= 0; i--) {
+            if (input[i] == 'e' && input[i + 1] == 'n' && input[i + 2] == 'd'
+                    && input[i + 3] == 'o' && input[i + 4] == 'b' && input[i + 5] == 'j') {
+                lastEndObj = i + endobj.length;
+                break;
+            }
+        }
+        if (lastEndObj <= 0) {
+            return null;
+        }
+
+        byte[] eof = {'\n', '%', '%', 'E', 'O', 'F', '\n'};
+        byte[] out = new byte[lastEndObj + eof.length];
+        System.arraycopy(input, 0, out, 0, lastEndObj);
+        System.arraycopy(eof, 0, out, lastEndObj, eof.length);
+        return out;
     }
 }
