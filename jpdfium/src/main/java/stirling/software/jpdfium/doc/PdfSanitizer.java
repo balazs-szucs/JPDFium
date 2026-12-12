@@ -19,6 +19,11 @@ import java.nio.file.Path;
  * content stream is the pdfium side's job; run that first, then this pass to
  * clean up the structural copies (structure tree, annotation text, metadata)
  * redaction leaves behind.
+ *
+ * <p>Signed documents are refused ({@link PdfSignatureGuard}) unless
+ * {@link #ACROFORM} is set, which deliberately drops the form (and with it
+ * the signature fields): plain sanitization rewrites the signed bytes and
+ * would silently invalidate the signature.
  */
 public final class PdfSanitizer {
 
@@ -34,6 +39,9 @@ public final class PdfSanitizer {
 
     /** Sanitize PDF bytes in memory; prefer {@link #sanitize(Path, Path, int, long)}. */
     public static byte[] sanitize(byte[] input, int flags) {
+        if ((flags & ACROFORM) == 0) {
+            PdfSignatureGuard.requireUnsigned(input, "sanitization");
+        }
         return QpdfLib.sanitize(input, flags);
     }
 
@@ -49,6 +57,9 @@ public final class PdfSanitizer {
     public static void sanitize(Path input, Path output, int flags, long maxBytes) throws IOException {
         if (maxBytes < 0) {
             throw new IllegalArgumentException("maxBytes must be >= 0 (0 = unlimited), got " + maxBytes);
+        }
+        if ((flags & ACROFORM) == 0) {
+            PdfSignatureGuard.requireUnsigned(input, "sanitization");
         }
         if (QpdfLib.sanitizeToFile(input, output, flags, maxBytes)) {
             return;
