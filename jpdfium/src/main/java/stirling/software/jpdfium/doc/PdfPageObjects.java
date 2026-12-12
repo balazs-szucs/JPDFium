@@ -4,12 +4,12 @@ import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.PageEditBindings;
-import stirling.software.jpdfium.panama.FfmHelper;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -277,7 +277,13 @@ public final class PdfPageObjects {
                 MemorySegment buf = arena.allocate(256);
                 int ok = (int) PageEditBindings.FPDFPageObjMark_GetName.invokeExact(mark, buf, 256L);
                 if (ok != 0) {
-                    marks.add(FfmHelper.fromByteString(buf, 256));
+                    // GetName returns only BOOL: decode to the first NUL. A fixed-width
+                    // decode baked trailing NULs into every name.
+                    int len = 0;
+                    while (len < 256 && buf.get(ValueLayout.JAVA_BYTE, len) != 0) len++;
+                    marks.add(new String(
+                            buf.asSlice(0, len).toArray(ValueLayout.JAVA_BYTE),
+                            StandardCharsets.UTF_8));
                 }
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
