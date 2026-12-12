@@ -25,6 +25,11 @@ import stirling.software.jpdfium.panama.RenderBindings;
  * This renderer draws the page and then calls {@code FPDF_FFLDraw} with a form
  * fill environment, which builds and paints those widget appearances.
  *
+ * <p>When the document sets {@code /NeedAppearances}, stale stored appearances are
+ * first regenerated from the field values (text and choice fields), because a
+ * stored stream may draw outdated text; the document's appearance streams are
+ * updated in place, as a viewer that redraws the field would leave them.
+ *
  * <pre>{@code
  * try (var doc = PdfDocument.open(Path.of("form.pdf"))) {
  *     RenderResult page = PdfFormRenderer.renderPage(doc, 0, 150);
@@ -59,12 +64,14 @@ public final class PdfFormRenderer {
         // open/render/draw/teardown sequence: PDFium form state is process-wide.
         return PdfiumRuntime.execute(() -> {
             MemorySegment rawDoc = document.rawHandle();
+            PdfFormFiller.regenerateAppearancesIfNeeded(rawDoc);
             PdfFormFiller.FormEnv env = PdfFormFiller.initFormEnvironment(rawDoc);
             try (PdfPage page = document.page(pageIndex)) {
                 MemorySegment rawPage = page.rawHandle();
                 PageSize size = page.size();
-                int width = Math.max(1, (int) Math.round(size.width() * dpi / 72.0));
-                int height = Math.max(1, (int) Math.round(size.height() * dpi / 72.0));
+                // Match PdfPage's native raster size, which floors the scaled page dimensions. Rounding here produced a one-pixel mismatch.
+                int width = Math.max(1, (int) Math.floor(size.width() * dpi / 72.0));
+                int height = Math.max(1, (int) Math.floor(size.height() * dpi / 72.0));
                 return render(env, rawPage, width, height);
             } finally {
                 try {
@@ -84,12 +91,19 @@ public final class PdfFormRenderer {
         int stride = Math.multiplyExact(width, 4);
         long required = (long) stride * height;
         long maxPixels = JpdfiumLib.maxRenderPixels();
+        if ((long) width * height > JpdfiumLib.HARD_MAX_RENDER_PIXELS) {
+            throw new FormFillException("render size " + width + "x" + height
+                    + " exceeds the hard ceiling of " + JpdfiumLib.HARD_MAX_RENDER_PIXELS
+                    + " pixels");
+        }
         if (maxPixels > 0 && (long) width * height > maxPixels) {
             throw new FormFillException("render size " + width + "x" + height
                     + " exceeds jpdfium.maxRenderPixels=" + maxPixels);
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment buffer = arena.allocate(required);
+            // The bridge paints no background, so untouched pixels would stay transparent black. Fill white first.
+            buffer.fill((byte) 0xFF);
             try {
                 FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, env.formHandle());
             } catch (Throwable t) {

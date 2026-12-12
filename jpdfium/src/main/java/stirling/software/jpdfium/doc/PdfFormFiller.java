@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -73,7 +74,7 @@ public final class PdfFormFiller {
     // Smart-map fill: type is detected at apply() time
     private final Map<String, String> mapValues = new LinkedHashMap<>();
 
-    private boolean flattenAfterFill = false;
+    private boolean flattenAfterFill;
 
     private PdfFormFiller(PdfDocument document) {
         this.document = document;
@@ -219,10 +220,10 @@ public final class PdfFormFiller {
         Set<Integer> pagesToFlatten = new LinkedHashSet<>();
 
         FormEnv formEnv = initFormEnvironment(rawDoc);
-        try {
+        try {  // NOPMD - form environment needs ordered native teardown
             Map<String, List<RadioMember>> radioGroupMembers = new LinkedHashMap<>();
 
-            processStandardFields(formEnv, pageCount, filledList, skippedList, pagesToFlatten, radioGroupMembers);
+            processStandardFields(formEnv, pageCount, filledList, pagesToFlatten, radioGroupMembers);
             processRadioGroups(formEnv.formHandle, radioGroupMembers, filledList, pagesToFlatten);
             collectSkipped(filledList, skippedList);
 
@@ -259,8 +260,72 @@ public final class PdfFormFiller {
         return new FormEnv(formHandle, formArena);
     }
 
+    /* Regenerate text/choice widget appearances from their field values when the document sets {@code /NeedAppearances}. A stored appearance stream may be stale in such a file (written by a producer that left drawing to the viewer); flattening or rendering it verbatim would bake or paint text the page does not show (upstream #7863). Without the flag the stored appearance is authoritative and is left alone. <p>Best-effort: a native build without the model API, or a redraw that returns failure for one field, leaves that field's appearance as-is. The model is enumerated and closed before any write, because a write invalidates it (see {@code PdfPageGeometry}). */
+    public static void regenerateAppearancesIfNeeded(MemorySegment rawDoc) {
+        if (FormFillBindings.EPDFForm_GetNeedAppearances == null
+                || FormFillBindings.EPDFForm_LoadModel == null
+                || FormFillBindings.EPDFForm_CloseModel == null
+                || FormFillBindings.EPDFForm_CountFields == null
+                || FormFillBindings.EPDFForm_GetFieldObjNum == null) {
+            return;
+        }
+        List<Integer> textChoiceFields = new ArrayList<>();
+        MemorySegment model;
+        try {
+            model = (MemorySegment) FormFillBindings.EPDFForm_LoadModel.invokeExact(rawDoc);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return;
+        }
+        if (model == null || MemorySegment.NULL.equals(model)) {
+            return;
+        }
+        try {
+            int need = (int) FormFillBindings.EPDFForm_GetNeedAppearances.invokeExact(model);
+            if (need == 0) {
+                return;
+            }
+            int count = (int) FormFillBindings.EPDFForm_CountFields.invokeExact(model);
+            for (int i = 0; i < count; i++) {
+                int family = FormFillBindings.EPDFForm_GetFieldFamily == null
+                        ? FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN
+                        : (int) FormFillBindings.EPDFForm_GetFieldFamily.invokeExact(model, i);
+                if (family != FormFillBindings.EPDF_FORMFIELD_FAMILY_TEXT
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_COMBOBOX
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_LISTBOX
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN) {
+                    continue;
+                }
+                int objNum = (int) FormFillBindings.EPDFForm_GetFieldObjNum.invokeExact(model, i);
+                if (objNum > 0) {
+                    textChoiceFields.add(objNum);
+                }
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return;
+        } finally {
+            try {
+                FormFillBindings.EPDFForm_CloseModel.invokeExact(model);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+            }
+        }
+        if (FormFillBindings.EPDFForm_RedrawFieldWidgets == null) {
+            return;
+        }
+        for (int objNum : textChoiceFields) {
+            try {
+                FormFillBindings.redrawFieldWidgets(rawDoc, objNum);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                // One field's failed redraw leaves its stored appearance; keep going.
+            }
+        }
+    }
+
     private void processStandardFields(FormEnv formEnv, int pageCount,
-                                        List<String> filledList, List<String> skippedList,
+                                        List<String> filledList,
                                         Set<Integer> pagesToFlatten,
                                         Map<String, List<RadioMember>> radioGroupMembers) {
         for (int pageIdx = 0; pageIdx < pageCount; pageIdx++) {
@@ -390,8 +455,9 @@ public final class PdfFormFiller {
      */
     private boolean handleCheckbox(MemorySegment formHandle, MemorySegment rawPage,
                                     MemorySegment annot, String fieldName) {
-        Boolean wantChecked = resolveCheckboxValue(fieldName);
-        if (wantChecked == null) return false;
+        Optional<Boolean> wanted = resolveCheckboxValue(fieldName);
+        if (wanted.isEmpty()) return false;
+        boolean wantChecked = wanted.get();
         try {
             // Read the export value for this checkbox (the "on" value)
             String exportValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
@@ -400,7 +466,7 @@ public final class PdfFormFiller {
             // Read current value
             String currentValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
             boolean currentlyChecked = !currentValue.isEmpty()
-                    && !currentValue.equalsIgnoreCase("Off");
+                    && !"Off".equalsIgnoreCase(currentValue);
             if (currentlyChecked == wantChecked) return true; // already correct
 
             // Attempt 1: simulated mouse click at annotation centre
@@ -412,7 +478,7 @@ public final class PdfFormFiller {
                 // Verify click took effect
                 String afterValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
                 boolean nowChecked = !afterValue.isEmpty()
-                        && !afterValue.equalsIgnoreCase("Off");
+                        && !"Off".equalsIgnoreCase(afterValue);
                 if (nowChecked == wantChecked) return true;
             }
 
@@ -423,7 +489,10 @@ public final class PdfFormFiller {
                 setAnnotString(arena, annot, AnnotationKeys.AS, targetValue);
                 return true;
             }
-        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return false; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
     }
 
     private boolean handleCombo(MemorySegment formHandle, MemorySegment rawPage, MemorySegment annot,
@@ -546,12 +615,14 @@ public final class PdfFormFiller {
         return null;
     }
 
-    private Boolean resolveCheckboxValue(String fieldName) {
-        if (checkboxValues.containsKey(fieldName)) return checkboxValues.get(fieldName);
-        if (mapValues.containsKey(fieldName)) {
-            return BooleanString.parse(mapValues.get(fieldName));
+    private Optional<Boolean> resolveCheckboxValue(String fieldName) {
+        if (checkboxValues.containsKey(fieldName)) {
+            return Optional.of(checkboxValues.get(fieldName));
         }
-        return null;
+        if (mapValues.containsKey(fieldName)) {
+            return Optional.ofNullable(BooleanString.parse(mapValues.get(fieldName)));
+        }
+        return Optional.empty();
     }
 
     private boolean hasRadioOp(String fieldName) {
@@ -626,9 +697,9 @@ public final class PdfFormFiller {
             long needed = (long) mh.invokeExact(arg1, arg2, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
-            @SuppressWarnings("unused")
             long written = (long) mh.invokeExact(arg1, arg2, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
+            if (written <= 2) return "";
+            return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return "";
@@ -641,12 +712,19 @@ public final class PdfFormFiller {
                     .invokeExact(formHandle, annot, index, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
-            @SuppressWarnings("unused")
             long written = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(formHandle, annot, index, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
+            if (written <= 2) return "";
+            return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return "";
+        }
+    }
+
+    /** Keeps the exact int return type that invokeExact requires. */
+    private static void consume(int value) {
+        if (value == Integer.MIN_VALUE) {
+            throw new IllegalStateException("unexpected native return value");
         }
     }
 
@@ -657,8 +735,8 @@ public final class PdfFormFiller {
             MemorySegment.copy(keyBytes, 0, keyBuf, ValueLayout.JAVA_BYTE, 0, keyBytes.length);
             keyBuf.set(ValueLayout.JAVA_BYTE, keyBytes.length, (byte) 0);
             MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
-            @SuppressWarnings("unused")
-            int ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg);
+            // A rejected key leaves the field as it was; apply() must still finish.
+            consume((int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg));
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
         }
@@ -680,7 +758,6 @@ public final class PdfFormFiller {
     }
 
     /** Invoke void(ADDRESS, ADDRESS) silently. */
-    @SuppressWarnings("unused")
     private static void safeSilent0b(MethodHandle mh, MemorySegment a, MemorySegment b) {
         try { mh.invokeExact(a, b); } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);

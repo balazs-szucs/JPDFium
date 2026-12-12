@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -28,7 +29,7 @@ import java.util.function.Supplier;
  *
  * <p>The lock is reentrant: nested calls on an admitted thread continue
  * inline with no re-admission. This centralized synchronous domain is the
- * end-game architecture. Parallel PDFium, if ever required, means bounded
+ * intended architecture. Parallel PDFium, if ever required, means bounded
  * worker processes, never removing serialization or per-document locks.
  *
  * <p>Lifecycle: {@code RUNNING -> QUIESCING -> DESTROYING -> STOPPED}, plus
@@ -356,6 +357,11 @@ public final class PdfiumRuntime {
                         "PDFium runtime is FAILED - restart the process");
             }
             if (!STATE.compareAndSet(State.QUIESCING, State.DESTROYING)) {
+                return;
+            }
+            // Cold shutdown (library never loaded): nothing to destroy. Calling jpdfium_destroy would throw and poison the runtime state.
+            if (SymbolLookup.loaderLookup().find("jpdfium_destroy").isEmpty()) {
+                STATE.set(State.STOPPED);
                 return;
             }
             try {
