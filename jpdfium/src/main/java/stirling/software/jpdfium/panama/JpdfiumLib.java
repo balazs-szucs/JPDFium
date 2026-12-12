@@ -1090,12 +1090,81 @@ public final class JpdfiumLib {
         return renderPage(page, dpi, transparent, 0);
     }
 
+    /**
+     * Composites straight RGBA bytes over opaque white in place.
+     *
+     * <p>Page content is painted onto an initially transparent backdrop (the page
+     * group, ISO 32000-2 §11.6.5.2 in the transparency chapter): blend modes must
+     * see that transparent backdrop, not white. Filling the bitmap white before
+     * rendering made e.g. Screen green over an empty area come out white and
+     * Difference green come out magenta. Opaque output therefore renders
+     * transparent and composites over white afterwards, here.
+     */
+    private static void compositeRgbaOverWhite(byte[] rgba) {
+        for (int off = 0; off < rgba.length; off += 4) {
+            int a = rgba[off + 3] & 0xFF;
+            if (a == 255) {
+                continue;
+            }
+            if (a == 0) {
+                rgba[off] = rgba[off + 1] = rgba[off + 2] = (byte) 0xFF;
+            } else {
+                int inv = 255 * (255 - a);
+                rgba[off] = (byte) ((((rgba[off] & 0xFF) * a + inv) / 255));
+                rgba[off + 1] = (byte) ((((rgba[off + 1] & 0xFF) * a + inv) / 255));
+                rgba[off + 2] = (byte) ((((rgba[off + 2] & 0xFF) * a + inv) / 255));
+            }
+            rgba[off + 3] = (byte) 0xFF;
+        }
+    }
+
+    /** Same composite for a TYPE_INT_RGB/ARGB raster copied from straight BGRA bytes. */
+    private static void compositeIntsOverWhite(int[] pixels) {
+        for (int i = 0; i < pixels.length; i++) {
+            int p = pixels[i];
+            int a = (p >>> 24) & 0xFF;
+            if (a == 255) {
+                continue;
+            }
+            if (a == 0) {
+                pixels[i] = 0xFF000000 | 0xFFFFFF;
+                continue;
+            }
+            int inv = 255 * (255 - a);
+            int r = ((((p >> 16) & 0xFF) * a + inv) / 255);
+            int g = ((((p >> 8) & 0xFF) * a + inv) / 255);
+            int b = ((((p & 0xFF) * a + inv) / 255));
+            pixels[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+        }
+    }
+
+    private static void compositeSegmentOverWhite(MemorySegment pixels, long byteLen) {
+        byte[] rgba = pixels.toArray(JAVA_BYTE);
+        compositeRgbaOverWhite(rgba);
+        MemorySegment.copy(MemorySegment.ofArray(rgba), 0, pixels, 0, byteLen);
+    }
+
+    /**
+     * Flags to pass to the bridge for one render. The bridge picks ANNOT|LCD_TEXT
+     * itself only for its opaque (white-filled) mode; renders now always use the
+     * transparent-backdrop mode, so preserve the old default explicitly.
+     */
+    private static int effectiveRenderFlags(boolean transparent, int flags) {
+        if (flags == 0 && !transparent) {
+            return RenderBindings.FPDF_ANNOT | RenderBindings.FPDF_LCD_TEXT;
+        }
+        return flags;
+    }
+
     public static RenderResult renderPage(long page, int dpi, boolean transparent, int flags) {
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         return PdfiumRuntime.execute(() -> {
             checkRenderBounds(page, dpi);
-            int nativeDpi = transparent ? -dpi : dpi;
-            check(JpdfiumH.jpdfium_render_page_flags(page, nativeDpi, flags, ADDR_SCRATCH, INT_SCRATCH, INT2_SCRATCH), "renderPage");
+            // Always render onto a transparent backdrop; composite over white
+            // afterwards for opaque output (see compositeRgbaOverWhite).
+            int nativeDpi = -dpi;
+            check(JpdfiumH.jpdfium_render_page_flags(page, nativeDpi,
+                    effectiveRenderFlags(transparent, flags), ADDR_SCRATCH, INT_SCRATCH, INT2_SCRATCH), "renderPage");
             int w = INT_SCRATCH.get(JAVA_INT, 0);
             int h = INT2_SCRATCH.get(JAVA_INT, 0);
             MemorySegment nativePtr = ADDR_SCRATCH.get(ADDRESS, 0);
@@ -1103,6 +1172,9 @@ public final class JpdfiumLib {
             BridgeAlloc.alloc(BridgeAlloc.Tag.RENDER_OUTPUT, byteLen);
             try {
                 byte[] rgba = nativePtr.reinterpret(byteLen).toArray(JAVA_BYTE);
+                if (!transparent) {
+                    compositeRgbaOverWhite(rgba);
+                }
                 return new RenderResult(w, h, rgba);
             } finally {
                 JpdfiumH.jpdfium_free_buffer(nativePtr);
@@ -1123,12 +1195,18 @@ public final class JpdfiumLib {
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         return PdfiumRuntime.execute(() -> {
             checkRenderBounds(page, dpi);
-            int nativeDpi = transparent ? -dpi : dpi;
-            check(JpdfiumH.jpdfium_render_page_flags(page, nativeDpi, flags, ADDR_SCRATCH, INT_SCRATCH, INT2_SCRATCH), "renderPage");
+            // Transparent backdrop always; opaque views are composited over
+            // white in place below (see compositeRgbaOverWhite).
+            int nativeDpi = -dpi;
+            check(JpdfiumH.jpdfium_render_page_flags(page, nativeDpi,
+                    effectiveRenderFlags(transparent, flags), ADDR_SCRATCH, INT_SCRATCH, INT2_SCRATCH), "renderPage");
             int w = INT_SCRATCH.get(JAVA_INT, 0);
             int h = INT2_SCRATCH.get(JAVA_INT, 0);
             MemorySegment nativePtr = ADDR_SCRATCH.get(ADDRESS, 0);
             long byteLen = (long) w * h * 4;
+            if (!transparent) {
+                compositeSegmentOverWhite(nativePtr.reinterpret(byteLen), byteLen);
+            }
             MemorySegment pixels = nativePtr.reinterpret(byteLen);
             BridgeAlloc.alloc(BridgeAlloc.Tag.RENDER_OUTPUT, byteLen);
             return new RenderedPageView(w, h, w * 4, 4, PixelFormat.RGBA_STRAIGHT,
@@ -1174,13 +1252,15 @@ public final class JpdfiumLib {
             // the raster, skipping renderPage's intermediate RGBA byte[] and per-pixel pack loop.
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment nativeTarget = arena.allocate(byteLen);
-                if (!transparent) {
-                    // Match jpdfium_render_page_flags, which fills the bitmap opaque white
-                    // before drawing so uncovered pixels are white rather than transparent.
-                    nativeTarget.fill((byte) 0xFF);
-                }
+                // Transparent backdrop always: a white-filled bitmap becomes the
+                // blend backdrop and corrupts blend modes (see
+                // compositeRgbaOverWhite). Opaque output is composited below.
+                nativeTarget.fill((byte) 0);
                 doRenderIntoNative(pageRawHandle0(page), nativeTarget, w, h, effective);
                 MemorySegment.copy(nativeTarget, 0, MemorySegment.ofArray(raster), 0, byteLen);
+            }
+            if (!transparent) {
+                compositeIntsOverWhite(raster);
             }
             return image;
         });

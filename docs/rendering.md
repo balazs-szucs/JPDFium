@@ -74,6 +74,7 @@ A DPI of zero or less is rejected with `IllegalArgumentException`, and the effec
 ## Color and transparency
 
 - The default background is opaque white. Pass `transparent = true`, or set `RenderOptions`, to render over a fully transparent background instead.
+- Opaque output is rendered onto a transparent backdrop first and composited over white afterwards, matching the page-group model: blend modes (Screen, Overlay, Difference, ...) see a transparent backdrop where the page paints nothing, not the white background. Filling the bitmap white before rendering corrupted those cells (see `synth/blend-white-backdrop/`).
 - The native pixel buffer is straight, non-premultiplied RGBA.
 - `RenderResult.toBufferedImage` produces `TYPE_INT_RGB` by default and `TYPE_INT_ARGB` when `ColorType.ARGB` is requested. `ColorType` also supports `GRAY` and `BINARY`.
 - `ImageFormat.supportsTransparency()` reports whether a format carries an alpha channel. It returns false for JPEG, BMP, and JPEG 2000.
