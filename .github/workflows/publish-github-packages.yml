@@ -45,15 +45,17 @@ jobs:
             sleep 30
           done
           exit 1
-      - name: Cross-build minimal Windows icudt78.dll + bare trimmed .dat
-        run: bash native/build-minimal-icu-windows.sh
-      - name: Upload trimmed Windows icudt78.dll
+      - name: Cross-build minimal Windows ICU data (78 + 79)
+        run: |
+          ICU_VER=78 ICU_MINOR=1 bash native/build-minimal-icu-windows.sh
+          ICU_VER=79 ICU_MINOR=1 bash native/build-minimal-icu-windows.sh
+      - name: Upload trimmed Windows ICU DLLs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-icu-trimmed
           path: |
-            native/dist/windows-x64/icudt78.dll
-            native/dist/windows-arm64/icudt78.dll
+            native/dist/windows-x64/icudt*.dll
+            native/dist/windows-arm64/icudt*.dll
           if-no-files-found: error
           retention-days: 1
       - name: Upload bare trimmed ICU .dat (for macOS wrap step)
@@ -70,7 +72,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x64,    runner: ubuntu-latest,    target_cpu: x64   }
+          - { platform: linux-x64,    runner: ubuntu-24.04,     target_cpu: x64   }
           - { platform: linux-arm64,  runner: ubuntu-24.04-arm, target_cpu: arm64 }
           # musl / Alpine (linux-musl-*). Built inside a matching-arch Alpine
           # container (eclipse-temurin:25-jdk-alpine = musl JDK) via docker run
@@ -93,7 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         # The musl legs build + smoke inside an Alpine container which ships its
         # own musl JDK - a glibc host JDK is neither needed nor usable there.
         if: matrix.libc != 'musl'
@@ -434,7 +436,7 @@ jobs:
       # The trimmed icudt78.dll (built by prep-windows-icu) must replace the
       # full 33 MB vcpkg one BEFORE the bundler's size gate runs, or the
       # windows bundle fails its size budget.
-      - name: Override icudt78.dll with trimmed copy (Windows only)
+      - name: Override icudt* with trimmed copy (Windows only)
         # Run AFTER the PDFium-siblings find above (which would copy PDFium's
         # 33 MB icudt78.dll) and BEFORE the bundler so the small trimmed copy
         # wins. download-artifact extracts on top, overwriting the larger one.
@@ -460,6 +462,25 @@ jobs:
 
           SIZE_GATE_STRICT=1 bash native/bundle-runtime-deps.sh ${{ matrix.platform }}
           ls -la native/dist/${{ matrix.platform }}/
+
+      - name: Check glibc floor
+        # The natives must load on the oldest supported glibc distribution, not just the runner that linked them.
+        if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64'
+        run: bash native/ci/check-glibc-floor.sh native/dist/${{ matrix.platform }}
+
+      - name: Check Linux runtime compatibility and preservation
+        if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64'
+        run: bash native/ci/check-linux-compatibility.sh ${{ matrix.platform }}
+        timeout-minutes: 60
+
+      - name: Upload Linux compatibility reports
+        if: always() && (matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-compat-${{ matrix.platform }}
+          path: jpdfium/build/test-results/nativeCompatibilityTest*/TEST-*.xml
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Sanity check
         # Skipped musl legs (no musl PDFium prebuild yet) or freebsd have no dist dir.
@@ -557,12 +578,12 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
-      - uses: actions/setup-java@2a69be27b0baa8a7ec1c0ba665dc022b180664c5 # v5.7.0
+      - uses: actions/setup-java@816722acf8fd27c9d1e9ae6ee6085da07e0d44c1 # v5.7.0
         with:
           distribution: 'temurin'
           java-version: '25'
 
-      - uses: gradle/actions/setup-gradle@ecf8cf2dcee84990dee44a7479c2b268de61e38d # v6.3.0
+      - uses: gradle/actions/setup-gradle@1cff18a4cfab5cd8d4c49a8ccf11c1ad18bb30b9 # v6.3.0
 
       - name: Install jextract
         run: |

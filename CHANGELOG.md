@@ -19,11 +19,137 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Added
 
+- PDF/X-1a, PDF/X-3, PDF/X-4, and PDF/X-6 metadata bootstrap. `PdfXConverter`
+  now sets the standard base version, writes a missing `/TrimBox`, and
+  optionally fails on non-embedded fonts. `PdfXOptions` gains
+  `requireEmbeddedFonts(...)`; `checkMetadata(Path)` adds a file-backed
+  metadata check.
+- `PdfPageGeometry.cropAndRemoveContentStrict(...)`, which removes a word that
+  crosses the crop edge instead of leaving its outside glyphs clipped and
+  extractable.
+
+### Fixed
+
+- Word and pattern redaction now removes text drawn with glyphs the embedded
+  font has no outline for, such as text using a truncated font subset. These
+  pages previously stopped with `RedactIncompleteException`.
+- `commitRedactions` now verifies that marked text was removed, as the other
+  redaction paths do, and raises `RedactIncompleteException` otherwise.
+- A page whose redaction did not finish stays unsavable until a later commit
+  removes the text that redaction left, not merely until any commit on the page
+  succeeds.
+- Redacting a word on rotated, mirrored or skewed text no longer removes
+  glyphs of the neighbouring words or paints over them: the redaction marks
+  and covers the word's own quad instead of the box around it.
+- `PdfVersionConverter` now writes a PDF 2.0 header for `PdfVersion.V2_0`.
+  PDFium's `FPDF_SaveWithVersion` rejects version codes above 17 (PDF 1.7) and
+  falls back to keeping the source document's version rather than writing a
+  PDF 2.0 header.
+- Refuse incremental saves after `PdfPage.redactInRect` modifies content, failing
+  closed with `RedactedSaveException` to protect redacted pages.
+
+## [1.3.0] - 2026-11-05
+
+### Added
+
+- In-process qpdf parity for the operations that previously required the
+  `qpdf` executable: QDF repair (`PdfOptimizer.repair`), content normalization,
+  unreferenced page-resource cleanup, full compression-level control, and
+  qpdf's image optimization pass with explicit JPEG quality. The low-level
+  bridge adds `jpdfium_qpdf_optimize_ex` and `jpdfium_qpdf_optimize_ex_file`;
+  the existing optimize entry points remain source- and binary-compatible.
+  Explicit compression levels are now honoured and coordinated across
+  concurrent writers instead of being ignored.
+- Structural inspection (`PdfStructuralInspector`, qpdf-backed JSON reports for
+  page/object counts, linearization validity, encryption, attachments, forms,
+  signatures, and warnings), lossless `/Info` editing (`PdfMetadataEditor`), and
+  `PdfRepair.repairQdf` for QDF repair with PDFium/PDFio/Rust fallbacks. The
+  bridge adds `jpdfium_qpdf_inspect`, `jpdfium_qpdf_inspect_file`,
+  `jpdfium_qpdf_set_docinfo`, and `jpdfium_qpdf_set_docinfo_file`.
+- File-backed qpdf inspection and metadata editing now parse and write straight
+  from/to disk, avoiding document-sized Java/native buffers. Measured on a
+  14.5 MB fixture: path inspection is 4.65x faster (1.743 to 0.375 ms/op) and
+  drops Java allocation from 15.2 MB/op to 1.0 KB/op; file metadata editing is
+  15.6% faster (19.388 to 16.359 ms/op).
 - `Automatic-Module-Name` in the `jpdfium-spring`, `jpdfium-vips`, and
   `jpdfium-natives-*` jars, which were previously named after the artifact file.
+- `PdfPageGeometry.AUTO_CONTENT_MARGIN` and the `cropAndRemoveContent`
+  overloads that accept a content-removal margin.
+
+### Fixed
+
+- The UTF-8 pattern engine and UTF-32 redaction engine used different C++ structs
+  with the same name, violating the one-definition rule in optimized builds.
+  Their native pattern types now have distinct names.
+- Applying annotation redactions produced by Adobe Acrobat (`commitRedactions`,
+  `applyRedaction`, and `applyRedactions`) unexpectedly drew a duplicate black
+  box near the bottom-left corner of the page: Acrobat's pre-baked `/RO`
+  (Redact Overlay) Form XObject uses an offset matrix translation that the
+  native overlay flattening ignored. Existing `/RO` streams are now stripped
+  before applying redactions, preventing misaligned overlays from being
+  flattened into the page. This also drops any overlay text or custom colour
+  baked into Acrobat's `/RO` stream.
+- Whole-word redaction skipped pages where words are separated by control
+  characters (some fonts map the space glyph to U+0002): the keyword prefilter
+  reads text without those characters and saw the words joined. The prefilter
+  now screens pages by substring and leaves the whole-word test to the native
+  matcher.
+- Region and text redaction left an image nested in a Form XObject intact under
+  the painted cover when the redaction covered only part of it. The covered
+  pixels are now erased and the image is moved to the page, as crop already did.
+- Redacting or cropping part of an image that is drawn more than once on a page
+  also erased the same pixels in the other placements, which nothing covered.
+  Such a request now fails with `RedactIncompleteException` before the page
+  changes, and the document can still be saved.
+- Redacting part of a JPEG XL, HEIF or AVIF image (encodings PDFium cannot
+  decode) dropped the whole picture. With an image codec registered (the
+  `jpdfium-vips` module) the image is now decoded, only the covered pixels are
+  erased, and the rest is kept. Without one it still fails closed. The bridge
+  adds `jpdfium_set_image_decoder`, which `JpdfiumLib` registers at startup.
+- A partly redacted image grew on save: the erased image was always stored as
+  8-bit RGB with a soft mask, even when it was opaque. It now gets a soft mask
+  only when it has transparency. Gray images are rewritten as `/DeviceGray`
+  by a qpdf pass at save, and 1-bit scans (JBIG2, CCITT) stay 1-bit. On an A4
+  300 dpi scan the redacted page drops from about 256 KB to 96 KB. If that pass
+  cannot run, the image keeps PDFium's 8-bit `/Indexed` gray form, which is
+  still fully redacted. The pass is file-to-file, so a large save does not hold
+  the whole document in memory.
+- Content redaction crashed on Windows inside HarfBuzz: the shaping cache handed
+  it font bytes it had marked read-only from a buffer that died with the function,
+  so shaping read freed memory. HarfBuzz now owns a copy of the font data.
+- Native file saves on Windows wrote every LF as CRLF because the staging file
+  was opened without `_O_BINARY`. The shifted offsets made PDFium's own reader
+  mis-resolve objects and reload page content as empty; every file-based save
+  overload was affected.
+- The linux-x64 natives required glibc 2.43 because the build ran on an
+  unpinned `ubuntu-latest` runner, so they failed to load on Ubuntu 24.04 and
+  any other distribution with an older glibc, with
+  "version `GLIBC_2.43' not found". linux-x64 now builds on Ubuntu 24.04 like
+  linux-arm64. PDFium and vips prebuild producers use the same baseline,
+  and publication gates reject shared libraries and final bundles requiring
+  glibc newer than 2.39, `GLIBCXX_3.4.33` or `CXXABI_1.3.15`.
+  Snapshot CI runs the staged Linux natives on Ubuntu 24.04 and 26.04,
+  including merge/extract preservation and vips codec tests, and rejects
+  skipped compatibility tests.
+- Merging and page extraction through qpdf kept only the pages and dropped the
+  rest of the document: form fields, page labels, named destinations, viewer
+  preferences, XMP metadata, the document language and the document
+  information dictionary. The first input now keeps its document-level data,
+  form fields from every input are carried over (a clashing field name is
+  renamed), and page labels are rebuilt for the new page order. Bookmarks, the
+  structure tree, XFA form and usage-rights signatures are still dropped,
+  because they describe the source document and are wrong once its pages are
+  rearranged, and the output is still written unencrypted.
+- `NOTICE.txt` in the natives jars now credits Skia, PCRE2 and its SLJIT JIT
+  compiler, pugixml, libunibreak, Expat, Brotli, bzip2 and LLVM libc++, which
+  were bundled without a notice, and the natives POMs name the bundled
+  libraries' licenses alongside MIT.
 
 ### Changed
 
+- Hard crop retains the outside glyphs of words touching the crop edge. The
+  page boxes clip those glyphs. A content-removal margin also retains content
+  within the margin outside the crop, clipped by the page boxes.
 - The published `jpdfium` jar no longer carries the GraalVM smoke-test PDFs.
   Those fixtures stay on the native-image build classpath, so the smoke test
   still reads them.
@@ -35,9 +161,21 @@ publishing workflows, not library releases, so they are not listed here.
   reconciles every documented version reference on every run, never moves the
   development version backwards, and updates its own branch in place instead of
   deleting it.
+- The `jpdfium` artifact no longer depends on TwelveMonkeys `imageio-tiff`.
+  Baseline TIFF, including multi-page output, uses the JDK ImageIO implementation;
+  `jpdfium-vips` handles advanced TIFF variants and multi-page TIFF through
+  libvips. Add TwelveMonkeys explicitly if you need BigTIFF, CMYK, or compression
+  variants without libvips.
+- The `jpdfium` artifact no longer publishes a transitive
+  `jpdfium-natives-linux-x64` dependency. Add the native module for your target
+  platform explicitly; this keeps unrelated platform binaries out of the
+  dependency graph and image.
 
 ### Removed
 
+- 10/12-bit AVIF **encoding**. The source-built AOM is encoder-only and
+  high-bit-depth support is disabled for payload size; 8-bit AVIF remains, and
+  dav1d still decodes high-bit-depth AVIF.
 - `stirling.software.jpdfium.text.edit` and its `TextEditor` placeholder, which
   had no members and could not be instantiated, and which nothing in the API, the
   tests, or the documentation referred to. The package and the class were public
@@ -246,7 +384,8 @@ PDFium-backed document, page, text, image, and redaction APIs. Per-version notes
 were not maintained; see the [Releases](https://github.com/Stirling-Tools/JPDFium/releases)
 page and the `v1.0.x` tags.
 
-[Unreleased]: https://github.com/Stirling-Tools/JPDFium/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Stirling-Tools/JPDFium/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Stirling-Tools/JPDFium/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Stirling-Tools/JPDFium/releases/tag/v1.2.0
 [1.1.5]: https://github.com/Stirling-Tools/JPDFium/releases/tag/v1.1.5
 [1.1.4]: https://github.com/Stirling-Tools/JPDFium/releases/tag/v1.1.4

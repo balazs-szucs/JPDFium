@@ -4,6 +4,7 @@
 // fonts, image, fission, pattern, audit) sharing jpdfium_redact_internal.h.
 // This file keeps the C entry points plus the thread-local scratch they run on.
 
+#include <epdf_annot.h>
 #include <epdf_redact.h>
 #include <fpdf_annot.h>
 #include <fpdf_edit.h>
@@ -112,25 +113,194 @@ struct ScratchGuard {
 
 // A redaction that mutates the page and then stops (JPDFIUM_ERR_REDACT_INCOMPLETE)
 // leaves the surviving content extractable, so record the applied zones and the
-// page whose redaction did not finish. DocCore::hasIncompleteRedaction then makes
-// every save path fail closed until a later commit actually resolves THAT page;
-// the record is per page, so a commit elsewhere cannot clear the failure.
-static void markRedactionIncomplete(PageWrapper* pw, const std::vector<FS_RECTF>& applied) {
+// page whose redaction did not finish, with the areas it covered. DocCore::hasIncompleteRedaction then makes every save path fail closed until a later commit actually resolves THAT page (see resolveIncompleteRedaction); the record is per page, so a commit elsewhere cannot clear the failure.
+static void markRedactionIncomplete(PageWrapper* pw, const std::vector<RedactArea>& applied) {
     if (!pw || !pw->core) return;
     pw->core->contentRedacted = true;
-    pw->core->incompleteRedactPages.insert(pw->pageIndex);
-    for (const auto& ar : applied) {
-        pw->core->addRedactZone(pw->pageIndex, ar.left, ar.bottom, ar.right, ar.top);
+    std::vector<RedactArea>& areas = pw->core->incompleteRedactPages[pw->pageIndex];
+    for (const RedactArea& a : applied) {
+        pw->core->addRedactZone(pw->pageIndex, a.rect.left, a.rect.bottom, a.rect.right,
+                                a.rect.top);
+        areas.push_back(a);
     }
 }
 
-static void markRedactionIncomplete(PageWrapper* pw, const std::vector<TextMatch>& applied) {
-    if (!pw || !pw->core) return;
-    pw->core->contentRedacted = true;
-    pw->core->incompleteRedactPages.insert(pw->pageIndex);
-    for (const auto& m : applied) {
-        pw->core->addRedactZone(pw->pageIndex, m.bboxL, m.bboxB, m.bboxR, m.bboxT);
+static void markRedactionIncomplete(PageWrapper* pw, const std::vector<FS_RECTF>& applied) {
+    std::vector<RedactArea> areas;
+    areas.reserve(applied.size());
+    for (const FS_RECTF& r : applied) areas.push_back(RedactArea{r, {}});
+    markRedactionIncomplete(pw, areas);
+}
+
+// The area a match's REDACT mark covers: its quad where it has one, since that, not the bbox around it, is what the redactor applies on rotated text.
+static RedactArea areaOf(const TextMatch& m) {
+    RedactArea area{makePageRect(m.bboxL, m.bboxB, m.bboxR, m.bboxT), {}};
+    if (m.hasQuad) area.quads.push_back(m.quad);
+    return area;
+}
+
+static void markRedactionIncomplete(PageWrapper* pw, const std::vector<TextMatch>& matches) {
+    std::vector<RedactArea> areas;
+    areas.reserve(matches.size());
+    for (const TextMatch& m : matches) areas.push_back(areaOf(m));
+    markRedactionIncomplete(pw, areas);
+}
+
+// Paints the cover over a redacted area in `argb` (nothing when fully transparent): over each quad where the area has them, so a cover on rotated text stops at the word as the redaction did, else over its rect.
+static void paintCover(FPDF_PAGE page, const RedactArea& area, uint32_t argb) {
+    unsigned int alf = (argb >> 24) & 0xFF;
+    if (alf == 0) return;
+    unsigned int red = (argb >> 16) & 0xFF;
+    unsigned int grn = (argb >> 8) & 0xFF;
+    unsigned int blu = argb & 0xFF;
+    std::vector<FPDF_PAGEOBJECT> shapes;
+    if (area.quads.empty()) {
+        shapes.push_back(FPDFPageObj_CreateNewRect(area.rect.left, area.rect.bottom,
+                                                   area.rect.right - area.rect.left,
+                                                   area.rect.top - area.rect.bottom));
+    } else {
+        for (const FS_QUADPOINTSF& q : area.quads) {
+            FPDF_PAGEOBJECT path = FPDFPageObj_CreateNewPath(q.x1, q.y1);
+            if (!path) continue;
+            FPDFPath_LineTo(path, q.x2, q.y2);
+            FPDFPath_LineTo(path, q.x4, q.y4);
+            FPDFPath_LineTo(path, q.x3, q.y3);
+            FPDFPath_Close(path);
+            shapes.push_back(path);
+        }
     }
+    for (FPDF_PAGEOBJECT shape : shapes) {
+        if (!shape) continue;
+        FPDFPageObj_SetFillColor(shape, red, grn, blu, alf);
+        FPDFPath_SetDrawMode(shape, FPDF_FILLMODE_ALTERNATE, 0);
+        FPDFPage_InsertObject(page, shape);
+    }
+}
+
+namespace {
+// A REDACT annotation a commit applies, with the area it covers.
+struct CommitMark {
+    FPDF_ANNOTATION annot = nullptr;
+    RedactArea area;
+};
+}  // namespace
+
+// FS_QUADPOINTSF slot order: (x1,y1)-(x2,y2) is the top edge and (x3,y3)-(x4,y4) the bottom one, so the polygon runs 1-2-4-3. A point on an edge counts as inside; a quad whose corners coincide contains nothing.
+static bool pointInQuad(double x, double y, const FS_QUADPOINTSF& q) {
+    const double px[4] = {q.x1, q.x2, q.x4, q.x3};
+    const double py[4] = {q.y1, q.y2, q.y4, q.y3};
+    int side = 0;
+    for (int i = 0; i < 4; ++i) {
+        int j = (i + 1) % 4;
+        double cross = (px[j] - px[i]) * (y - py[i]) - (py[j] - py[i]) * (x - px[i]);
+        if (cross == 0) continue;
+        int s = cross > 0 ? 1 : -1;
+        if (side == 0) {
+            side = s;
+        } else if (s != side) {
+            return false;
+        }
+    }
+    return side != 0;
+}
+
+// Same tolerance as the redactor's own quad checks (kRegionQuadTolerance).
+static constexpr float kQuadTolerance = 1e-4f;
+
+// A usable tilted quad, read as the redactor reads one: finite corners, edges of real length, opposite edges running the same way, and one winding at both ends.
+static bool quadWellFormed(const FS_QUADPOINTSF& q) {
+    const float xs[4] = {q.x1, q.x2, q.x3, q.x4};
+    const float ys[4] = {q.y1, q.y2, q.y3, q.y4};
+    for (int i = 0; i < 4; ++i) {
+        if (!std::isfinite(xs[i]) || !std::isfinite(ys[i])) return false;
+    }
+    float ux = q.x2 - q.x1, uy = q.y2 - q.y1;  // top edge
+    float lx = q.x4 - q.x3, ly = q.y4 - q.y3;  // bottom edge
+    float sx = q.x3 - q.x1, sy = q.y3 - q.y1;  // start side
+    float ex = q.x4 - q.x2, ey = q.y4 - q.y2;  // end side
+    float lenU = std::hypot(ux, uy), lenL = std::hypot(lx, ly);
+    float lenS = std::hypot(sx, sy), lenE = std::hypot(ex, ey);
+    if (lenU <= kQuadTolerance || lenL <= kQuadTolerance || lenS <= kQuadTolerance ||
+        lenE <= kQuadTolerance)
+        return false;
+    if (ux * lx + uy * ly <= 0 || sx * ex + sy * ey <= 0) return false;
+    float startArea = ux * sy - uy * sx;
+    float endArea = lx * ey - ly * ex;
+    if (std::fabs(startArea) <= kQuadTolerance * lenU * lenS) return false;
+    if (std::fabs(endArea) <= kQuadTolerance * lenL * lenE) return false;
+    return std::signbit(startArea) == std::signbit(endArea);
+}
+
+static bool quadAxisAligned(const FS_QUADPOINTSF& q) {
+    float scale =
+        std::max({1.0f, std::hypot(q.x2 - q.x1, q.y2 - q.y1), std::hypot(q.x4 - q.x3, q.y4 - q.y3),
+                  std::hypot(q.x3 - q.x1, q.y3 - q.y1), std::hypot(q.x4 - q.x2, q.y4 - q.y2)});
+    float tol = kQuadTolerance * scale;
+    return std::fabs(q.y1 - q.y2) <= tol && std::fabs(q.y3 - q.y4) <= tol &&
+           std::fabs(q.x1 - q.x3) <= tol && std::fabs(q.x2 - q.x4) <= tol;
+}
+
+// The areas the redactor actually applies for a mark, so the audit checks what was redacted rather than what the mark declared: a well-formed tilted quad as itself, any other quad as the box around its corners, and the mark's rect alone when a quad has non-finite corners or no area, since the redactor then ignores the quads.
+static void appendRedactorAreas(const RedactArea& mark, std::vector<RedactArea>& out) {
+    std::vector<RedactArea> areas;
+    for (const FS_QUADPOINTSF& q : mark.quads) {
+        const float xs[4] = {q.x1, q.x2, q.x3, q.x4};
+        const float ys[4] = {q.y1, q.y2, q.y3, q.y4};
+        bool finite = true;
+        for (int i = 0; i < 4; ++i) finite = finite && std::isfinite(xs[i]) && std::isfinite(ys[i]);
+        float l = std::min({xs[0], xs[1], xs[2], xs[3]});
+        float r = std::max({xs[0], xs[1], xs[2], xs[3]});
+        float b = std::min({ys[0], ys[1], ys[2], ys[3]});
+        float t = std::max({ys[0], ys[1], ys[2], ys[3]});
+        if (!finite || r <= l || t <= b) {
+            out.push_back(RedactArea{mark.rect, {}});
+            return;
+        }
+        RedactArea area{makePageRect(l, b, r, t), {}};
+        if (quadWellFormed(q) && !quadAxisAligned(q)) area.quads.push_back(q);
+        areas.push_back(std::move(area));
+    }
+    if (areas.empty()) {
+        out.push_back(RedactArea{mark.rect, {}});
+        return;
+    }
+    for (RedactArea& a : areas) out.push_back(std::move(a));
+}
+
+// Whether text survived in the areas a redaction covered: hardens commit with the same verified-removal check the other redaction paths run. The redactor reports success without saying which glyphs it removed, and it passes over glyphs it cannot measure (one with no outline is a point at its origin), so the page is re-extracted: a char at least half inside a plain area, or centred inside a quad of a quad area, survived it. A quad area is not judged by its rect, which also spans text beside rotated quads that the redactor rightly kept. Chars PDFium generates (separators it inserts between runs) have no content to remove, and an outline-less glyph is judged by the cell a cover for it spans.
+static bool textLeftIn(FPDF_TEXTPAGE audit, const std::vector<RedactArea>& areas) {
+    int n = FPDFText_CountChars(audit);
+    for (int ci = 0; ci < n; ++ci) {
+        if (FPDFText_IsGenerated(audit, ci) == 1) continue;
+        double l, r, b, t;
+        if (!outlineAwareCharBox(audit, ci, &l, &r, &b, &t)) continue;
+        for (const RedactArea& area : areas) {
+            if (area.quads.empty()) {
+                if (charInRect(l, b, r, t, area.rect.left, area.rect.bottom, area.rect.right,
+                               area.rect.top))
+                    return true;
+                continue;
+            }
+            for (const FS_QUADPOINTSF& q : area.quads) {
+                if (pointInQuad(0.5 * (l + r), 0.5 * (b + t), q)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Clears this page's unfinished-redaction record once none of the areas recorded for it still holds text. A commit that verified only its own marks cannot clear it: an earlier failure elsewhere on the page may still have survivors. False while survivors remain, or when the page text cannot be read to tell.
+static bool resolveIncompleteRedaction(PageWrapper* pw) {
+    if (!pw->core) return true;
+    auto it = pw->core->incompleteRedactPages.find(pw->pageIndex);
+    if (it == pw->core->incompleteRedactPages.end()) return true;
+    FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+    if (!audit) return false;
+    bool survivors = textLeftIn(audit, it->second);
+    FPDFText_ClosePage(audit);
+    if (survivors) return false;
+    pw->core->incompleteRedactPages.erase(it);
+    return true;
 }
 
 int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, uint32_t argb,
@@ -176,13 +346,16 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         matches.push_back(std::move(tm));
 
         std::vector<FPDF_PAGEOBJECT> paintedCovers;
-        int32_t rc =
-            objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, &paintedCovers);
+        bool refusedUnmodified = false;
+        int32_t rc = objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core,
+                                         &paintedCovers, nullptr, false, &refusedUnmodified);
         FPDFText_ClosePage(tp);
         if (rc != JPDFIUM_OK) {
             // objectFissionRedact mutates the page before it audits, so a
-            // half-finished region redaction has already destroyed content.
-            if (rc == JPDFIUM_ERR_REDACT_INCOMPLETE) markRedactionIncomplete(pw, matches);
+            // half-finished region redaction has already destroyed content. A refusal before any change leaves nothing half-done to protect.
+            if (rc == JPDFIUM_ERR_REDACT_INCOMPLETE && !refusedUnmodified) {
+                markRedactionIncomplete(pw, matches);
+            }
             return rc;
         }
 
@@ -302,6 +475,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         // unrenderable, so the span grows to the whole cluster.
         alignMatchesToShapedClusters(tp, matches);
 #endif
+        orientMatchQuads(tp, matches);
 
         // Expected surviving-text fingerprint (pre-redaction).
         std::vector<char> redactSet(count, 0);
@@ -335,6 +509,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             rect.right = m.bboxR;
             rect.top = m.bboxT;
             FPDFAnnot_SetRect(annot, &rect);
+            if (m.hasQuad) FPDFAnnot_AppendAttachmentPoints(annot, &m.quad);
 
             uint32_t rem = 0;
             FPDF_BOOL ok = EPDFPage_ApplyRedactions(pw->page, &annot, 1, &rem);
@@ -356,29 +531,14 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             // half-redacted document, so keep the redacted-save guards (no
             // incremental save, sanitize on save) AND fail every save until the
             // caller resolves the page.
-            markRedactionIncomplete(pw, appliedRects);
+            markRedactionIncomplete(pw, sortedMatches);
             return JPDFIUM_ERR_REDACT_INCOMPLETE;
         }
         if (epdfOk) {
             FPDFText_ClosePage(tp);
             tp = nullptr;
 
-            unsigned int alf = (argb >> 24) & 0xFF;
-            unsigned int red = (argb >> 16) & 0xFF;
-            unsigned int grn = (argb >> 8) & 0xFF;
-            unsigned int blu = argb & 0xFF;
-
-            if (alf > 0) {
-                for (const auto& ar : appliedRects) {
-                    FPDF_PAGEOBJECT rectObj = FPDFPageObj_CreateNewRect(
-                        ar.left, ar.bottom, ar.right - ar.left, ar.top - ar.bottom);
-                    if (rectObj) {
-                        FPDFPageObj_SetFillColor(rectObj, red, grn, blu, alf);
-                        FPDFPath_SetDrawMode(rectObj, FPDF_FILLMODE_ALTERNATE, 0);
-                        FPDFPage_InsertObject(pw->page, rectObj);
-                    }
-                }
-            }
+            for (const TextMatch& m : sortedMatches) paintCover(pw->page, areaOf(m), argb);
             FPDFPage_GenerateContent(pw->page);
 
             if (pw->core) {
@@ -393,8 +553,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             FPDFText_ClosePage(tp);
             tp = nullptr;
             if (rc != JPDFIUM_OK) {
-                // The fission engine mutates the page before it audits: a
-                // half-finished fallback redaction must fail every save closed.
+                // The fission engine mutates the page before it audits, and the failed EPDF pass may have left its REDACT annotations behind: a half-finished fallback redaction must fail every save closed.
                 if (rc == JPDFIUM_ERR_REDACT_INCOMPLETE) markRedactionIncomplete(pw, matches);
                 return rc;
             }
@@ -420,7 +579,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             // Content was removed but the audit still finds survivors: the page is
             // half-redacted, so no save may serialize it until a commit resolves it.
             if (epdfOk) {
-                markRedactionIncomplete(pw, appliedRects);
+                markRedactionIncomplete(pw, sortedMatches);
             } else {
                 markRedactionIncomplete(pw, matches);
             }
@@ -439,6 +598,28 @@ int32_t jpdfium_page_flatten(int64_t page) noexcept {
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
     int rc = FPDFPage_Flatten(pw->page, FLAT_NORMALDISPLAY);
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_doc_flatten_annotations(int64_t docHandle) noexcept {
+    bool mutated = false;
+    try {
+        DocWrapper* dw = decodeDoc(docHandle);
+        if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
+        const int count = FPDF_GetPageCount(dw->core->doc);
+        for (int i = 0; i < count; ++i) {
+            UniquePage page(FPDF_LoadPage(dw->core->doc, i));
+            if (!page) return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NOT_FOUND;
+            const int rc = FPDFPage_Flatten(page.get(), FLAT_NORMALDISPLAY);
+            if (rc != FLATTEN_SUCCESS && rc != FLATTEN_NOTHINGTODO) {
+                return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;
+            }
+            if (rc == FLATTEN_SUCCESS) mutated = true;
+        }
+        // Flatten rewrites content in place and keeps every FPDF_PAGE valid, so the structural generation must not move; Java tracks the edit itself.
+        return JPDFIUM_OK;
+    } catch (...) {
+        return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;
+    }
 }
 
 // Word-list redaction with padding
@@ -519,6 +700,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 #ifdef JPDFIUM_HAS_HARFBUZZ
         alignMatchesToShapedClusters(tp, matches);
 #endif
+        orientMatchQuads(tp, matches);
         std::vector<char>& redactSet = t_redactScratch.redactSet;
         redactSet.assign(count, 0);
         for (auto& m : matches)
@@ -570,6 +752,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             rect.right = m.bboxR;
             rect.top = m.bboxT;
             FPDFAnnot_SetRect(annot, &rect);
+            if (m.hasQuad) FPDFAnnot_AppendAttachmentPoints(annot, &m.quad);
 
             uint32_t rem = 0;
             FPDF_BOOL ok = EPDFPage_ApplyRedactions(pw->page, &annot, 1, &rem);
@@ -591,29 +774,14 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             // half-redacted document, so keep the redacted-save guards (no
             // incremental save, sanitize on save) AND fail every save until the
             // caller resolves the page.
-            markRedactionIncomplete(pw, appliedRects);
+            markRedactionIncomplete(pw, sortedMatches);
             return JPDFIUM_ERR_REDACT_INCOMPLETE;
         }
         if (epdfOk) {
             FPDFText_ClosePage(tp);
             tp = nullptr;
 
-            unsigned int alf = (argb >> 24) & 0xFF;
-            unsigned int red = (argb >> 16) & 0xFF;
-            unsigned int grn = (argb >> 8) & 0xFF;
-            unsigned int blu = argb & 0xFF;
-
-            if (alf > 0) {
-                for (const auto& ar : appliedRects) {
-                    FPDF_PAGEOBJECT rectObj = FPDFPageObj_CreateNewRect(
-                        ar.left, ar.bottom, ar.right - ar.left, ar.top - ar.bottom);
-                    if (rectObj) {
-                        FPDFPageObj_SetFillColor(rectObj, red, grn, blu, alf);
-                        FPDFPath_SetDrawMode(rectObj, FPDF_FILLMODE_ALTERNATE, 0);
-                        FPDFPage_InsertObject(pw->page, rectObj);
-                    }
-                }
-            }
+            for (const TextMatch& m : sortedMatches) paintCover(pw->page, areaOf(m), argb);
             FPDFPage_GenerateContent(pw->page);
 
             if (pw->core) {
@@ -655,7 +823,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             // Survivors after a mutation: fail every save until a commit resolves
             // this page (same contract as jpdfium_redact_pattern).
             if (epdfOk) {
-                markRedactionIncomplete(pw, appliedRects);
+                markRedactionIncomplete(pw, sortedMatches);
             } else {
                 markRedactionIncomplete(pw, matches);
             }
@@ -669,7 +837,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             if (!remaining.empty()) {
                 FPDFText_ClosePage(audit);
                 if (epdfOk) {
-                    markRedactionIncomplete(pw, appliedRects);
+                    markRedactionIncomplete(pw, sortedMatches);
                 } else {
                     markRedactionIncomplete(pw, matches);
                 }
@@ -865,6 +1033,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
         // unrenderable, so the span grows to the whole cluster.
         alignMatchesToShapedClusters(tp, matches);
 #endif
+        orientMatchQuads(tp, matches);
 
         // Create REDACT annotations from matches (zero content mutation)
         unsigned int r = (argb >> 16) & 0xFF;
@@ -882,6 +1051,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
             rect.right = m.bboxR;
             rect.top = m.bboxT;
             FPDFAnnot_SetRect(annot, &rect);
+            if (m.hasQuad) FPDFAnnot_AppendAttachmentPoints(annot, &m.quad);
             FPDFAnnot_SetColor(annot, FPDFANNOT_COLORTYPE_InteriorColor, r, g, b, 255);
             FPDFPage_CloseAnnot(annot);
             createdCount++;
@@ -918,12 +1088,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
     try {
         // Collect all REDACT annotations and rects
         int total = FPDFPage_GetAnnotCount(pw->page);
-        struct AnnotItem {
-            FPDF_ANNOTATION annot = nullptr;
-            FS_RECTF rect{};
-            std::vector<FS_QUADPOINTSF> quads;
-        };
-        std::vector<AnnotItem> redactAnnots;
+        std::vector<CommitMark> redactAnnots;
         std::vector<int> redactIndices;
 
         for (int i = 0; i < total; ++i) {
@@ -932,14 +1097,14 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
             if (FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_REDACT) {
                 FS_RECTF rect;
                 if (FPDFAnnot_GetRect(a, &rect)) {
-                    AnnotItem item;
+                    CommitMark item;
                     item.annot = a;
-                    item.rect = rect;
+                    item.area.rect = rect;
                     size_t qc = FPDFAnnot_CountAttachmentPoints(a);
                     for (size_t qi = 0; qi < qc; ++qi) {
                         FS_QUADPOINTSF qp;
                         if (FPDFAnnot_GetAttachmentPoints(a, qi, &qp)) {
-                            item.quads.push_back(qp);
+                            item.area.quads.push_back(qp);
                         }
                     }
                     redactAnnots.push_back(std::move(item));
@@ -959,19 +1124,27 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         // Apply in reverse reading order (bottom-to-top, right-to-left) to avoid
         // text matrix shifting artifacts across multiple regions in the same text object.
         std::sort(redactAnnots.begin(), redactAnnots.end(),
-                  [](const AnnotItem& a, const AnnotItem& b) {
-                      if (std::abs(a.rect.bottom - b.rect.bottom) > 2.0f) {
-                          return a.rect.bottom < b.rect.bottom;
+                  [](const CommitMark& a, const CommitMark& b) {
+                      if (std::abs(a.area.rect.bottom - b.area.rect.bottom) > 2.0f) {
+                          return a.area.rect.bottom < b.area.rect.bottom;
                       }
-                      return a.rect.left > b.rect.left;
+                      return a.area.rect.left > b.area.rect.left;
                   });
 
         std::vector<FS_RECTF> redactRects;
+        std::vector<RedactArea> redactAreas;
         redactRects.reserve(redactAnnots.size());
-        for (const auto& item : redactAnnots) redactRects.push_back(item.rect);
+        redactAreas.reserve(redactAnnots.size());
+        for (const auto& item : redactAnnots) {
+            redactRects.push_back(item.area.rect);
+            appendRedactorAreas(item.area, redactAreas);
+        }
 
         bool epdfOk = true;
         for (auto& item : redactAnnots) {
+            // Drop Acrobat's pre-baked /RO overlay: EmbedPDF ignores its /Matrix and repaints it near the origin, while we draw our own cover below.
+            EPDFAnnot_RemoveKey(item.annot, "RO");
+
             uint32_t rem = 0;
             FPDF_BOOL ok = EPDFPage_ApplyRedactions(pw->page, &item.annot, 1, &rem);
             FPDFPage_CloseAnnot(item.annot);
@@ -981,57 +1154,36 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
             }
         }
         if (epdfOk) {
-            unsigned int alf = (argb >> 24) & 0xFF;
-            unsigned int red = (argb >> 16) & 0xFF;
-            unsigned int grn = (argb >> 8) & 0xFF;
-            unsigned int blu = argb & 0xFF;
-
-            if (alf > 0) {
-                for (const auto& item : redactAnnots) {
-                    if (!item.quads.empty()) {
-                        for (const auto& q : item.quads) {
-                            FPDF_PAGEOBJECT pObj = FPDFPageObj_CreateNewPath(q.x1, q.y1);
-                            if (!pObj) continue;
-                            FPDFPath_LineTo(pObj, q.x2, q.y2);
-                            FPDFPath_LineTo(pObj, q.x4, q.y4);
-                            FPDFPath_LineTo(pObj, q.x3, q.y3);
-                            FPDFPath_Close(pObj);
-                            FPDFPageObj_SetFillColor(pObj, red, grn, blu, alf);
-                            FPDFPath_SetDrawMode(pObj, FPDF_FILLMODE_ALTERNATE, 0);
-                            FPDFPage_InsertObject(pw->page, pObj);
-                        }
-                    } else {
-                        FPDF_PAGEOBJECT rect = FPDFPageObj_CreateNewRect(
-                            item.rect.left, item.rect.bottom, item.rect.right - item.rect.left,
-                            item.rect.top - item.rect.bottom);
-                        if (rect) {
-                            FPDFPageObj_SetFillColor(rect, red, grn, blu, alf);
-                            FPDFPath_SetDrawMode(rect, FPDF_FILLMODE_ALTERNATE, 0);
-                            FPDFPage_InsertObject(pw->page, rect);
-                        }
-                    }
-                }
-            }
+            for (const RedactArea& area : redactAreas) paintCover(pw->page, area, argb);
             FPDFPage_GenerateContent(pw->page);
 
+            // The redactor removed the marks it applied, so they no longer hold a save back as unapplied, whatever the audit below finds.
             if (pw->core) {
-                pw->core->contentRedacted = true;
-                // This page's rectangles were applied and verified, so an earlier
-                // half-finished redaction on THIS page is resolved. Pages are tracked
-                // individually, so a commit elsewhere cannot clear a page that still
-                // has surviving content.
-                if (!redactRects.empty()) {
-                    pw->core->incompleteRedactPages.erase(pw->pageIndex);
-                }
-                for (const auto& ar : redactRects) {
-                    pw->core->addRedactZone(pw->pageIndex, ar.left, ar.bottom, ar.right, ar.top);
-                }
                 pw->core->unappliedRedactMarksCount =
                     std::max(0, pw->core->unappliedRedactMarksCount -
                                     static_cast<int32_t>(redactRects.size()));
             }
+
+            FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+            if (!audit) {
+                markRedactionIncomplete(pw, redactAreas);
+                return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
+            }
+            bool survivors = textLeftIn(audit, redactAreas);
+            FPDFText_ClosePage(audit);
+            if (survivors) {
+                markRedactionIncomplete(pw, redactAreas);
+                return JPDFIUM_ERR_REDACT_INCOMPLETE;
+            }
+
+            if (pw->core) {
+                pw->core->contentRedacted = true;
+                for (const auto& ar : redactRects) {
+                    pw->core->addRedactZone(pw->pageIndex, ar.left, ar.bottom, ar.right, ar.top);
+                }
+            }
             if (commitCount) *commitCount = static_cast<int32_t>(redactRects.size());
-            return JPDFIUM_OK;
+            return resolveIncompleteRedaction(pw) ? JPDFIUM_OK : JPDFIUM_ERR_REDACT_INCOMPLETE;
         }
 
         // Fallback: Object Fission engine if EPDFPage_ApplyRedactions is unavailable
@@ -1106,16 +1258,11 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
             FPDFPage_RemoveAnnot(pw->page, redactIndices[i]);
         }
         if (pw->core) {
-            // The fission fallback completed this page's redaction: resolve its
-            // earlier half-finished state. Other pages keep their marker.
-            if (!redactIndices.empty()) {
-                pw->core->incompleteRedactPages.erase(pw->pageIndex);
-            }
             pw->core->unappliedRedactMarksCount =
                 std::max(0, pw->core->unappliedRedactMarksCount -
                                 static_cast<int32_t>(redactIndices.size()));
         }
-        return JPDFIUM_OK;
+        return resolveIncompleteRedaction(pw) ? JPDFIUM_OK : JPDFIUM_ERR_REDACT_INCOMPLETE;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
@@ -1162,5 +1309,20 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     memcpy(out, bw.buf.data(), sz);
     *data = out;
     *len = static_cast<int64_t>(sz);
+    return JPDFIUM_OK;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_page_mark_redacted(int64_t page) JPDFIUM_NOEXCEPT {
+    PageWrapper* pw = decodePage(page);
+    if (!pw || !pw->core) return JPDFIUM_ERR_INVALID;
+    pw->core->contentRedacted = true;
+    return JPDFIUM_OK;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_page_mark_redaction_incomplete(int64_t page) JPDFIUM_NOEXCEPT {
+    PageWrapper* pw = decodePage(page);
+    if (!pw || !pw->core) return JPDFIUM_ERR_INVALID;
+    pw->core->contentRedacted = true;
+    pw->core->incompleteRedactPages[pw->pageIndex].push_back(RedactArea{});
     return JPDFIUM_OK;
 }

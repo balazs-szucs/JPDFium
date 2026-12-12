@@ -259,52 +259,66 @@ else
 fi
 echo "  Commit: $(git log --oneline -1)"
 
-# Patch DEPS to remove the buildtools/reclient dep. PDFium's DEPS hard-pins
-# reclient as an unconditional cipd dep; the platform interpolation
-# (infra/rbe/client/${{platform}}) breaks on linux-arm64 because no arm64
-# package is published, and we don't use remote execution anyway. We tried
-# custom_deps in .gclient (both 'pdfium/buildtools/reclient' and
+# Patch DEPS to remove two dead or unusable deps before gclient processes them:
+#
+# - buildtools/reclient: PDFium hard-pins it as an unconditional cipd dep; the
+#   platform interpolation (infra/rbe/client/${{platform}}) breaks on
+#   linux-arm64 because no arm64 package is published. We don't use remote
+#   execution, so it is dead weight on every platform.
+# - third_party/clang-format/script: the pinned commit (9f7968...) is no longer
+#   served by chromium.googlesource.com; gclient sync fails with HTTP 400
+#   before the build starts. The clang-format scripts are not part of the
+#   PDFium build, so the dependency is not needed in CI.
+#
+# We tried custom_deps in .gclient (both 'pdfium/buildtools/reclient' and
 # 'buildtools/reclient' as keys) but neither took effect for this gclient
 # version + this DEPS layout. Patching the DEPS file directly is reliable.
-if [ -f DEPS ] && grep -q "'buildtools/reclient'" DEPS; then
-    echo "  Patching DEPS to remove buildtools/reclient dep..."
+if [ -f DEPS ] && grep -qE "'(buildtools/reclient|third_party/clang-format/script)'" DEPS; then
+    echo "  Patching DEPS to remove unused deps..."
     python3 - DEPS <<'PY_EOF'
+import re
 import sys
+
 path = sys.argv[1]
+keys = ("buildtools/reclient", "third_party/clang-format/script")
+patterns = [re.compile(r"^  '%s'\s*:" % re.escape(k)) for k in keys]
+
 with open(path) as f:
     lines = f.readlines()
-# Strip the 'buildtools/reclient' dep block. The block contains nested braces
-# (a 'packages': [{...}] list), so a regex with [^{}] won't match across them.
-# Use a brace-counting scan instead: enter skip mode when we see the dep key
-# with a '{', exit when brace depth returns to zero.
+
 out = []
 skipping = False
-brace_depth = 0
 removed = 0
 for line in lines:
-    if not skipping and "'buildtools/reclient'" in line and ':' in line and '{' in line:
-        skipping = True
-        brace_depth = line.count('{') - line.count('}')
-        continue
     if skipping:
-        brace_depth += line.count('{') - line.count('}')
-        if brace_depth <= 0:
+        # Top-level DEPS entries start with two spaces + a quoted key. The
+        # entry's own closing brace is also indented two spaces, so stop only
+        # at the next key or at the dict's closing brace.
+        if re.match(r"^  '|^\}", line):
             skipping = False
-            removed += 1
+        else:
+            continue
+    if any(p.match(line) for p in patterns):
+        skipping = True
+        removed += 1
         continue
     out.append(line)
+
 if removed == 0:
-    print("  buildtools/reclient block found by grep but brace scan didn't match.")
+    print("  DEPS keys found by grep but indentation scan didn't match.")
     sys.exit(0)
-with open(path, 'w') as f:
-    f.write(''.join(out))
-print(f"  Removed {removed} buildtools/reclient dep block from DEPS.")
+with open(path, "w") as f:
+    f.write("".join(out))
+print(f"  Removed {removed} DEPS entr{'y' if removed == 1 else 'ies'}.")
 PY_EOF
+    # DEPS is executable Python; reject a patch that broke its syntax.
+    python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' DEPS
 fi
 
 # Now run gclient sync. With DEPS patched, cipd ensure won't try to fetch
-# infra/rbe/client/linux-arm64. The source is already cloned, so
-# --managed=False (set in .gclient) means gclient only processes sub-deps.
+# infra/rbe/client/linux-arm64 and gclient won't fetch the dead clang-format
+# revision. The source is already cloned, so --managed=False (set in .gclient)
+# means gclient only processes sub-deps.
 cd "${BUILD_DIR}"
 if [ ! -d "${PDFIUM_SRC}/third_party/abseil-cpp" ]; then
     echo "[2b/7] Running gclient sync (this downloads ~10 GB of dependencies)..."
@@ -350,8 +364,21 @@ fi
 if [ -f third_party/libpng/visibility.gni ]; then
     if ! grep -q 'fpdfsdk' third_party/libpng/visibility.gni; then
         echo "  Adding fpdfsdk to libpng visibility..."
-        sed_i '/visibility += \[ "\/\/third_party:png" \]/a\
-  visibility += [ "//fpdfsdk:*" ]' third_party/libpng/visibility.gni
+        python3 - third_party/libpng/visibility.gni <<'PY_EOF'
+import sys
+
+path = sys.argv[1]
+anchor = 'visibility += [ "//third_party:png" ]'
+addition = '  visibility += [ "//fpdfsdk:*" ]'
+with open(path) as f:
+    src = f.read()
+if addition not in src:
+    if anchor not in src:
+        raise SystemExit(f"ERROR: visibility anchor not found in {path}")
+    with open(path, "w") as f:
+        f.write(src.replace(anchor, anchor + "\n" + addition, 1))
+    print("  Added fpdfsdk to libpng visibility.")
+PY_EOF
     fi
 fi
 
@@ -376,6 +403,601 @@ if [ -f "${CONTENTGEN}" ]; then
         sed_i '/const CPDF_ColorState& cs = page_object->color_state();/{n;s/if (!cs.GetFillColorSpaceResName/if (cs.HasRef()) {\'$'\n''    if (!cs.GetFillColorSpaceResName/;}' "${CONTENTGEN}"
         sed_i '/cs.GetStrokePatternResName());/{n;s/^}/  }\'$'\n''}/;}' "${CONTENTGEN}" 2>/dev/null || true
     fi
+fi
+
+# JPDFium extension: expose DeviceCMYK fill/stroke accessors on page objects.
+# The stock RGB setters always force DeviceRGB; the content generator already emits "k"/"K".
+EDITHEADER="public/fpdf_edit.h"
+EDITPAGE="fpdfsdk/fpdf_editpage.cpp"
+# Insert includes with explicit newlines. BSD sed's append command does not
+# reliably terminate multi-line text with a newline, which joins the inserted
+# include to the following source line and breaks the macOS build.
+insert_include() {
+    python3 - "$1" "$2" "$3" <<'PY_EOF'
+import sys
+
+path, anchor, include = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path) as f:
+    src = f.read()
+if include in src:
+    print(f"  {include} already present in {path}.")
+elif anchor not in src:
+    raise SystemExit(f"ERROR: include anchor not found in {path}: {anchor}")
+else:
+    with open(path, "w") as f:
+        f.write(src.replace(anchor, anchor + "\n" + include, 1))
+    print(f"  Inserted {include} into {path}.")
+PY_EOF
+}
+if [ -f "${EDITPAGE}" ]; then
+    if ! grep -q 'core/fpdfapi/parser/cpdf_stream.h' "${EDITPAGE}"; then
+        insert_include "${EDITPAGE}" '#include "core/fpdfapi/parser/cpdf_document.h"' \
+            '#include "core/fpdfapi/parser/cpdf_stream.h"'
+        insert_include "${EDITPAGE}" '#include "core/fpdfapi/parser/cpdf_stream.h"' \
+            '#include "core/fpdfapi/parser/cpdf_stream_acc.h"'
+    fi
+    if ! grep -q 'core/fpdfapi/page/cpdf_iccprofile.h' "${EDITPAGE}"; then
+        insert_include "${EDITPAGE}" '#include "core/fpdfapi/page/cpdf_formobject.h"' \
+            '#include "core/fpdfapi/page/cpdf_iccprofile.h"'
+    fi
+fi
+if [ -f "${EDITHEADER}" ] && [ -f "${EDITPAGE}" ] && \
+   { ! grep -q 'FPDFPageObj_SetFillColorCMYK' "${EDITHEADER}" || \
+     ! grep -q 'FPDFPageObj_SetFillColorCMYK' "${EDITPAGE}" || \
+     ! grep -q 'FPDFPageObj_GetFillColorSpace' "${EDITHEADER}" || \
+     ! grep -q 'FPDFPageObj_GetStrokeColorSpace' "${EDITPAGE}" || \
+     ! grep -q 'FPDFFormObj_MarkDirty' "${EDITHEADER}" || \
+     ! grep -q 'FPDFFormObj_MarkDirty' "${EDITPAGE}" || \
+     ! grep -q 'FPDFFormObj_GetObjectNumber' "${EDITHEADER}" || \
+     ! grep -q 'FPDFFormObj_GetObjectNumber' "${EDITPAGE}" || \
+     ! grep -q 'FPDFImageObj_HasTransparency' "${EDITHEADER}" || \
+     ! grep -q 'FPDFPageObj_GetFillColorComponents' "${EDITPAGE}" || \
+     ! grep -q 'FPDFPageObj_GetStrokeColorComponents' "${EDITPAGE}" || \
+     ! grep -q 'FPDFPageObj_GetFillColorIccProfile' "${EDITPAGE}" || \
+     ! grep -q 'FPDFPageObj_GetStrokeColorIccProfile' "${EDITPAGE}"; }; then
+    echo "  Adding DeviceCMYK page-object color accessors..."
+    if python3 - "${EDITHEADER}" "${EDITPAGE}" <<'PY_EOF'
+import sys
+
+header_path, page_path = sys.argv[1], sys.argv[2]
+
+header_anchor = """FPDFPageObj_GetFillColor(FPDF_PAGEOBJECT page_object,
+                         unsigned int* R,
+                         unsigned int* G,
+                         unsigned int* B,
+                         unsigned int* A);"""
+
+header_add = header_anchor + """
+
+// JPDFium extension: set the fill CMYK color of a page object (components 0 - 255).
+// Returns TRUE on success.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_SetFillColorCMYK(FPDF_PAGEOBJECT page_object,
+                             unsigned int C,
+                             unsigned int M,
+                             unsigned int Y,
+                             unsigned int K,
+                             unsigned int A);
+
+// JPDFium extension: read the fill CMYK color of a page object (components 0 - 255).
+// Returns FALSE unless the fill color is currently a DeviceCMYK color.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_GetFillColorCMYK(FPDF_PAGEOBJECT page_object,
+                             unsigned int* C,
+                             unsigned int* M,
+                             unsigned int* Y,
+                             unsigned int* K,
+                             unsigned int* A);
+
+// JPDFium extension: set the stroke CMYK color of a page object (components 0 - 255).
+// Returns TRUE on success.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_SetStrokeColorCMYK(FPDF_PAGEOBJECT page_object,
+                               unsigned int C,
+                               unsigned int M,
+                               unsigned int Y,
+                               unsigned int K,
+                               unsigned int A);
+
+// JPDFium extension: read the stroke CMYK color of a page object (components 0 - 255).
+// Returns TRUE only when the stroke color is currently DeviceCMYK.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorCMYK(FPDF_PAGEOBJECT page_object,
+                               unsigned int* C,
+                               unsigned int* M,
+                               unsigned int* Y,
+                               unsigned int* K,
+                               unsigned int* A);
+
+// JPDFium extension: read the fill colour space family (FPDF_COLORSPACE_*).
+// Returns FPDF_COLORSPACE_UNKNOWN when the object has no fill colour.
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetFillColorSpace(FPDF_PAGEOBJECT page_object);
+
+// JPDFium extension: read the stroke colour space family (FPDF_COLORSPACE_*).
+// Returns FPDF_COLORSPACE_UNKNOWN when the object has no stroke colour.
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorSpace(FPDF_PAGEOBJECT page_object);
+
+// JPDFium extension: mark a form's content stream dirty after editing one of
+// its child objects. FPDFPage_GenerateContent only regenerates a form when the
+// form reports dirty streams, and child SetDirty(true) does not mark the form.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFFormObj_MarkDirty(FPDF_PAGEOBJECT form_object);
+
+// JPDFium extension: stable identity for a form XObject (its stream object
+// number), or 0 for an inline/unknown form.
+FPDF_EXPORT unsigned long FPDF_CALLCONV
+FPDFFormObj_GetObjectNumber(FPDF_PAGEOBJECT form_object);
+
+// JPDFium extension: true when an image carries a mask, soft mask, codestream
+// alpha (/SMaskInData) or is itself an image mask. Cheap dictionary probe used
+// instead of rendering the image just to inspect its alpha channel.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFImageObj_HasTransparency(FPDF_PAGEOBJECT image_object);
+
+// JPDFium extension: read the raw fill/stroke components in the object's own
+// colour space. Returns the component count (or the required capacity when
+// |components| is null), or -1 when no non-pattern colour is set.
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetFillColorComponents(FPDF_PAGEOBJECT page_object,
+                                   float* components,
+                                   int capacity);
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorComponents(FPDF_PAGEOBJECT page_object,
+                                     float* components,
+                                     int capacity);
+
+// JPDFium extension: copy the source ICC profile bytes for an ICCBased fill or
+// stroke. Returns the required length (or 0 when the colour is not ICCBased).
+FPDF_EXPORT unsigned long FPDF_CALLCONV
+FPDFPageObj_GetFillColorIccProfile(FPDF_PAGEOBJECT page_object,
+                                   void* buffer,
+                                   unsigned long length);
+FPDF_EXPORT unsigned long FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorIccProfile(FPDF_PAGEOBJECT page_object,
+                                     void* buffer,
+                                     unsigned long length);"""
+
+page_anchor = """  FX_COLORREF stroke_color = pPageObj->color_state().GetStrokeColorRef();
+  *R = FXSYS_GetRValue(stroke_color);
+  *G = FXSYS_GetGValue(stroke_color);
+  *B = FXSYS_GetBValue(stroke_color);
+  *A = FXSYS_GetUnsignedAlpha(pPageObj->general_state().GetStrokeAlpha());
+  return true;
+}"""
+
+page_add = page_anchor + """
+
+// JPDFium extension: DeviceCMYK fill/stroke accessors for the public API.
+// The content generator already serializes such states as "k"/"K".
+namespace {
+
+unsigned int JpdfiumUnitTo255(float value) {
+  const float scaled = value * 255.0f + 0.5f;
+  if (scaled <= 0.0f) {
+    return 0;
+  }
+  if (scaled >= 255.0f) {
+    return 255;
+  }
+  return static_cast<unsigned int>(scaled);
+}
+
+bool JpdfiumGetCmyk(const CPDF_ColorState& color_state,
+                    const CPDF_Color* color,
+                    unsigned int* C,
+                    unsigned int* M,
+                    unsigned int* Y,
+                    unsigned int* K,
+                    unsigned int* A,
+                    float alpha) {
+  if (!C || !M || !Y || !K || !A) {
+    return false;
+  }
+  if (!color_state.HasRef() || !color || !color->IsColorSpaceCMYK()) {
+    return false;
+  }
+  if (color->IsPattern()) {
+    return false;
+  }
+  const pdfium::span<const float> comps = color->GetRawNonPatternComps();
+  if (comps.size() != 4u) {
+    return false;
+  }
+  *C = JpdfiumUnitTo255(comps[0]);
+  *M = JpdfiumUnitTo255(comps[1]);
+  *Y = JpdfiumUnitTo255(comps[2]);
+  *K = JpdfiumUnitTo255(comps[3]);
+  *A = FXSYS_GetUnsignedAlpha(alpha);
+  return true;
+}
+
+int JpdfiumGetColorSpace(const CPDF_ColorState& color_state,
+                         const CPDF_Color* color) {
+  if (!color_state.HasRef() || !color || color->IsNull()) {
+    return FPDF_COLORSPACE_UNKNOWN;
+  }
+  const CPDF_ColorSpace* color_space = color->GetColorSpace();
+  if (!color_space) {
+    return FPDF_COLORSPACE_UNKNOWN;
+  }
+  // CPDF_ColorSpace::Family values intentionally match FPDF_COLORSPACE_*.
+  return static_cast<int>(color_space->GetFamily());
+}
+
+int JpdfiumGetComponents(const CPDF_ColorState& color_state,
+                         const CPDF_Color* color,
+                         float* components,
+                         int capacity) {
+  if (!color_state.HasRef() || !color || color->IsNull() || capacity < 0) {
+    return -1;
+  }
+  if (color->IsPattern()) {
+    return -1;
+  }
+  const pdfium::span<const float> comps = color->GetRawNonPatternComps();
+  const int count = static_cast<int>(comps.size());
+  if (!components || capacity < count) {
+    return count;
+  }
+  std::copy(comps.begin(), comps.end(), components);
+  return count;
+}
+
+unsigned long JpdfiumGetIccProfile(const CPDF_Color* color,
+                                   void* buffer,
+                                   unsigned long length) {
+  if (!color || color->IsNull()) {
+    return 0;
+  }
+  const CPDF_ColorSpace* color_space = color->GetColorSpace();
+  if (!color_space) {
+    return 0;
+  }
+  RetainPtr<CPDF_IccProfile> profile = color_space->GetIccProfile();
+  if (!profile) {
+    return 0;
+  }
+  RetainPtr<const CPDF_StreamAcc> acc = profile->GetStreamAcc();
+  if (!acc) {
+    return 0;
+  }
+  const pdfium::span<const uint8_t> data = acc->GetSpan();
+  if (!buffer || length < data.size()) {
+    return static_cast<unsigned long>(data.size());
+  }
+  std::copy(data.begin(), data.end(), static_cast<uint8_t*>(buffer));
+  return static_cast<unsigned long>(data.size());
+}
+
+}  // namespace
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_SetFillColorCMYK(FPDF_PAGEOBJECT page_object,
+                             unsigned int C,
+                             unsigned int M,
+                             unsigned int Y,
+                             unsigned int K,
+                             unsigned int A) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj || C > 255 || M > 255 || Y > 255 || K > 255 || A > 255) {
+    return false;
+  }
+  std::vector<float> cmyk = {C / 255.f, M / 255.f, Y / 255.f, K / 255.f};
+  pPageObj->mutable_general_state().SetFillAlpha(A / 255.f);
+  pPageObj->mutable_color_state().SetFillColor(
+      CPDF_ColorSpace::GetStockCS(CPDF_ColorSpace::Family::kDeviceCMYK),
+      std::move(cmyk));
+  pPageObj->SetDirty(true);
+  return true;
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_GetFillColorCMYK(FPDF_PAGEOBJECT page_object,
+                             unsigned int* C,
+                             unsigned int* M,
+                             unsigned int* Y,
+                             unsigned int* K,
+                             unsigned int* A) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return false;
+  }
+  const CPDF_ColorState& cs = pPageObj->color_state();
+  return JpdfiumGetCmyk(cs, cs.GetFillColor(), C, M, Y, K, A,
+                        pPageObj->general_state().GetFillAlpha());
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_SetStrokeColorCMYK(FPDF_PAGEOBJECT page_object,
+                               unsigned int C,
+                               unsigned int M,
+                               unsigned int Y,
+                               unsigned int K,
+                               unsigned int A) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj || C > 255 || M > 255 || Y > 255 || K > 255 || A > 255) {
+    return false;
+  }
+  std::vector<float> cmyk = {C / 255.f, M / 255.f, Y / 255.f, K / 255.f};
+  pPageObj->mutable_general_state().SetStrokeAlpha(A / 255.f);
+  pPageObj->mutable_color_state().SetStrokeColor(
+      CPDF_ColorSpace::GetStockCS(CPDF_ColorSpace::Family::kDeviceCMYK),
+      std::move(cmyk));
+  pPageObj->SetDirty(true);
+  return true;
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorCMYK(FPDF_PAGEOBJECT page_object,
+                               unsigned int* C,
+                               unsigned int* M,
+                               unsigned int* Y,
+                               unsigned int* K,
+                               unsigned int* A) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return false;
+  }
+  const CPDF_ColorState& cs = pPageObj->color_state();
+  return JpdfiumGetCmyk(cs, cs.GetStrokeColor(), C, M, Y, K, A,
+                        pPageObj->general_state().GetStrokeAlpha());
+}
+
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetFillColorSpace(FPDF_PAGEOBJECT page_object) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return FPDF_COLORSPACE_UNKNOWN;
+  }
+  const CPDF_ColorState& cs = pPageObj->color_state();
+  return JpdfiumGetColorSpace(cs, cs.GetFillColor());
+}
+
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorSpace(FPDF_PAGEOBJECT page_object) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return FPDF_COLORSPACE_UNKNOWN;
+  }
+  const CPDF_ColorState& cs = pPageObj->color_state();
+  return JpdfiumGetColorSpace(cs, cs.GetStrokeColor());
+}
+
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetFillColorComponents(FPDF_PAGEOBJECT page_object,
+                                   float* components,
+                                   int capacity) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return -1;
+  }
+  const CPDF_ColorState& cs = pPageObj->color_state();
+  return JpdfiumGetComponents(cs, cs.GetFillColor(), components, capacity);
+}
+
+FPDF_EXPORT int FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorComponents(FPDF_PAGEOBJECT page_object,
+                                     float* components,
+                                     int capacity) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return -1;
+  }
+  const CPDF_ColorState& cs = pPageObj->color_state();
+  return JpdfiumGetComponents(cs, cs.GetStrokeColor(), components, capacity);
+}
+
+FPDF_EXPORT unsigned long FPDF_CALLCONV
+FPDFPageObj_GetFillColorIccProfile(FPDF_PAGEOBJECT page_object,
+                                   void* buffer,
+                                   unsigned long length) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return 0;
+  }
+  return JpdfiumGetIccProfile(pPageObj->color_state().GetFillColor(), buffer, length);
+}
+
+FPDF_EXPORT unsigned long FPDF_CALLCONV
+FPDFPageObj_GetStrokeColorIccProfile(FPDF_PAGEOBJECT page_object,
+                                     void* buffer,
+                                     unsigned long length) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!pPageObj) {
+    return 0;
+  }
+  return JpdfiumGetIccProfile(pPageObj->color_state().GetStrokeColor(), buffer, length);
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFFormObj_MarkDirty(FPDF_PAGEOBJECT form_object) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(form_object);
+  if (!pPageObj) {
+    return false;
+  }
+  CPDF_FormObject* pFormObj = pPageObj->AsForm();
+  if (!pFormObj) {
+    return false;
+  }
+  pFormObj->form()->MarkStreamDirty(0);
+  pFormObj->SetDirty(true);
+  return true;
+}
+
+FPDF_EXPORT unsigned long FPDF_CALLCONV
+FPDFFormObj_GetObjectNumber(FPDF_PAGEOBJECT form_object) {
+  auto* pPageObj = CPDFPageObjectFromFPDFPageObject(form_object);
+  if (!pPageObj) {
+    return 0;
+  }
+  CPDF_FormObject* pFormObj = pPageObj->AsForm();
+  if (!pFormObj) {
+    return 0;
+  }
+  RetainPtr<const CPDF_Stream> stream = pFormObj->form()->GetStream();
+  return stream ? stream->GetObjNum() : 0;
+}"""
+
+status = 0
+for path, anchor, replacement, label in (
+    (header_path, header_anchor, header_add, "public/fpdf_edit.h"),
+    (page_path, page_anchor, page_add, "fpdfsdk/fpdf_editpage.cpp"),
+):
+    with open(path) as f:
+        src = f.read()
+    header_required = (
+        "FPDFPageObj_SetFillColorCMYK",
+        "FPDFPageObj_GetFillColorCMYK",
+        "FPDFPageObj_SetStrokeColorCMYK",
+        "FPDFPageObj_GetStrokeColorCMYK",
+        "FPDFPageObj_GetFillColorSpace",
+        "FPDFPageObj_GetStrokeColorSpace",
+        "FPDFFormObj_MarkDirty",
+        "FPDFFormObj_GetObjectNumber",
+        "FPDFImageObj_HasTransparency",
+        "FPDFPageObj_GetFillColorComponents",
+        "FPDFPageObj_GetStrokeColorComponents",
+        "FPDFPageObj_GetFillColorIccProfile",
+        "FPDFPageObj_GetStrokeColorIccProfile",
+    )
+    page_required = tuple(symbol for symbol in header_required
+                          if symbol != "FPDFImageObj_HasTransparency")
+    required = header_required if path == header_path else page_required
+    if all(symbol in src for symbol in required):
+        print(f"  {label} already carries the CMYK and colour-space accessors.")
+        continue
+    if any(symbol in src for symbol in required):
+        print(f"  ERROR: {label} has a partial/old JPDFium colour patch;"
+              " run this script with --clean", file=sys.stderr)
+        status = 1
+        continue
+    if anchor not in src:
+        print(f"  ERROR: CMYK anchor not found in {label}", file=sys.stderr)
+        status = 1
+        continue
+    with open(path, "w") as f:
+        f.write(src.replace(anchor, replacement, 1))
+    print(f"  Added DeviceCMYK accessors to {label}.")
+sys.exit(status)
+PY_EOF
+    then
+        :
+    else
+        echo "  ERROR: CMYK patch failed to apply cleanly." >&2
+        exit 1
+    fi
+    # A partial application (one file patched, the other not) must never pass,
+    # because the header symbol is the idempotence gate for later runs.
+    CMYK_MISSING=""
+    for symbol in FPDFPageObj_SetFillColorCMYK FPDFPageObj_GetFillColorCMYK \
+                  FPDFPageObj_SetStrokeColorCMYK FPDFPageObj_GetStrokeColorCMYK \
+                  FPDFPageObj_GetFillColorSpace FPDFPageObj_GetStrokeColorSpace \
+                  FPDFFormObj_MarkDirty FPDFFormObj_GetObjectNumber \
+                  FPDFPageObj_GetFillColorComponents FPDFPageObj_GetStrokeColorComponents \
+                  FPDFPageObj_GetFillColorIccProfile FPDFPageObj_GetStrokeColorIccProfile; do
+        grep -q "${symbol}" "${EDITHEADER}" || CMYK_MISSING="${CMYK_MISSING} ${symbol}(header)"
+        grep -q "${symbol}" "${EDITPAGE}" || CMYK_MISSING="${CMYK_MISSING} ${symbol}(impl)"
+    done
+    grep -q 'FPDFImageObj_HasTransparency' "${EDITHEADER}" \
+        || CMYK_MISSING="${CMYK_MISSING} FPDFImageObj_HasTransparency(header)"
+    if [ -n "${CMYK_MISSING}" ]; then
+        echo "  ERROR: CMYK patch incomplete; missing:${CMYK_MISSING}" >&2
+        exit 1
+    fi
+fi
+
+# JPDFium: EPDFImageObj_SetJpeg replaces the image stream dictionary with a
+# fresh DCTDecode dictionary. Keep the non-encoding keys a CMYK JPEG has no
+# reason to drop (optional content, rendering intent, interpolation, metadata).
+EDITIMG="fpdfsdk/fpdf_editimg.cpp"
+if [ -f "${EDITIMG}" ] && grep -q 'JPDFium: preserve image metadata' "${EDITIMG}" \
+    && grep -q 'for (const char\* key : {"/OC"' "${EDITIMG}"; then
+    echo "  ERROR: stale slash-key image metadata patch; run this script with --clean" >&2
+    exit 1
+fi
+if [ -f "${EDITIMG}" ] && ! grep -q 'JPDFium: preserve image metadata' "${EDITIMG}"; then
+    python3 - "${EDITIMG}" <<'PY_EOF'
+import sys
+path = sys.argv[1]
+with open(path) as f:
+    src = f.read()
+old = """  pImgObj->GetImage()->SetJpegImageInline(std::move(pFile));
+  pImgObj->CalcBoundingBox();"""
+new = """  RetainPtr<const CPDF_Dictionary> old_dict = pImgObj->GetImage()->GetDict();
+  pImgObj->GetImage()->SetJpegImageInline(std::move(pFile));
+  // JPDFium: preserve image metadata that DCTDecode does not replace.
+  if (old_dict) {
+    // SetJpegImageInline() installed a fresh stream owned by this image. The
+    // stream is not shared yet, so mutating its dictionary here is safe.
+    RetainPtr<const CPDF_Stream> new_stream = pImgObj->GetImage()->GetStream();
+    if (new_stream) {
+      RetainPtr<CPDF_Dictionary> new_dict =
+          const_cast<CPDF_Stream*>(new_stream.Get())->GetMutableDict();
+      if (new_dict) {
+        for (const char* key : {"OC", "Intent", "Interpolate", "Name",
+                                "Metadata", "Alternates"}) {
+          if (old_dict->KeyExist(key) && !new_dict->KeyExist(key)) {
+            new_dict->SetFor(key, old_dict->GetObjectFor(key)->Clone());
+          }
+        }
+      }
+    }
+  }
+  pImgObj->CalcBoundingBox();"""
+if old not in src:
+    print("  ERROR: EPDFImageObj_SetJpeg anchor not found; metadata preservation cannot be applied",
+          file=sys.stderr)
+    sys.exit(1)
+with open(path, "w") as f:
+    f.write(src.replace(old, new, 1))
+print("  Patched EPDFImageObj_SetJpeg to preserve image metadata.")
+PY_EOF
+fi
+
+if [ -f "${EDITIMG}" ] && grep -q 'FPDFImageObj_HasTransparency' "${EDITIMG}" \
+    && grep -q 'dict->KeyExist("Matte")' "${EDITIMG}"; then
+    echo "  ERROR: stale Matte transparency probe; run this script with --clean" >&2
+    exit 1
+fi
+if [ -f "${EDITIMG}" ] && ! grep -q 'FPDFImageObj_HasTransparency' "${EDITIMG}"; then
+    python3 - "${EDITIMG}" <<'PY_EOF'
+import sys
+path = sys.argv[1]
+with open(path) as f:
+    src = f.read()
+anchor = """FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+EPDFImageObj_SetJpeg(FPDF_PAGE* pages,"""
+addition = """FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFImageObj_HasTransparency(FPDF_PAGEOBJECT image_object) {
+  CPDF_ImageObject* pImgObj = CPDFImageObjectFromFPDFPageObject(image_object);
+  if (!pImgObj) {
+    return true;
+  }
+  RetainPtr<const CPDF_Dictionary> dict = pImgObj->GetImage()->GetDict();
+  if (!dict) {
+    return true;
+  }
+  return pImgObj->GetImage()->IsMask() || dict->KeyExist("SMask") ||
+         dict->KeyExist("Mask") || dict->GetIntegerFor("SMaskInData") != 0;
+}
+
+""" + anchor
+if anchor not in src:
+    print("  ERROR: EPDFImageObj_SetJpeg anchor not found; image transparency probe cannot be applied",
+          file=sys.stderr)
+    sys.exit(1)
+with open(path, "w") as f:
+    f.write(src.replace(anchor, addition, 1))
+print("  Added FPDFImageObj_HasTransparency to fpdf_editimg.cpp.")
+PY_EOF
+fi
+
+if [ ! -f "${EDITIMG}" ] || ! grep -q 'FPDFImageObj_HasTransparency' "${EDITHEADER}" \
+    || ! grep -q 'FPDFImageObj_HasTransparency' "${EDITIMG}"; then
+    echo "  ERROR: image transparency probe patch incomplete" >&2
+    exit 1
 fi
 
 # EmbedPDF annot font subsetting mixes two span pointer types in a ternary.
@@ -419,6 +1041,16 @@ fi
 if [ -d third_party/skia ] && [ -f patches/embedpdf-runtime/skia/geometry-only-stroke.patch ]; then
     echo "  Applying Skia geometry-only-stroke patch..."
     (cd third_party/skia && patch --forward --batch -p1 < ../../patches/embedpdf-runtime/skia/geometry-only-stroke.patch 2>/dev/null || true)
+fi
+
+# PDFium's Skia renderer is raster-only: it never creates a GrDirectContext.
+# Skia's Ganesh/GL/Vulkan sources are therefore dead weight (about 1 MB on
+# darwin, more on Linux/Windows). Keep them available for experiments with
+# JPDFIUM_SKIA_GPU=1, but default the prebuild to raster-only.
+if [ "${JPDFIUM_SKIA_GPU:-0}" != "1" ] && [ -f skia/BUILD.gn ] && \
+   grep -q '^skia_use_ganesh_backend = !is_ios' skia/BUILD.gn; then
+    echo "  Disabling Skia Ganesh/GPU sources (raster-only PDFium)..."
+    sed_i 's/^skia_use_ganesh_backend = !is_ios/skia_use_ganesh_backend = false/' skia/BUILD.gn
 fi
 
 # On Windows component builds without full Skia (pdf_use_skia=false), skia_config must not define SKIA_DLL,
@@ -717,6 +1349,22 @@ def apply_patch(filepath, target, replacement, patch_name):
         f.write(src.replace(target, replacement, 1))
     print(f"  Applied patch '{patch_name}' to {filepath}.")
 
+
+def apply_patch_all(filepath, target, replacement, patch_name):
+    if not os.path.isfile(filepath):
+        raise SystemExit(f"ERROR: Cannot apply patch '{patch_name}': file {filepath} not found")
+    with open(filepath) as f:
+        src = f.read()
+    if target not in src:
+        if replacement.strip() in src:
+            print(f"  Patch '{patch_name}' already applied to {filepath}.")
+            return
+        raise SystemExit(f"ERROR: Target anchor not found in {filepath} for patch '{patch_name}'")
+    count = src.count(target)
+    with open(filepath, "w") as f:
+        f.write(src.replace(target, replacement))
+    print(f"  Applied patch '{patch_name}' to {filepath} ({count} occurrences).")
+
 # 1. build/config/BUILDCONFIG.gn: allow current_os == "freebsd"
 bc = "build/config/BUILDCONFIG.gn"
 if not os.path.isfile(bc):
@@ -775,6 +1423,36 @@ if os.path.isfile(stack_cc):
     with open(stack_cc, "w") as f:
         f.write(stack_src)
     print("  Patched partition_alloc stack.cc for FreeBSD.")
+
+# 3b. partition_alloc platform_thread_ref.h: FreeBSD's pthread_t is a
+#     pointer, so static_cast<uintptr_t> is ill-formed there. A
+#     reinterpret_cast is valid for both pointer and integral pthread_t.
+thread_ref = "base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/threading/platform_thread_ref.h"
+target_cast = "return Hasher()(static_cast<uintptr_t>(id_));"
+repl_cast = "return Hasher()(reinterpret_cast<uintptr_t>(id_));"
+if os.path.isfile(thread_ref):
+    with open(thread_ref) as f:
+        thread_src = f.read()
+    # The header can contain more than one Hasher implementation; replace
+    # every occurrence, not just the first.
+    if target_cast in thread_src:
+        thread_src = thread_src.replace(target_cast, repl_cast)
+        with open(thread_ref, "w") as f:
+            f.write(thread_src)
+        print("  Patched all partition_alloc pthread_t casts for FreeBSD.")
+    elif repl_cast in thread_src:
+        print("  partition_alloc pthread_t casts already patched.")
+    else:
+        raise SystemExit(f"ERROR: pthread_t cast anchor not found in {thread_ref}")
+
+# 3c. epdf_secure_random.cpp: FreeBSD has arc4random_buf in <stdlib.h>, like
+#     Apple platforms, but the file's platform switch predates FreeBSD support.
+apply_patch_all(
+    "core/fxcrt/epdf_secure_random.cpp",
+    "#elif BUILDFLAG(IS_APPLE)",
+    "#elif BUILDFLAG(IS_APPLE) || defined(__FreeBSD__)",
+    "epdf_secure_random FreeBSD arc4random",
+)
 
 # 4. core/fxge/linux/fx_linux_impl.cpp: allow FreeBSD
 fx_impl = "core/fxge/linux/fx_linux_impl.cpp"

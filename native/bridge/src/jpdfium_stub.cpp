@@ -78,8 +78,9 @@ static FilePtr safe_fopen_write(const char* path) {
 // predictable sibling name must never truncate through a planted symlink.
 static FilePtr safe_fopen_exclusive(const char* path) {
 #if defined(_WIN32)
+    // _O_BINARY is required: the CRT default is text mode and _fdopen's "wb" does not switch an already-open descriptor, so every LF written gained a CR and every offset after the first stream newline shifted.
     int fd = -1;
-    if (::_sopen_s(&fd, path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_NOINHERIT, _SH_DENYRW,
+    if (::_sopen_s(&fd, path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_NOINHERIT | _O_BINARY, _SH_DENYRW,
                    _S_IREAD | _S_IWRITE) != 0) {
         return FilePtr(nullptr);
     }
@@ -292,6 +293,7 @@ struct StubDoc {
     std::string path;
     std::vector<uint8_t> bytes;
     bool hasMutatedRedaction = false;
+    bool hasIncompleteRedaction = false;
     bool sanitizeOnSave = false;
     int32_t unappliedRedactMarksCount = 0;
     std::unordered_map<int32_t, int> pagePendingMarks;
@@ -495,6 +497,7 @@ int32_t jpdfium_doc_save(int64_t handle, const char* output_path) {
     auto it = g_docs.find(handle);
     if (it == g_docs.end()) return JPDFIUM_OK;
     const auto& doc = it->second;
+    if (doc.hasIncompleteRedaction) return JPDFIUM_ERR_REDACT_INCOMPLETE;
     if (doc.unappliedMarks() > 0) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
     // Alias protection, same as the real bridge: writing over the document's
     // own backing file would destroy the input it is still reading from. The
@@ -571,6 +574,7 @@ int32_t jpdfium_doc_save_bytes(int64_t handle, uint8_t** data, int64_t* len) {
     auto it = g_docs.find(handle);
     if (it == g_docs.end()) return return_stub();
     const auto& doc = it->second;
+    if (doc.hasIncompleteRedaction) return JPDFIUM_ERR_REDACT_INCOMPLETE;
     if (doc.unappliedMarks() > 0) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
 
     if (it->second.hasMutatedRedaction && it->second.sanitizeOnSave) {
@@ -856,6 +860,25 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
 int32_t jpdfium_crop_remove_content(int64_t, float x, float y, float w, float h) noexcept {
     return stub_rect_invalid(x, y, w, h) ? JPDFIUM_ERR_INVALID : JPDFIUM_OK;
 }
+int32_t jpdfium_crop_remove_content_ex(int64_t, float x, float y, float w, float h,
+                                       float margin) noexcept {
+    return (!std::isfinite(margin) || margin < 0.0f || stub_rect_invalid(x, y, w, h))
+               ? JPDFIUM_ERR_INVALID
+               : JPDFIUM_OK;
+}
+int32_t jpdfium_page_mark_redacted(int64_t page) noexcept {
+    if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
+        g_docs[dit->second].hasMutatedRedaction = true;
+    }
+    return JPDFIUM_OK;
+}
+int32_t jpdfium_page_mark_redaction_incomplete(int64_t page) noexcept {
+    if (auto dit = g_page_doc.find(page); dit != g_page_doc.end()) {
+        g_docs[dit->second].hasMutatedRedaction = true;
+        g_docs[dit->second].hasIncompleteRedaction = true;
+    }
+    return JPDFIUM_OK;
+}
 int32_t jpdfium_redact_pattern(int64_t page, const char*, uint32_t,
                                int32_t remove_content) noexcept {
     if (remove_content == 0) return JPDFIUM_ERR_INVALID;  // visual-only cover is banned
@@ -895,6 +918,14 @@ int32_t jpdfium_page_flatten(int64_t page) noexcept {
     return g_page_doc.find(page) == g_page_doc.end() ? JPDFIUM_ERR_INVALID : JPDFIUM_OK;
 }
 int32_t jpdfium_page_to_image(int64_t, int32_t, int32_t) {
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_doc_flatten_annotations(int64_t) noexcept {
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_doc_flatten_to_images(int64_t, int32_t) noexcept {
     return JPDFIUM_OK;
 }
 
@@ -1256,6 +1287,8 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t, int32_t remove_content,
     return JPDFIUM_OK;
 }
 
+void jpdfium_set_image_decoder(jpdfium_image_decoder_fn) noexcept {}
+
 int32_t jpdfium_doc_sanitize_report(int64_t doc, char** json) noexcept {
     auto it = g_docs.find(doc);
     if (it == g_docs.end() || !json) return JPDFIUM_ERR_INVALID;
@@ -1340,6 +1373,11 @@ int32_t jpdfium_rust_svg_to_rgba(const uint8_t*, int64_t, int32_t width, int32_t
     return *out_ptr ? 0 : JPDFIUM_ERR_NATIVE;
 }
 
+int32_t jpdfium_rust_encode_cmyk_jpeg(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
+                                      uint8_t** out_ptr, int64_t* out_len) {
+    return fail_native_bytes(out_ptr, out_len);
+}
+
 void jpdfium_rust_free(uint8_t* p) {
     std::free(p);
 }
@@ -1419,8 +1457,9 @@ int32_t jpdfium_repair_inspect(const uint8_t*, int64_t, char** json_out) {
     return 0;
 }
 
-int32_t jpdfium_qpdf_optimize(const uint8_t* in, int64_t in_len, uint8_t** out_ptr,
-                              int64_t* out_len, int32_t, int32_t, int32_t, int32_t, int32_t) {
+int32_t jpdfium_qpdf_optimize_ex(const uint8_t* in, int64_t in_len, uint8_t** out_ptr,
+                                 int64_t* out_len, int32_t, int32_t, int32_t, int32_t, int32_t,
+                                 int32_t) {
     if (out_ptr && out_len && in && in_len >= 4 && std::memcmp(in, "%PDF", 4) == 0) {
         if (auto* p = dup_bytes(in, static_cast<std::size_t>(in_len))) {
             *out_ptr = p;
@@ -1431,6 +1470,62 @@ int32_t jpdfium_qpdf_optimize(const uint8_t* in, int64_t in_len, uint8_t** out_p
     if (out_ptr) *out_ptr = nullptr;
     if (out_len) *out_len = 0;
     return -1;
+}
+
+int32_t jpdfium_qpdf_optimize(const uint8_t* in, int64_t in_len, uint8_t** out_ptr,
+                              int64_t* out_len, int32_t flags, int32_t compression_level,
+                              int32_t object_stream_mode, int32_t stream_data_mode,
+                              int32_t decode_level) {
+    return jpdfium_qpdf_optimize_ex(in, in_len, out_ptr, out_len, flags, compression_level,
+                                    object_stream_mode, stream_data_mode, decode_level, -1);
+}
+
+int32_t jpdfium_qpdf_inspect(const uint8_t* in, int64_t in_len, const char*, char** json_out) {
+    if (!json_out) return -1;
+    const int32_t pages = stub_effective_pages(in, in_len);
+    std::string json =
+        "{\"status\":\"ok\",\"qpdf_version\":\"stub\",\"pdf_version\":\"1.7\","
+        "\"pages\":" +
+        std::to_string(pages) +
+        ",\"page_tree_valid\":true,\"object_count\":0,\"linearized\":false,"
+        "\"linearization_valid\":true,\"encrypted\":false,"
+        "\"requires_password\":false,\"encryption_revision\":0,"
+        "\"encryption_version\":0,\"permissions\":0,"
+        "\"owner_password_matched\":false,\"user_password_matched\":false,"
+        "\"page_labels\":false,\"attachments\":0,\"form_fields\":0,"
+        "\"signatures\":0,\"warning_count\":0,\"warnings\":[]}";
+    *json_out = dup_cstring(json);
+    return *json_out ? 0 : -1;
+}
+
+int32_t jpdfium_qpdf_inspect_file(const char*, const char*, char** json_out) {
+    if (!json_out) return -1;
+    *json_out = dup_cstring(
+        "{\"status\":\"unavailable\",\"message\":\"qpdf not linked\","
+        "\"warnings\":[]}");
+    return *json_out ? 0 : -1;
+}
+
+int32_t jpdfium_qpdf_set_docinfo(const uint8_t* in, int64_t in_len, const char* const*,
+                                 const char* const*, int32_t, const char*, uint8_t** out_ptr,
+                                 int64_t* out_len) {
+    if (out_ptr && out_len && in && in_len >= 4 && std::memcmp(in, "%PDF", 4) == 0) {
+        if (auto* p = dup_bytes(in, static_cast<std::size_t>(in_len))) {
+            *out_ptr = p;
+            *out_len = in_len;
+            return 0;
+        }
+    }
+    if (out_ptr) *out_ptr = nullptr;
+    if (out_len) *out_len = 0;
+    return -1;
+}
+
+int32_t stub_copy_pdf_file(const char* in_path, const char* out_path);
+
+int32_t jpdfium_qpdf_set_docinfo_file(const char* in_path, const char* out_path, const char* const*,
+                                      const char* const*, int32_t, const char*) {
+    return stub_copy_pdf_file(in_path, out_path);
 }
 
 // File-backed mocks mirror the real bridge surface so the Java staging,
@@ -1446,6 +1541,8 @@ int32_t stub_copy_pdf_file(const char* in_path, const char* out_path) {
     std::array<char, 8192> buf{};
     bool header_checked = false;
     while (true) {
+        if (std::feof(in.get())) break;
+        // NOLINTNEXTLINE(clang-analyzer-unix.Stream)
         const std::size_t n = std::fread(buf.data(), 1, buf.size(), in.get());
         if (n == 0) break;
         if (!header_checked) {
@@ -1470,9 +1567,31 @@ int32_t stub_copy_pdf_file(const char* in_path, const char* out_path) {
     return 0;
 }
 
-int32_t jpdfium_qpdf_optimize_file(const char* in_path, const char* out_path, int32_t, int32_t,
-                                   int32_t, int32_t) {
+int32_t jpdfium_qpdf_optimize_ex_file(const char* in_path, const char* out_path, int32_t, int32_t,
+                                      int32_t, int32_t, int32_t, int32_t) {
     return stub_copy_pdf_file(in_path, out_path);
+}
+
+int32_t jpdfium_qpdf_optimize_file(const char* in_path, const char* out_path, int32_t flags,
+                                   int32_t object_stream_mode, int32_t stream_data_mode,
+                                   int32_t decode_level) {
+    return jpdfium_qpdf_optimize_ex_file(in_path, out_path, flags, -1, object_stream_mode,
+                                         stream_data_mode, decode_level, -1);
+}
+
+int32_t jpdfium_qpdf_force_version_file(const char* in_path, const char* out_path,
+                                        const char* /*version*/) {
+    return stub_copy_pdf_file(in_path, out_path);
+}
+
+int32_t jpdfium_qpdf_force_version(const uint8_t* in, int64_t in_len, const char* /*version*/,
+                                   uint8_t** out_ptr, int64_t* out_len) {
+    if (!in || in_len <= 0 || !out_ptr || !out_len) return -1;
+    *out_ptr = (uint8_t*)malloc((size_t)in_len);
+    if (!*out_ptr) return -1;
+    memcpy(*out_ptr, in, (size_t)in_len);
+    *out_len = in_len;
+    return 0;
 }
 
 int32_t jpdfium_qpdf_sanitize_file(const char* in_path, const char* out_path, int32_t) {
@@ -1662,6 +1781,57 @@ int32_t jpdfium_doc_add_image_page(int64_t doc_handle, const uint8_t*, int64_t, 
     if (it == g_docs.end()) return JPDFIUM_ERR_INVALID;
     it->second.pageCount++;
     return JPDFIUM_OK;
+}
+
+// DeviceCMYK colour conversion: no PDFium/ICC/QPDF support in the stub, so the capability word is empty and every entry point reports "not available".
+uint32_t jpdfium_color_capabilities(void) JPDFIUM_NOEXCEPT {
+    return 0u;
+}
+
+int32_t jpdfium_color_samples_to_cmyk_jpeg(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
+                                           int32_t, int32_t, uint8_t** out_ptr, int64_t* out_len) {
+    return fail_native_bytes(out_ptr, out_len);
+}
+
+int32_t jpdfium_color_page_images_to_cmyk(int64_t, int32_t, int32_t, int32_t,
+                                          int64_t* out_converted) {
+    if (out_converted) *out_converted = 0;
+    return JPDFIUM_ERR_NOT_FOUND;
+}
+
+int32_t jpdfium_color_page_images_to_cmyk_ex(int64_t, int32_t, int32_t, int32_t, const uint8_t*,
+                                             int32_t, int64_t* out_converted) {
+    if (out_converted) *out_converted = 0;
+    return JPDFIUM_ERR_NOT_FOUND;
+}
+
+int32_t jpdfium_color_document_images_to_cmyk_ex(int64_t, int32_t, int32_t, const uint8_t*, int32_t,
+                                                 int64_t* out_converted) {
+    if (out_converted) *out_converted = 0;
+    return JPDFIUM_ERR_NOT_FOUND;
+}
+
+int32_t jpdfium_color_output_intent_bytes(const uint8_t*, int64_t, const uint8_t*, int64_t,
+                                          const char*, const char*, const char*, uint8_t** output,
+                                          int64_t* output_len) {
+    return fail_native_bytes(output, output_len);
+}
+
+int32_t jpdfium_color_output_intent_file(const char*, const char*, const uint8_t*, int64_t,
+                                         const char*, const char*, const char*) {
+    return JPDFIUM_ERR_NOT_FOUND;
+}
+
+int32_t jpdfium_color_pdfx_bytes(const uint8_t*, int64_t, const uint8_t*, int64_t, const char*,
+                                 const char*, const char*, const char*, uint8_t** output,
+                                 int64_t* output_len) {
+    (void)fail_native_bytes(output, output_len);
+    return JPDFIUM_ERR_NOT_FOUND;
+}
+
+int32_t jpdfium_color_pdfx_file(const char*, const char*, const uint8_t*, int64_t, const char*,
+                                const char*, const char*, const char*) {
+    return JPDFIUM_ERR_NOT_FOUND;
 }
 
 int32_t jpdfium_import_n_pages_to_one(void*, float, float, int32_t, int32_t, uint8_t** output,

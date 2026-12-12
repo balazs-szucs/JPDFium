@@ -5,12 +5,20 @@ import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfPageEditor;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.RedactIncompleteException;
+import stirling.software.jpdfium.exception.RedactUnverifiableException;
 import stirling.software.jpdfium.model.PageSize;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.FormFillBindings;
+import stirling.software.jpdfium.text.PageText;
+import stirling.software.jpdfium.text.PdfTextExtractor;
+import stirling.software.jpdfium.text.TextChar;
+import stirling.software.jpdfium.text.TextWord;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -35,6 +43,9 @@ import java.util.Set;
  * }</pre>
  */
 public final class PdfPageGeometry {
+
+    /* AUTO content-removal margin: remove only content wholly outside the crop. Words and objects that straddle the crop edge survive whole. */
+    public static final float AUTO_CONTENT_MARGIN = 0.0f;
 
     private PdfPageGeometry() {}
 
@@ -83,22 +94,32 @@ public final class PdfPageGeometry {
 
     /**
      * Hard crop: set all five page boxes to {@code rect} and physically remove
-     * everything outside it.
+     * content wholly outside it. Words that touch the crop edge keep their
+     * outside glyphs, and margin-kept content stays in the file; both are
+     * clipped only by the page boxes.
      *
-     * <p>Text is split at character level (a glyph survives when its origin is
-     * inside the crop); straddling images keep their visible part and are
-     * pixel-erased outside, including images nested in Form XObjects (soft
-     * masks kept when the image can be rendered); fully outside paths,
-     * shadings and forms are removed.
+     * <p>Text is handled at word level: a word that is only partly inside the
+     * crop survives whole, including glyphs that fall outside it. Only words
+     * wholly outside the crop are removed. Straddling images keep their
+     * visible part and are pixel-erased outside, including images nested in
+     * Form XObjects (soft masks kept when the image can be rendered); fully
+     * outside paths, shadings and forms are removed.
      * Text with a single survivor run is edited in place; a form child is
      * first promoted to the page because PDFium regenerates a form stream
      * only when a child is removed from it. Outside annotations are
      * removed, straddling ones are clipped. Metadata, structure and signatures
      * are untouched.
      *
+     * <p>The {@link #AUTO_CONTENT_MARGIN} overload preserves any word or
+     * object touching the crop. Overloads accepting a margin keep content
+     * within that many PDF points outside the crop edge too; content is
+     * removed only when it lies wholly outside the expanded rectangle. The
+     * page boxes are still set to the unexpanded crop, so margin-kept content
+     * is clipped from view.
+     *
      * <p>A post-pass audit fails loudly with
-     * {@link stirling.software.jpdfium.exception.RedactIncompleteException} or
-     * {@link stirling.software.jpdfium.exception.RedactUnverifiableException}
+     * {@link RedactIncompleteException} or
+     * {@link RedactUnverifiableException}
      * when content survives or the audit cannot run. Incremental save is
      * refused afterwards; a full save is required.
      *
@@ -109,9 +130,80 @@ public final class PdfPageGeometry {
      *                                  or non-positive size
      */
     public static void cropAndRemoveContent(PdfDocument doc, int pageIndex, Rect rect) {
+        cropAndRemoveContent(doc, pageIndex, rect, AUTO_CONTENT_MARGIN);
+    }
+
+    /* Hard crop that also removes a word crossing the crop edge. The normal crop keeps straddling words whole and clips their outside glyphs with the page box, which leaves that text extractable. This variant redacts each glyph of a word that crosses the crop edge before applying the crop, so the outside part is gone while neighbouring words are not redacted as a side effect. @param doc       open PDF document @param pageIndex zero-based page index @param rect      crop rectangle in PDF points (x, y, width, height) @throws IllegalArgumentException if {@code rect} is invalid */
+    public static void cropAndRemoveContentStrict(PdfDocument doc, int pageIndex, Rect rect) {
         requireValidCrop(rect);
+        removeBoundaryCrossingText(doc, pageIndex, rect);
+        cropAndRemoveContent(doc, pageIndex, rect);
+
+        // Strict audit: verify no non-whitespace text survived outside or across the crop edge
+        PageText remaining = PdfTextExtractor.extractPage(doc, pageIndex);
+        float eps = 0.5f;
+        for (TextChar ch : remaining.chars()) {
+            if (Character.isWhitespace(ch.unicode()) || ch.width() <= 0 || ch.height() <= 0) {
+                continue;
+            }
+            boolean fullyInside = ch.x() >= rect.x() - eps
+                    && ch.y() >= rect.y() - eps
+                    && ch.x() + ch.width() <= rect.x() + rect.width() + eps
+                    && ch.y() + ch.height() <= rect.y() + rect.height() + eps;
+            if (!fullyInside) {
+                try (PdfPage page = doc.page(pageIndex)) {
+                    page.markRedactionIncomplete();
+                }
+                throw new RedactIncompleteException(
+                        "strict crop could not remove a boundary-crossing glyph");
+            }
+        }
+    }
+
+    private static void removeBoundaryCrossingText(PdfDocument doc, int pageIndex, Rect crop) {
+        PageText text = PdfTextExtractor.extractPage(doc, pageIndex);
+        try (PdfPage page = doc.page(pageIndex)) {
+            for (TextWord word : text.allWords()) {
+                if (word.chars().isEmpty() || word.text().trim().isEmpty()
+                        || word.width() <= 0 || word.height() <= 0) {
+                    continue;
+                }
+                if (intersects(word, crop) && !isFullyInside(word, crop)) {
+                    for (TextChar ch : word.chars()) {
+                        if (ch.isWhitespace() || ch.width() <= 0 || ch.height() <= 0) {
+                            continue;
+                        }
+                        page.redactInRect(
+                                new Rect(ch.x(), ch.y(), ch.width(), ch.height()),
+                                true,
+                                false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean intersects(TextWord w, Rect crop) {
+        return w.x() <= crop.x() + crop.width()
+                && w.x() + w.width() >= crop.x()
+                && w.y() <= crop.y() + crop.height()
+                && w.y() + w.height() >= crop.y();
+    }
+
+    private static boolean isFullyInside(TextWord w, Rect crop) {
+        return w.x() >= crop.x()
+                && w.y() >= crop.y()
+                && w.x() + w.width() <= crop.x() + crop.width()
+                && w.y() + w.height() <= crop.y() + crop.height();
+    }
+
+    /* Hard crop with a content-removal margin. @param doc                  open PDF document @param pageIndex            zero-based page index @param rect                 crop rectangle in PDF points @param contentRemovalMargin PDF points of content kept outside the crop edge; {@link #AUTO_CONTENT_MARGIN} removes only content wholly outside @throws IllegalArgumentException if {@code rect} or the margin is invalid */
+    public static void cropAndRemoveContent(PdfDocument doc, int pageIndex, Rect rect,
+                                            float contentRemovalMargin) {
+        requireValidCrop(rect);
+        requireValidMargin(contentRemovalMargin);
         Set<Integer> removedWidgets = new HashSet<>();
-        cropSingle(doc, pageIndex, rect, removedWidgets);
+        cropSingle(doc, pageIndex, rect, contentRemovalMargin, removedWidgets);
         clearUnplacedFormFields(doc.rawHandle(), removedWidgets);
     }
 
@@ -127,7 +219,14 @@ public final class PdfPageGeometry {
      *                                   or non-positive size
      */
     public static void cropAndRemoveContent(PdfDocument doc, int fromPage, int toPage, Rect rect) {
+        cropAndRemoveContent(doc, fromPage, toPage, rect, AUTO_CONTENT_MARGIN);
+    }
+
+    /* Hard crop applied to a contiguous, inclusive page range, with a content-removal margin. @param doc                  open PDF document @param fromPage             first page index (inclusive, zero-based) @param toPage               last page index (inclusive, zero-based) @param rect                 crop rectangle in PDF points @param contentRemovalMargin PDF points of content kept outside the crop edge; {@link #AUTO_CONTENT_MARGIN} removes only content wholly outside @throws IndexOutOfBoundsException if the range is outside the document @throws IllegalArgumentException  if {@code rect} or the margin is invalid */
+    public static void cropAndRemoveContent(PdfDocument doc, int fromPage, int toPage, Rect rect,
+                                            float contentRemovalMargin) {
         requireValidCrop(rect);
+        requireValidMargin(contentRemovalMargin);
         int pageCount = doc.pageCount();
         if (fromPage < 0 || toPage < fromPage || toPage >= pageCount) {
             throw new IndexOutOfBoundsException(
@@ -136,7 +235,7 @@ public final class PdfPageGeometry {
         }
         Set<Integer> removedWidgets = new HashSet<>();
         for (int i = fromPage; i <= toPage; i++) {
-            cropSingle(doc, i, rect, removedWidgets);
+            cropSingle(doc, i, rect, contentRemovalMargin, removedWidgets);
         }
         clearUnplacedFormFields(doc.rawHandle(), removedWidgets);
     }
@@ -156,7 +255,15 @@ public final class PdfPageGeometry {
      *                                   indices were given
      */
     public static void cropAndRemoveContent(PdfDocument doc, Rect rect, int... pageIndices) {
+        cropAndRemoveContentWithMargin(doc, rect, AUTO_CONTENT_MARGIN, pageIndices);
+    }
+
+    /* Hard crop applied to an explicit set of pages, with a content-removal margin. This has a distinct name because Java would otherwise resolve an integral first argument as a page index rather than a margin. @param doc                  open PDF document @param rect                 crop rectangle in PDF points @param contentRemovalMargin PDF points of content kept outside the crop edge; {@link #AUTO_CONTENT_MARGIN} removes only content wholly outside @param pageIndices          zero-based page indices to crop @throws IndexOutOfBoundsException if any index is outside the document @throws IllegalArgumentException  if {@code rect} or the margin is invalid, or no page indices were given */
+    public static void cropAndRemoveContentWithMargin(PdfDocument doc, Rect rect,
+                                                      float contentRemovalMargin,
+                                                      int... pageIndices) {
         requireValidCrop(rect);
+        requireValidMargin(contentRemovalMargin);
         if (pageIndices == null || pageIndices.length == 0) {
             throw new IllegalArgumentException("at least one page index is required");
         }
@@ -169,7 +276,7 @@ public final class PdfPageGeometry {
         }
         Set<Integer> removedWidgets = new HashSet<>();
         for (int index : pageIndices) {
-            cropSingle(doc, index, rect, removedWidgets);
+            cropSingle(doc, index, rect, contentRemovalMargin, removedWidgets);
         }
         clearUnplacedFormFields(doc.rawHandle(), removedWidgets);
     }
@@ -188,9 +295,16 @@ public final class PdfPageGeometry {
      *                                  non-positive size
      */
     public static void cropAndRemoveContent(PdfDocument doc, List<Rect> rects) {
+        cropAndRemoveContent(doc, rects, AUTO_CONTENT_MARGIN);
+    }
+
+    /* Hard crop with a per-page rectangle and a content-removal margin. @param doc                  open PDF document @param rects                per-page crop rectangles, may contain {@code null} entries to skip pages @param contentRemovalMargin PDF points of content kept outside each crop edge; {@link #AUTO_CONTENT_MARGIN} removes only content wholly outside @throws IllegalArgumentException if {@code rects} is empty, a non-null entry is invalid, or the margin is invalid */
+    public static void cropAndRemoveContent(PdfDocument doc, List<Rect> rects,
+                                            float contentRemovalMargin) {
         if (rects == null || rects.isEmpty()) {
             throw new IllegalArgumentException("rects must not be empty");
         }
+        requireValidMargin(contentRemovalMargin);
         for (Rect r : rects) {
             if (r != null) {
                 requireValidCrop(r);
@@ -201,7 +315,7 @@ public final class PdfPageGeometry {
         for (int i = 0; i < pages; i++) {
             Rect targetRect = rects.get(i);
             if (targetRect != null) {
-                cropSingle(doc, i, targetRect, removedWidgets);
+                cropSingle(doc, i, targetRect, contentRemovalMargin, removedWidgets);
             }
         }
         clearUnplacedFormFields(doc.rawHandle(), removedWidgets);
@@ -220,7 +334,8 @@ public final class PdfPageGeometry {
                 || FormFillBindings.EPDFForm_CountFieldWidgets == null
                 || FormFillBindings.EPDFForm_GetFieldWidgetObjNum == null
                 || FormFillBindings.EPDFForm_GetFieldObjNum == null
-                || FormFillBindings.EPDFForm_ResetField == null
+                || (FormFillBindings.EPDFForm_ResetField == null
+                        && FormFillBindings.EPDFForm_SetFieldValue == null)
                 || rawDoc == null || rawDoc.equals(MemorySegment.NULL)) {
             throw new JPDFiumException("form cleanup is unverifiable: required binding is unavailable");
         }
@@ -234,7 +349,7 @@ public final class PdfPageGeometry {
             throw new JPDFiumException("form cleanup is unverifiable: EPDFForm_LoadModel returned NULL");
         }
 
-        List<Integer> unplaced = new ArrayList<>();
+        List<UnplacedField> unplaced = new ArrayList<>();
         try {
             int fields;
             try {
@@ -267,7 +382,11 @@ public final class PdfPageGeometry {
                 }
                 if (placed) continue;
                 try {
-                    unplaced.add((int) FormFillBindings.EPDFForm_GetFieldObjNum.invokeExact(model, i));
+                    int objNum = (int) FormFillBindings.EPDFForm_GetFieldObjNum.invokeExact(model, i);
+                    int family = FormFillBindings.EPDFForm_GetFieldFamily == null
+                            ? FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN
+                            : (int) FormFillBindings.EPDFForm_GetFieldFamily.invokeExact(model, i);
+                    unplaced.add(new UnplacedField(objNum, family));
                 } catch (Throwable t) {
                     throw new JPDFiumException(t);
                 }
@@ -293,32 +412,86 @@ public final class PdfPageGeometry {
             throw new JPDFiumException(t);
         }
         // A write invalidates the model, so reset only after it is closed.
-        for (int objNum : unplaced) {
+        for (UnplacedField field : unplaced) {
+            int objNum = field.objNum();
             try {
-                // EPDFForm_ResetField returns int; invokeExact requires the return type
-                // to match exactly, so the result must be captured.
-                int ignored = (int) FormFillBindings.EPDFForm_ResetField.invokeExact(rawDoc, objNum,
-                        MemorySegment.NULL, 0L, MemorySegment.NULL);
+                // Removing the terminal field also removes its /AS state and field-tree reference, not just the visible widget.
+                if (FormFillBindings.EPDFForm_DeleteField != null) {
+                    try (Arena detachedArena = Arena.ofConfined()) {
+                        MemorySegment detached =
+                                detachedArena.allocate(ValueLayout.JAVA_INT, 256);
+                        MemorySegment detachedCount =
+                                detachedArena.allocate(ValueLayout.JAVA_LONG);
+                        int removed = FormFillBindings.deleteField(
+                                rawDoc, objNum, detached, 256, detachedCount);
+                        if (removed != 0) continue;
+                    }
+                }
+                // Signature and push-button fields have no writable value. The widgets are already detached from the page, so there is nothing left to clear and a zero return is expected.
+                if (field.isValueLess()) continue;
+                if (FormFillBindings.EPDFForm_SetFieldValue != null) {
+                    int ok = FormFillBindings.setFieldValueNone(rawDoc, objNum);
+                    if (ok == 0) {
+                        // Older builds do not expose the field family; keep the legacy best-effort behaviour instead of failing a crop that has already been applied.
+                        if (field.familyKnown()) {
+                            throw new JPDFiumException(
+                                    "EPDFForm_SetFieldValue failed for field " + objNum);
+                        }
+                    } else if (FormFillBindings.EPDFForm_RedrawFieldWidgets != null
+                            && field.drawsAppearance()) {
+                        // SetFieldValue intentionally does not draw. Regenerate text and choice appearances so the old value is not left in /AP. A zero return is tolerated: the widget is already detached and a throw here would leave the document half-cropped.
+                        FormFillBindings.redrawFieldWidgets(rawDoc, objNum);
+                    }
+                } else {
+                    // Legacy EmbedPDF API. A zero return is the documented result for value-less fields, which are skipped above.
+                    int reset = FormFillBindings.resetField(
+                            rawDoc, objNum, MemorySegment.NULL, 0, MemorySegment.NULL);
+                    if (reset == 0 && field.familyKnown()) {
+                        throw new JPDFiumException(
+                                "EPDFForm_ResetField failed for field " + objNum);
+                    }
+                }
             } catch (Throwable t) {
                 throw new JPDFiumException(t);
             }
         }
     }
 
+    /** One terminal field whose widgets were all removed by the crop. */
+    private record UnplacedField(int objNum, int family) {
+        boolean familyKnown() {
+            return family != FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN;
+        }
+
+        boolean isValueLess() {
+            return family == FormFillBindings.EPDF_FORMFIELD_FAMILY_SIGNATURE
+                    || family == FormFillBindings.EPDF_FORMFIELD_FAMILY_PUSHBUTTON;
+        }
+
+        boolean drawsAppearance() {
+            return family == FormFillBindings.EPDF_FORMFIELD_FAMILY_TEXT
+                    || family == FormFillBindings.EPDF_FORMFIELD_FAMILY_COMBOBOX
+                    || family == FormFillBindings.EPDF_FORMFIELD_FAMILY_LISTBOX
+                    || !familyKnown();
+        }
+    }
+
     /** The shared single-page hard-crop implementation. */
     private static void cropSingle(PdfDocument doc, int pageIndex, Rect rect,
-                                   Set<Integer> removedWidgets) {
+                                   float contentRemovalMargin, Set<Integer> removedWidgets) {
         try (PdfPage page = doc.page(pageIndex)) {
+            // One raw handle for the whole page: every rawHandle() call marks the document modified and rechecks liveness.
+            MemorySegment raw = page.rawHandle();
             JpdfiumLib.cropRemoveContent(page.nativeHandle(),
-                    rect.x(), rect.y(), rect.width(), rect.height());
-            for (int objectNumber : PdfAnnotations.clipToRect(page.rawHandle(), rect)) {
+                    rect.x(), rect.y(), rect.width(), rect.height(), contentRemovalMargin);
+            for (int objectNumber : PdfAnnotations.clipToRect(raw, rect)) {
                 removedWidgets.add(objectNumber);
             }
-            PdfPageBoxes.setMediaBox(page.rawHandle(), rect);
-            PdfPageBoxes.setCropBox(page.rawHandle(), rect);
-            PdfPageBoxes.setTrimBox(page.rawHandle(), rect);
-            PdfPageBoxes.setBleedBox(page.rawHandle(), rect);
-            PdfPageBoxes.setArtBox(page.rawHandle(), rect);
+            PdfPageBoxes.setMediaBox(raw, rect);
+            PdfPageBoxes.setCropBox(raw, rect);
+            PdfPageBoxes.setTrimBox(raw, rect);
+            PdfPageBoxes.setBleedBox(raw, rect);
+            PdfPageBoxes.setArtBox(raw, rect);
         }
     }
 
@@ -331,10 +504,17 @@ public final class PdfPageGeometry {
      *                                  or non-positive size
      */
     public static void cropAllAndRemoveContent(PdfDocument doc, Rect rect) {
+        cropAllAndRemoveContent(doc, rect, AUTO_CONTENT_MARGIN);
+    }
+
+    /* Hard crop applied to every page, with a content-removal margin. @param doc                  open PDF document @param rect                 crop rectangle in PDF points @param contentRemovalMargin PDF points of content kept outside the crop edge; {@link #AUTO_CONTENT_MARGIN} removes only content wholly outside @throws IllegalArgumentException if {@code rect} or the margin is invalid */
+    public static void cropAllAndRemoveContent(PdfDocument doc, Rect rect,
+                                               float contentRemovalMargin) {
         requireValidCrop(rect);
+        requireValidMargin(contentRemovalMargin);
         int pageCount = doc.pageCount();
         if (pageCount > 0) {
-            cropAndRemoveContent(doc, 0, pageCount - 1, rect);
+            cropAndRemoveContent(doc, 0, pageCount - 1, rect, contentRemovalMargin);
         }
     }
 
@@ -351,6 +531,15 @@ public final class PdfPageGeometry {
                 || rect.width() <= 0.0f || rect.height() <= 0.0f) {
             throw new IllegalArgumentException(
                     "crop rect must have finite coordinates and positive width/height: " + rect);
+        }
+    }
+
+    /** A negative or non-finite removal margin would make the keep region unusable. */
+    private static void requireValidMargin(float contentRemovalMargin) {
+        if (!Float.isFinite(contentRemovalMargin) || contentRemovalMargin < 0.0f) {
+            throw new IllegalArgumentException(
+                    "content removal margin must be finite and non-negative: "
+                            + contentRemovalMargin);
         }
     }
 
@@ -395,14 +584,21 @@ public final class PdfPageGeometry {
     }
 
     /**
-     * Rotate all pages by the given angle.
+     * Set every page's rotation to the given absolute angle.
+     *
+     * <p>This is not additive: {@code rotateAll(doc, 90)} sets 90 degrees even
+     * when a page already carries a rotation.
      *
      * @param doc     open PDF document
-     * @param degrees rotation in degrees (0, 90, 180, 270)
+     * @param degrees rotation in degrees; normalized to 0, 90, 180 or 270
      */
     public static void rotateAll(PdfDocument doc, int degrees) {
+        if (degrees % 90 != 0) {
+            throw new IllegalArgumentException("rotation must be a multiple of 90 degrees: " + degrees);
+        }
+        int normalized = ((degrees % 360) + 360) % 360;
         for (int i = 0; i < doc.pageCount(); i++) {
-            setRotation(doc, i, degrees);
+            setRotation(doc, i, normalized);
         }
     }
 }
