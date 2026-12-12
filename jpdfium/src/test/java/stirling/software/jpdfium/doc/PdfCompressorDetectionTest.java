@@ -105,6 +105,25 @@ class PdfCompressorDetectionTest {
     }
 
     @Test
+    void byteRangeWithDocTimeStampIsSignedByBytes() {
+        // SG08: a document timestamp dictionary without /SubFilter must still
+        // count as signed for the byte scan; otherwise an unreachable
+        // DocTimeStamp (no AcroForm Sig field for PDFium to count) is
+        // rewritten by the compressor with no signature warning at all.
+        byte[] compact = ("%PDF-1.7\n5 0 obj\n<< /Type/DocTimeStamp /ByteRange [0 1 2 3] >>\nendobj\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertTrue(PdfCompressor.looksSignedByBytes(compact));
+        byte[] spaced = ("%PDF-1.7\n5 0 obj\n<< /Type /DocTimeStamp /ByteRange [0 1 2 3] >>\nendobj\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertTrue(PdfCompressor.looksSignedByBytes(spaced));
+        // The /ByteRange requirement is unchanged: a bare /Type/DocTimeStamp
+        // name in prose does not make the document look signed by bytes.
+        byte[] noRange = "%PDF-1.7\n<< /Type/DocTimeStamp >>\n%%EOF"
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertFalse(PdfCompressor.looksSignedByBytes(noRange));
+    }
+
+    @Test
     void signatureNeedleAtLastValidOffsetIsSignedByBytes() {
         // "/ByteRange" then "/Type/Sig" ending exactly at the last byte: the
         // scan accepts a needle whose last byte is the final buffer byte.

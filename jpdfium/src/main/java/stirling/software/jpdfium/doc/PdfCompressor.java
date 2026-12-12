@@ -99,6 +99,11 @@ public final class PdfCompressor {
             "/Type/Sig".getBytes(StandardCharsets.US_ASCII),
             "/Type /Sig".getBytes(StandardCharsets.US_ASCII),
             "/SubFilter".getBytes(StandardCharsets.US_ASCII),
+            // A document timestamp dictionary is a signature dictionary for
+            // preservation purposes: /ByteRange plus /Type/DocTimeStamp must
+            // count even when /SubFilter is absent (SG08 t29/t31).
+            "/Type/DocTimeStamp".getBytes(StandardCharsets.US_ASCII),
+            "/Type /DocTimeStamp".getBytes(StandardCharsets.US_ASCII),
     };
 
     // One forward sweep records the first offset of every signed/PDF-A marker,
@@ -115,7 +120,9 @@ public final class PdfCompressor {
     private static final int N_TYPE_SIG = 9;
     private static final int N_TYPE_SPACE_SIG = 10;
     private static final int N_SUBFILTER = 11;
-    private static final int N_NEEDLES = 12;
+    private static final int N_TYPE_DOCTIMESTAMP = 12;
+    private static final int N_TYPE_SPACE_DOCTIMESTAMP = 13;
+    private static final int N_NEEDLES = 14;
 
     // The /ID key is matched byte-by-byte and its range is packed into a long, so the
     // signed fast path performs no allocation of its own.
@@ -139,6 +146,8 @@ public final class PdfCompressor {
             SIG_MARKERS[0],
             SIG_MARKERS[1],
             SIG_MARKERS[2],
+            SIG_MARKERS[3],
+            SIG_MARKERS[4],
     };
 
     private static final int[] NO_NEEDLES = new int[0];
@@ -822,7 +831,9 @@ public final class PdfCompressor {
     // Signature-dictionary detection over the raw bytes (see SIG_MARKERS).
     private static boolean looksSignedByBytes(Markers m) {
         return m.first[N_BYTE_RANGE] >= 0 && (m.first[N_TYPE_SIG] >= 0
-                || m.first[N_TYPE_SPACE_SIG] >= 0 || m.first[N_SUBFILTER] >= 0);
+                || m.first[N_TYPE_SPACE_SIG] >= 0 || m.first[N_SUBFILTER] >= 0
+                || m.first[N_TYPE_DOCTIMESTAMP] >= 0
+                || m.first[N_TYPE_SPACE_DOCTIMESTAMP] >= 0);
     }
 
     // Package-private byte[] seam for the detection tests, mirroring pdfaPart(byte[]):
