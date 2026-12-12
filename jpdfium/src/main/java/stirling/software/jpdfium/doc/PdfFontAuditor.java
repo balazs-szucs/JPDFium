@@ -2,15 +2,24 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.AnnotationBindings;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
+import stirling.software.jpdfium.panama.QpdfLib;
+import stirling.software.jpdfium.util.NativeJsonParser;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,9 +28,10 @@ import java.util.TreeSet;
 /**
  * Audit fonts used in a PDF document.
  *
- * <p>Enumerates every distinct font referenced by text objects on each page,
- * reporting the font name, family, weight, flags, embedding status, italic
- * angle, and font data size.
+ * Enumerates every distinct font referenced by text objects on each page,
+ * inside nested form XObjects, and across annotation appearance streams when
+ * supported by the loaded native library, reporting the font name, family, weight, flags,
+ * embedding status, italic angle, and font data size.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("input.pdf"))) {
@@ -40,15 +50,18 @@ public final class PdfFontAuditor {
 
     private PdfFontAuditor() {}
 
+    private static final int FPDF_PAGEOBJ_TEXT = 1;
+    private static final int FPDF_PAGEOBJ_FORM = 5;
+
     /**
      * Information about a single font used in the document.
      */
     public record FontInfo(
-            String baseName,      // PostScript name (e.g. "TimesNewRomanPSMT")
-            String familyName,    // Family name (e.g. "Times New Roman")
+            String baseName,
+            String familyName,
             boolean embedded,     // true if font data is embedded
             int weight,           // 400=normal, 700=bold, -1=unknown
-            int flags,            // PDF font descriptor flags (ISO 32000-1 table 123)
+            int flags,
             int italicAngle,      // Degrees counterclockwise from vertical
             long fontDataSize,    // Size of embedded font data in bytes (0 if not embedded)
             Set<Integer> pages    // Set of page indices where this font appears
@@ -77,12 +90,75 @@ public final class PdfFontAuditor {
     ) {}
 
     /**
-     * Audit all fonts in the document.
+     * One font dictionary as stored in the PDF, independent of whether any page draws with it.
      *
-     * @param doc open PDF document
-     * @return audit report
+     * @param baseName      {@code /BaseFont} without the leading slash
+     * @param subtype       {@code /Subtype} without the leading slash, e.g. {@code Type1}
+     * @param encoding      named encoding, {@code custom} for an encoding dictionary without
+     *                      {@code /BaseEncoding}, or empty
+     * @param embedded      the font descriptor or its CID descendant carries a readable font
+     *                      program
+     * @param hasDescriptor the font or its CID descendant has a {@code /FontDescriptor}
+     * @param cid           the font is a Type 0 font with a CID descendant
+     * @param cidKnown      the native inventory established the CID status
+     * @param hasToUnicode  the font has a readable {@code /ToUnicode} stream
+     * @param cidToGidMap   {@code Identity}, {@code stream}, or empty
+     * @param pages         page indices whose resource dictionaries reach this font; empty for
+     *                      fonts that only exist in unused resources or AcroForm {@code /DR}
+     * @param object        {@code "obj gen"} for an indirect font, empty for a direct one
      */
+    public record FontResource(
+            String baseName,
+            String subtype,
+            String encoding,
+            boolean embedded,
+            boolean hasDescriptor,
+            boolean cid,
+            boolean cidKnown,
+            boolean hasToUnicode,
+            String cidToGidMap,
+            Set<Integer> pages,
+            String object
+    ) {
+        /** True when no page resource dictionary reaches this font. */
+        public boolean resourceOnly() {
+            return pages.isEmpty();
+        }
+    }
+
+    /**
+     * Check whether font auditing is supported by the loaded native library.
+     */
+    public static boolean isSupported() {
+        return PageEditBindings.FPDFPage_CountObjects != null
+                && PageEditBindings.FPDFPage_GetObject != null
+                && PageEditBindings.FPDFPageObj_GetType != null
+                && PageEditBindings.FPDFTextObj_GetFont != null
+                && PageEditBindings.FPDFFont_GetBaseFontName != null;
+    }
+
+    /**
+     * Strip a subset prefix ({@code ABCDEF+}) from a font name, if present.
+     * PDFium drops this prefix for some embedded TrueType fonts in
+     * {@code FPDFFont_GetBaseFontName}; the inventory keeps the exact
+     * {@code /BaseFont}. Joins between the two views must compare stripped names.
+     */
+    static String stripSubsetPrefix(String name) {
+        if (name != null && name.length() > 7 && name.charAt(6) == '+') {
+            boolean subset = true;
+            for (int i = 0; i < 6; i++) {
+                if (name.charAt(i) < 'A' || name.charAt(i) > 'Z') { subset = false; break; }
+            }
+            if (subset) return name.substring(7);
+        }
+        return name == null ? "" : name;
+    }
+
+    /** Audit all fonts drawn by text objects in the document */
     public static AuditReport audit(PdfDocument doc) {
+        if (!isSupported()) {
+            throw new JPDFiumException("Font auditing is not supported by this PDFium build");
+        }
         // Track unique fonts by base name -> builder
         Map<String, FontBuilder> fontMap = new LinkedHashMap<>();
 
@@ -92,62 +168,77 @@ public final class PdfFontAuditor {
                 int objCount;
                 try {
                     objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    throw new JPDFiumException("Failed to count page objects on page " + pageIdx, t);
+                }
 
                 Set<Long> seenOnPage = new HashSet<>();
                 for (int i = 0; i < objCount; i++) {
                     MemorySegment obj;
                     try {
                         obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
-                    if (obj.equals(MemorySegment.NULL)) continue;
-
-                    int type;
-                    try {
-                        type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj);
-                    } catch (Throwable t) { continue; }
-
-                    if (type != 1) continue; // FPDF_PAGEOBJ_TEXT = 1
-
-                    MemorySegment font;
-                    try {
-                        font = (MemorySegment) PageEditBindings.FPDFTextObj_GetFont.invokeExact(obj);
-                    } catch (Throwable t) { continue; }
-                    if (font.equals(MemorySegment.NULL)) continue;
-
-                    // Deduplicate by font handle address within a page
-                    long fontAddr = font.address();
-                    if (!seenOnPage.add(fontAddr)) continue;
-
-                    String baseName = getFontBaseName(font);
-                    String key = baseName + "@" + fontAddr;
-
-                    FontBuilder fb = fontMap.get(key);
-                    if (fb == null) {
-                        fb = new FontBuilder();
-                        fb.baseName = baseName;
-                        fb.familyName = getFontFamilyName(font);
-                        fb.embedded = getFontIsEmbedded(font);
-                        fb.weight = getFontWeight(font);
-                        fb.flags = getFontFlags(font);
-                        fb.italicAngle = getFontItalicAngle(font);
-                        fb.fontDataSize = getFontDataSize(font);
-                        fb.pages = new TreeSet<>();
-                        fontMap.put(key, fb);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        throw new JPDFiumException("Failed to get page object " + i + " on page " + pageIdx, t);
                     }
-                    fb.pages.add(pageIdx);
+                    if (obj.equals(MemorySegment.NULL)) continue;
+                    scanObject(obj, pageIdx, fontMap, seenOnPage, 0);
+                }
+
+                if (AnnotationBindings.FPDFPage_GetAnnotCount != null) {
+                    int annotCount;
+                    try {
+                        annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        throw new JPDFiumException("Failed to get annotation count on page " + pageIdx, t);
+                    }
+                    if (annotCount > 0) {
+                        if (AnnotationBindings.FPDFAnnot_GetObjectCount == null
+                                || AnnotationBindings.FPDFAnnot_GetObject == null) {
+                            throw new JPDFiumException("Annotation font inspection is required but not supported by this PDFium build");
+                        }
+                        for (int a = 0; a < annotCount; a++) {
+                            MemorySegment annot;
+                            try {
+                                annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, a);
+                            } catch (Throwable t) {
+                                NativeRuntime.rethrowFatal(t);
+                                throw new JPDFiumException("Failed to get annotation " + a + " on page " + pageIdx, t);
+                            }
+                            if (annot.equals(MemorySegment.NULL)) continue;
+                            try {
+                                int annotObjCount = (int) AnnotationBindings.FPDFAnnot_GetObjectCount.invokeExact(annot);
+                                for (int j = 0; j < annotObjCount; j++) {
+                                    MemorySegment obj = (MemorySegment) AnnotationBindings.FPDFAnnot_GetObject.invokeExact(annot, j);
+                                    if (obj.equals(MemorySegment.NULL)) continue;
+                                    scanObject(obj, pageIdx, fontMap, seenOnPage, 0);
+                                }
+                            } catch (Throwable t) {
+                                NativeRuntime.rethrowFatal(t);
+                                throw t instanceof JPDFiumException jpe ? jpe : new JPDFiumException(t);
+                            } finally {
+                                try {
+                                    AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot);
+                                } catch (Throwable t) {
+                                    NativeRuntime.rethrowFatal(t);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Merge fonts with the same base name (from different handle addresses)
         Map<String, FontBuilder> merged = new LinkedHashMap<>();
         for (FontBuilder fb : fontMap.values()) {
-            FontBuilder existing = merged.get(fb.baseName);
+            String key = fb.baseName + '\0' + fb.embedded;
+            FontBuilder existing = merged.get(key);
             if (existing != null) {
                 existing.pages.addAll(fb.pages);
             } else {
-                merged.put(fb.baseName, fb);
+                merged.put(key, fb);
             }
         }
 
@@ -169,10 +260,308 @@ public final class PdfFontAuditor {
     }
 
     /**
-     * Check if any non-embedded fonts are used.
+     * Audit page fonts and every font dictionary in the file. Resource-only fonts have empty
+     * pages, no family data, and no size; Type 3 fonts count as embedded. Without native
+     * inventory this falls back to the page audit, which can omit AcroForm {@code /DR} fonts.
+     *
+     * <p>Resources are grouped by (name, subtype, embedding): distinct dictionaries that
+     * share a {@code /BaseFont} but differ in subtype or embedding stay separate rows.
+     * Page-audit data (flags, weight, size, family) is joined by subset-stripped name, so
+     * subset-prefixed embedded fonts keep their page data. Embedded page fonts with no
+     * inventory counterpart (for example unnamed Type 3 fonts) are appended; non-embedded
+     * page-only fonts are not, because PDFium synthesizes fallback fonts that are not
+     * document resources.
+     *
+     * @param doc open PDF document
+     * @return page and resource font audit
+     */
+    public static AuditReport auditAll(PdfDocument doc) {
+        AuditReport pageReport = audit(doc);
+        List<FontResource> resources = inventory(doc);
+        if (resources.isEmpty()) return pageReport;
+
+        Map<String, List<FontInfo>> pageByStripped = new LinkedHashMap<>();
+        for (FontInfo font : pageReport.fonts()) {
+            pageByStripped.computeIfAbsent(stripSubsetPrefix(font.baseName()), k -> new ArrayList<>())
+                    .add(font);
+        }
+
+        Map<String, ResourceAggregate> aggregate = new LinkedHashMap<>();
+        for (FontResource resource : resources) {
+            if (resource.baseName().isEmpty()) continue;
+            boolean effective = resource.embedded() || "Type3".equals(resource.subtype());
+            String key = resource.baseName() + '\0' + resource.subtype() + '\0' + effective;
+            ResourceAggregate existing = aggregate.get(key);
+            if (existing == null) {
+                aggregate.put(key, new ResourceAggregate(resource));
+            } else {
+                existing.add(resource);
+            }
+        }
+
+        Set<FontInfo> usedPageFonts = new HashSet<>();
+        List<FontInfo> fonts = new ArrayList<>(aggregate.size());
+        for (ResourceAggregate agg : aggregate.values()) {
+            List<FontInfo> candidates = pageByStripped.getOrDefault(
+                    stripSubsetPrefix(agg.baseName), List.of());
+            FontInfo page = null;
+            for (FontInfo candidate : candidates) {
+                if (!usedPageFonts.contains(candidate) && candidate.embedded() == agg.effectiveEmbedded) {
+                    page = candidate;
+                    break;
+                }
+            }
+            if (page == null) {
+                for (FontInfo candidate : candidates) {
+                    if (!usedPageFonts.contains(candidate)) { page = candidate; break; }
+                }
+            }
+            if (page != null) usedPageFonts.add(page);
+            fonts.add(agg.build(page));
+        }
+        for (FontInfo pageFont : pageReport.fonts()) {
+            if (!usedPageFonts.contains(pageFont) && pageFont.embedded()) fonts.add(pageFont);
+        }
+        List<FontInfo> nonEmbedded = new ArrayList<>();
+        for (FontInfo font : fonts) {
+            if (!font.embedded()) nonEmbedded.add(font);
+        }
+        return new AuditReport(
+                List.copyOf(fonts),
+                List.copyOf(nonEmbedded),
+                fonts.size(),
+                fonts.size() - nonEmbedded.size(),
+                nonEmbedded.size());
+    }
+
+    public static List<stirling.software.jpdfium.fonts.FontInfo> listFonts(PdfDocument doc) {
+        AuditReport report = auditAll(doc);
+        Map<String, String> subtypeByName = new LinkedHashMap<>();
+        for (FontResource resource : inventory(doc)) {
+            subtypeByName.putIfAbsent(resource.baseName(), resource.subtype());
+        }
+        List<stirling.software.jpdfium.fonts.FontInfo> result = new ArrayList<>(report.fonts().size());
+        for (FontInfo font : report.fonts()) {
+            result.add(new stirling.software.jpdfium.fonts.FontInfo(
+                    font.baseName(), subtypeByName.getOrDefault(font.baseName(), ""), font.embedded()));
+        }
+        return List.copyOf(result);
+    }
+
+    /**
+     * Check if any non-embedded font resources remain, including unused resource dictionaries
+     * and AcroForm {@code /DR}.
      */
     public static boolean hasNonEmbeddedFonts(PdfDocument doc) {
-        return !audit(doc).nonEmbeddedFonts().isEmpty();
+        return !auditAll(doc).nonEmbeddedFonts().isEmpty();
+    }
+
+    /** True when this native build can report document-wide font resources. */
+    public static boolean inventoryAvailable() {
+        return QpdfLib.isFontInventorySupported();
+    }
+
+    /**
+     * Inventory every font dictionary, including fonts that no page draws with.
+     *
+     * @param doc open PDF document
+     * @return fonts in file order, or an empty list when the native build cannot inventory
+     */
+    public static List<FontResource> inventory(PdfDocument doc) {
+        // sourceBytes() is the open-time snapshot. After an in-memory edit it no longer
+        // describes the document, so inventory the serialized current state instead.
+        byte[] source = doc.sourceBytes();
+        if (doc.isContentModified() || source == null) source = doc.saveBytes();
+        return source == null ? List.of() : inventoryBytes(source);
+    }
+
+    /**
+     * Names of every non-embedded font resource, including unused resource dictionaries and
+     * AcroForm {@code /DR}. Falls back to the page audit when resource inventory is unavailable.
+     */
+    static List<String> unembeddedNames(byte[] pdf) {
+        Set<String> names = new LinkedHashSet<>();
+        for (FontResource resource : unembeddedResources(pdf)) names.add(resource.baseName());
+        return List.copyOf(names);
+    }
+
+    /** Non-embedded resources, or synthetic page-font entries without native inventory. */
+    static List<FontResource> unembeddedResources(byte[] pdf) {
+        if (QpdfLib.isFontInventorySupported()) {
+            String json = QpdfLib.inspectFonts(pdf);
+            if (json != null) {
+                List<FontResource> all = parseInventory(json);
+                if (!all.isEmpty()) {
+                    List<FontResource> resources = new ArrayList<>();
+                    for (FontResource resource : all) {
+                        if (resource.baseName().isEmpty() || resource.embedded()
+                                || "Type3".equals(resource.subtype())) continue;
+                        resources.add(resource);
+                    }
+                    return resources;
+                }
+            }
+        }
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            List<FontResource> resources = new ArrayList<>();
+            for (FontInfo font : audit(doc).nonEmbeddedFonts()) {
+                resources.add(new FontResource(
+                        font.baseName(), "", "", false, false, false, false, false, "", Set.of(), ""));
+            }
+            return resources;
+        } catch (Exception e) {
+            throw e instanceof JPDFiumException jpe ? jpe : new JPDFiumException(e);
+        }
+    }
+
+    static List<FontResource> inventoryBytes(byte[] pdf) {
+        String json = QpdfLib.inspectFonts(pdf);
+        return json == null ? List.of() : parseInventory(json);
+    }
+
+    private static List<FontResource> parseInventory(String json) {
+        if (json.length() <= 2) return List.of();
+        List<Map<String, String>> parsed = NativeJsonParser.parseArray(json);
+        List<FontResource> resources = new ArrayList<>(parsed.size());
+        for (Map<String, String> field : parsed) {
+            String baseName = field.getOrDefault("baseFont", "");
+            resources.add(new FontResource(
+                    baseName,
+                    field.getOrDefault("subtype", ""),
+                    field.getOrDefault("encoding", ""),
+                    "true".equals(field.get("program")),
+                    "true".equals(field.get("descriptor")),
+                    "true".equals(field.get("cid")),
+                    true,
+                    "true".equals(field.get("toUnicode")),
+                    field.getOrDefault("cidToGid", ""),
+                    parsePages(field.get("pages")),
+                    field.getOrDefault("object", "")));
+        }
+        return resources;
+    }
+
+    private static Set<Integer> parsePages(String pages) {
+        if (pages == null || pages.isEmpty()) return Set.of();
+        Set<Integer> result = new TreeSet<>();
+        for (String token : pages.split(",")) {
+            int dash = token.indexOf('-');
+            try {
+                if (dash < 0) {
+                    result.add(Integer.parseInt(token));
+                } else {
+                    int start = Integer.parseInt(token.substring(0, dash));
+                    int end = Integer.parseInt(token.substring(dash + 1));
+                    for (int page = start; page <= end; page++) result.add(page);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return Collections.unmodifiableSet(result);
+    }
+
+    private static final class ResourceAggregate {
+        private final String baseName;
+        private boolean effectiveEmbedded;
+        private final Set<Integer> pages = new TreeSet<>();
+
+        ResourceAggregate(FontResource first) {
+            baseName = first.baseName();
+            effectiveEmbedded = first.embedded() || "Type3".equals(first.subtype());
+            add(first);
+        }
+
+        void add(FontResource resource) {
+            pages.addAll(resource.pages());
+        }
+
+        FontInfo build(FontInfo page) {
+            if (page == null) {
+                return new FontInfo(baseName, "", effectiveEmbedded, -1, -1, 0, 0,
+                        Collections.unmodifiableSet(pages));
+            }
+            Set<Integer> usedPages = page.pages().isEmpty() ? pages : page.pages();
+            return new FontInfo(
+                    baseName,
+                    page.familyName(),
+                    effectiveEmbedded,
+                    page.weight(),
+                    page.flags(),
+                    page.italicAngle(),
+                    page.fontDataSize(),
+                    usedPages);
+        }
+    }
+
+    private static void scanObject(
+            MemorySegment obj,
+            int pageIdx,
+            Map<String, FontBuilder> fontMap,
+            Set<Long> seenOnPage,
+            int depth) {
+        if (depth > 32) {
+            throw new JPDFiumException(
+                    "Form XObject nesting exceeds 32 levels; font audit is incomplete");
+        }
+        int type;
+        try {
+            type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw t instanceof JPDFiumException jpe ? jpe : new JPDFiumException(t);
+        }
+        if (type == FPDF_PAGEOBJ_TEXT) {
+            MemorySegment font;
+            try {
+                font = (MemorySegment) PageEditBindings.FPDFTextObj_GetFont.invokeExact(obj);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw t instanceof JPDFiumException jpe ? jpe : new JPDFiumException(t);
+            }
+            if (font.equals(MemorySegment.NULL)) return;
+            long fontAddr = font.address();
+            if (!seenOnPage.add(fontAddr)) return;
+            String baseName = getFontBaseName(font);
+            String key = baseName + "@" + fontAddr;
+            FontBuilder fb = fontMap.get(key);
+            if (fb == null) {
+                fb = new FontBuilder();
+                fb.baseName = baseName;
+                fb.familyName = getFontFamilyName(font);
+                fb.embedded = getFontIsEmbedded(font);
+                fb.weight = getFontWeight(font);
+                fb.flags = getFontFlags(font);
+                fb.italicAngle = getFontItalicAngle(font);
+                fb.fontDataSize = getFontDataSize(font);
+                fb.pages = new TreeSet<>();
+                fontMap.put(key, fb);
+            }
+            fb.pages.add(pageIdx);
+            return;
+        }
+        if (type != FPDF_PAGEOBJ_FORM) return;
+        if (!PageEditBindings.formTraversalAvailable()) {
+            throw new JPDFiumException("Form XObject traversal not supported in this PDFium build");
+        }
+        int children;
+        try {
+            children = (int) PageEditBindings.FPDFFormObj_CountObjects.invokeExact(obj);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw t instanceof JPDFiumException jpe ? jpe : new JPDFiumException(t);
+        }
+        for (int i = 0; i < children; i++) {
+            MemorySegment child;
+            try {
+                child = PageEditBindings.formObject(obj, i);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("Failed to get form child object " + i, t);
+            }
+            if (!child.equals(MemorySegment.NULL)) {
+                scanObject(child, pageIdx, fontMap, seenOnPage, depth + 1);
+            }
+        }
     }
 
     private static String getFontBaseName(MemorySegment font) {
@@ -185,8 +574,14 @@ public final class PdfFontAuditor {
             MemorySegment buf = arena.allocate(needed);
             long written = (long) PageEditBindings.FPDFFont_GetBaseFontName.invokeExact(font, buf, needed);
             if (written <= 0) return "<unknown>";
-            // The returned buffer is a NUL-terminated UTF-8 string
-            return buf.getString(0);
+            long length = 0;
+            while (length < written && buf.get(ValueLayout.JAVA_BYTE, length) != 0) length++;
+            byte[] raw = buf.asSlice(0, length).toArray(ValueLayout.JAVA_BYTE);
+            try {
+                return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
+            } catch (CharacterCodingException latin1) {
+                return new String(raw, StandardCharsets.ISO_8859_1);
+            }
         } catch (Throwable t) {
             return "<unknown>";
         }
@@ -254,7 +649,7 @@ public final class PdfFontAuditor {
         }
     }
 
-    private static class FontBuilder {
+    private static final class FontBuilder {
         String baseName;
         String familyName;
         boolean embedded;
@@ -265,8 +660,8 @@ public final class PdfFontAuditor {
         Set<Integer> pages;
 
         FontInfo build() {
-            return new FontInfo(baseName, familyName, embedded, weight, flags,
-                    italicAngle, fontDataSize, Collections.unmodifiableSet(pages));
+            return new FontInfo(baseName, familyName, embedded, weight == 0 ? -1 : weight, flags,
+                    italicAngle, embedded ? fontDataSize : 0, Collections.unmodifiableSet(pages));
         }
     }
 }

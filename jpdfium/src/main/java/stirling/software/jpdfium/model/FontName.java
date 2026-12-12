@@ -68,18 +68,27 @@ public enum FontName {
     /**
      * Parse a font name string to enum.
      *
+     * <p>Matching is exact (after trimming surrounding whitespace) because PDF
+     * font names are case-sensitive. An unknown name is rejected instead of
+     * silently substituting {@link #HELVETICA}: a caller asking for Arial or a
+     * custom family must not receive metric-compatible Helvetica by accident.
+     *
      * @param name font name string
-     * @return the matching enum, or {@link #HELVETICA} if not found
+     * @return the matching enum
+     * @throws IllegalArgumentException if {@code name} is null or not a standard 14 name
      */
     public static FontName fromName(String name) {
-        if (name == null) {
-            return HELVETICA;
-        }
-        for (FontName font : values()) {
-            if (font.name.equals(name)) {
-                return font;
+        if (name != null) {
+            String trimmed = name.trim();
+            for (FontName font : values()) {
+                if (font.name.equals(trimmed)) {
+                    return font;
+                }
             }
         }
-        return HELVETICA;
+        throw new IllegalArgumentException("not a standard 14 font name: " + name
+                + " (valid: Helvetica, Helvetica-Bold, Helvetica-Oblique, Helvetica-BoldOblique,"
+                + " Times-Roman, Times-Bold, Times-Italic, Times-BoldItalic, Courier, Courier-Bold,"
+                + " Courier-Oblique, Courier-BoldOblique, Symbol, ZapfDingbats)");
     }
 }
