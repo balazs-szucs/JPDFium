@@ -12,11 +12,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.DataFormatException;
+import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 
 /**
@@ -383,6 +387,7 @@ public final class PdfCompressor {
             resultBytes = baseBytes;
         }
         boolean streamsOptimized = false;
+        byte[] qpdfCandidate = null;
 
         // 5. qpdf pass: recompress streams, generate object/xref streams.
         //    Only adopt when strictly smaller so small PDFs are never inflated.
@@ -403,6 +408,7 @@ public final class PdfCompressor {
                             PdfOptimizer.OBJECT_STREAMS_GENERATE,
                             PdfOptimizer.STREAM_DATA_COMPRESS,
                             PdfOptimizer.DECODE_LEVEL_GENERALIZED);
+            qpdfCandidate = opt;
             if (opt != null && opt.length < resultBytes.length) {
                 resultBytes = opt;
                 streamsOptimized = true;
@@ -424,12 +430,35 @@ public final class PdfCompressor {
                     PdfOptimizer.OBJECT_STREAMS_PRESERVE,
                     PdfOptimizer.STREAM_DATA_COMPRESS,
                     PdfOptimizer.DECODE_LEVEL_GENERALIZED);
+            qpdfCandidate = opt;
             if (opt != null && opt.length < resultBytes.length) {
                 resultBytes = opt;
                 streamsOptimized = true;
                 actions.add("qpdf: compacted (removed unreferenced objects)");
             } else {
                 warnings.add("qpdf compact pass did not reduce size; kept original bytes");
+            }
+        }
+
+        if (!signed && !pdfA && opts.compressCatalogMetadata() && !isEncrypted(doc)) {
+            byte[] meta = compressCatalogMetadata(resultBytes);
+            if (meta == null && qpdfCandidate != null && qpdfCandidate != resultBytes) {
+                // The qpdf pass alone was slightly larger (object-stream overhead
+                // on a small file) and was rejected above, leaving classic-xref
+                // bytes the compaction cannot rewrite. The candidate plus the
+                // metadata saving is usually far smaller than either input.
+                meta = compressCatalogMetadata(qpdfCandidate);
+            }
+            if (meta != null && meta.length < resultBytes.length) {
+                if (valid(meta, expectedPages)) {
+                    resultBytes = meta;
+                    streamsOptimized = true;
+                    actions.add("catalog XMP metadata stream recompressed with FlateDecode");
+                } else {
+                    warnings.add("catalog XMP pass rejected (output failed validation)");
+                }
+            } else if (meta != null) {
+                warnings.add("catalog XMP pass skipped (output not smaller)");
             }
         }
 
@@ -756,6 +785,734 @@ public final class PdfCompressor {
         } catch (DataFormatException e) {
             return null;
         }
+    }
+
+
+    private static final long MIN_METADATA_SAVE = 1024;
+    private static final int MAX_XMP_DECODE_BYTES = 64 << 20;
+    private static final Pattern METADATA_REF =
+            Pattern.compile("/Metadata\\s+(\\d+)\\s+(\\d+)\\s+R");
+    private static final Pattern LENGTH_VALUE = Pattern.compile("/Length\\s+(\\d+)");
+    private static final Pattern FILTER_VALUE =
+            Pattern.compile("/Filter\\s*(\\[[^\\]]*\\]|/[A-Za-z0-9]+)");
+    private static final Pattern DL_VALUE = Pattern.compile("\\s*/DL\\s+\\d+");
+    private static final Pattern SIZE_VALUE = Pattern.compile("/Size\\s+(\\d+)");
+    private static final Pattern ROOT_VALUE = Pattern.compile("/Root\\s+\\d+\\s+\\d+\\s+R");
+    private static final Pattern INFO_VALUE = Pattern.compile("/Info\\s+\\d+\\s+\\d+\\s+R");
+    private static final byte[] TYPE_CATALOG = "/Type/Catalog".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] TYPE_CATALOG_SP = "/Type /Catalog".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] TYPE_OBJSTM = "/Type/ObjStm".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] TYPE_OBJSTM_SP = "/Type /ObjStm".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] STARTXREF = "startxref".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] XREF_KEY = "xref".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ENDOBJ = "endobj".getBytes(StandardCharsets.US_ASCII);
+
+    private record LocatedStream(byte[] dict, int dataStart, long declaredLength) {}
+
+    /**
+     * Returns {@code pdf} rewritten with its catalog {@code /Metadata} stream
+     * FlateDecode-compressed, or {@code null} when the packet is not
+     * compressible under the guards above or the result would not be smaller.
+     * The rewrite copies every plain object verbatim (object-stream members
+     * travel inside their container streams), substitutes the metadata
+     * stream object, and regenerates the cross-reference stream, so the old
+     * stored bytes are reclaimed rather than duplicated. Only single-section
+     * xref-stream documents are handled; classic tables, incremental chains
+     * ({@code /Prev}), hybrid files and encrypted trailers return null.
+     * Package-private seam for byte-level tests.
+     */
+    static byte[] compressCatalogMetadata(byte[] pdf) {
+        if (pdf == null || pdf.length == 0) {
+            return null;
+        }
+        int[] ref = catalogMetadataRef(pdf);
+        if (ref == null) {
+            return null;
+        }
+        LocatedStream located = locatedStream(pdf, ref[0], ref[1]);
+        if (located == null) {
+            return null;
+        }
+        String dict = new String(located.dict(), StandardCharsets.ISO_8859_1);
+        if (!dict.contains("/Type/Metadata") && !dict.contains("/Type /Metadata")) {
+            return null;
+        }
+        if (ref[1] > 255) {
+            return null;
+        }
+        if (dict.contains("/DecodeParms") || dict.contains("/DP") || dict.contains("/FDecodeParms")
+                || dict.contains("/Predictor")) {
+            return null;
+        }
+        int sliceStart = located.dataStart();
+        long sliceLen = located.declaredLength();
+        if (sliceLen <= 0 || sliceLen > pdf.length - sliceStart) {
+            return null;
+        }
+        byte[] slice = Arrays.copyOfRange(pdf, sliceStart, sliceStart + (int) sliceLen);
+        Matcher filterMatcher = FILTER_VALUE.matcher(dict);
+        boolean hadFilter = filterMatcher.find();
+        byte[] decoded;
+        if (!hadFilter) {
+            decoded = slice;
+        } else {
+            String value = filterMatcher.group(1);
+            if (!value.equals("/FlateDecode") && !value.equals("/Fl")
+                    && !value.equals("[/FlateDecode]") && !value.equals("[/Fl]")) {
+                return null;
+            }
+            decoded = inflateUpTo(slice, MAX_XMP_DECODE_BYTES);
+            if (decoded == null) {
+                return null;
+            }
+        }
+        byte[] compressed = deflate9(decoded);
+        long saved = sliceLen - compressed.length;
+        if (saved < MIN_METADATA_SAVE || compressed.length * 4L > sliceLen * 3L) {
+            return null;
+        }
+        String newDict = rebuiltMetadataDict(dict, compressed.length, hadFilter);
+        if (newDict == null) {
+            return null;
+        }
+        XrefInfo xref = parseXrefStream(pdf);
+        if (xref == null || ref[0] >= xref.size()) {
+            return null;
+        }
+        // Plain objects in file order, with the xref stream object itself last.
+        List<int[]> plains = new ArrayList<>();
+        for (int n = 0; n < xref.size(); n++) {
+            if (xref.type()[n] == 1 && xref.field2()[n] > 0 && xref.field2()[n] < xref.offset()) {
+                plains.add(new int[] {(int) xref.field2()[n], n});
+            }
+        }
+        plains.sort(Comparator.comparingInt(p -> p[0]));
+        if (plains.isEmpty() || xref.type()[ref[0]] != 1) {
+            return null;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(pdf.length);
+        long[] newOffsets = new long[xref.size()];
+        Arrays.fill(newOffsets, -1);
+        try {
+            out.write(pdf, 0, plains.get(0)[0]);
+            for (int i = 0; i < plains.size(); i++) {
+                int offset = plains.get(i)[0];
+                int num = plains.get(i)[1];
+                int end = i + 1 < plains.size() ? plains.get(i + 1)[0] : xref.offset();
+                int trimmed = end;
+                while (trimmed > offset && isWhitespace(pdf[trimmed - 1])) {
+                    trimmed--;
+                }
+                if (trimmed - offset < 6 || !endsWith(pdf, offset, trimmed, ENDOBJ)) {
+                    return null;
+                }
+                String header = "%d %d obj".formatted(num, xref.gen()[num]);
+                if (!startsWith(pdf, offset, header.getBytes(StandardCharsets.ISO_8859_1))) {
+                    return null;
+                }
+                newOffsets[num] = out.size();
+                if (num == ref[0]) {
+                    out.write(header.getBytes(StandardCharsets.ISO_8859_1));
+                    out.write('\n');
+                    out.write(newDict.getBytes(StandardCharsets.ISO_8859_1));
+                    out.write("stream\n".getBytes(StandardCharsets.ISO_8859_1));
+                    out.write(compressed);
+                    out.write("\nendstream\nendobj".getBytes(StandardCharsets.ISO_8859_1));
+                } else {
+                    out.write(pdf, offset, trimmed - offset);
+                }
+                out.write('\n');
+            }
+            long xrefOffset = out.size();
+            int w2 = 1;
+            for (long v : xref.field2()) {
+                w2 = Math.max(w2, bytesFor(v));
+            }
+            w2 = Math.max(w2, bytesFor(xrefOffset));
+            boolean hasFree = false;
+            int maxGen = 0;
+            for (int n = 0; n < xref.size(); n++) {
+                if (emittedType(xref, newOffsets, n, xref.number()) == 0) {
+                    hasFree = true;
+                } else {
+                    maxGen = Math.max(maxGen, emittedGen(xref, newOffsets, n, xref.number()));
+                }
+            }
+            int w3 = Math.max(bytesFor(maxGen), hasFree ? 2 : 1);
+            int rowLen = 1 + w2 + w3;
+            ByteArrayOutputStream rows = new ByteArrayOutputStream(xref.size() * rowLen);
+            for (int n = 0; n < xref.size(); n++) {
+                rows.write(emittedType(xref, newOffsets, n, xref.number()));
+                writeBigEndian(rows, emittedField2(xref, newOffsets, n, xref.number(), xrefOffset), w2);
+                writeBigEndian(rows, emittedGen(xref, newOffsets, n, xref.number()), w3);
+            }
+            byte[] plainRows = deflate9(rows.toByteArray());
+            byte[] upRows = deflate9(pngUp(rows.toByteArray(), rowLen));
+            boolean usePredictor = upRows.length < plainRows.length;
+            byte[] streamData = usePredictor ? upRows : plainRows;
+            StringBuilder head = new StringBuilder();
+            head.append(xref.number()).append(" 0 obj\n<< /Type /XRef /Size ").append(xref.size())
+                    .append(' ').append(xref.root()).append(' ');
+            if (xref.info() != null) {
+                head.append(xref.info()).append(' ');
+            }
+            if (xref.id() != null) {
+                head.append(xref.id()).append(' ');
+            }
+            head.append("/W [1 ").append(w2).append(' ').append(w3).append("] /Length ")
+                    .append(streamData.length).append(" /Filter /FlateDecode");
+            if (usePredictor) {
+                head.append(" /DecodeParms << /Predictor 12 /Columns ").append(rowLen).append(" >>");
+            }
+            head.append(" >>stream\n");
+            out.write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+            out.write(streamData);
+            out.write(("\nendstream\nendobj\nstartxref\n" + xrefOffset + "\n%%EOF\n")
+                    .getBytes(StandardCharsets.ISO_8859_1));
+        } catch (IOException e) {
+            return null;
+        }
+        byte[] result = out.toByteArray();
+        return result.length < pdf.length ? result : null;
+    }
+
+    private record XrefInfo(int number, int size, String root, String info, String id,
+            int[] type, long[] field2, int[] gen, int offset) {}
+
+    private static int emittedType(XrefInfo xref, long[] newOffsets, int n, int xrefNumber) {
+        if (n == xrefNumber || newOffsets[n] >= 0) {
+            return 1;
+        }
+        return xref.type()[n] == 2 ? 2 : 0;
+    }
+
+    private static long emittedField2(XrefInfo xref, long[] newOffsets, int n, int xrefNumber,
+            long xrefOffset) {
+        if (n == xrefNumber) {
+            return xrefOffset;
+        }
+        if (newOffsets[n] >= 0) {
+            return newOffsets[n];
+        }
+        return xref.type()[n] == 2 ? xref.field2()[n] : 0;
+    }
+
+    private static int emittedGen(XrefInfo xref, long[] newOffsets, int n, int xrefNumber) {
+        if (emittedType(xref, newOffsets, n, xrefNumber) == 0) {
+            return n == 0 ? 65535 : xref.gen()[n];
+        }
+        return n == xrefNumber ? 0 : xref.gen()[n];
+    }
+
+    private static boolean endsWith(byte[] pdf, int start, int end, byte[] suffix) {
+        if (end - start < suffix.length) {
+            return false;
+        }
+        return startsWith(pdf, end - suffix.length, suffix);
+    }
+
+    private static void writeBigEndian(ByteArrayOutputStream out, long value, int width) {
+        for (int k = width - 1; k >= 0; k--) {
+            out.write((int) (value >>> (8 * k)) & 0xFF);
+        }
+    }
+
+    private static XrefInfo parseXrefStream(byte[] pdf) {
+        int sx = lastIndexOf(pdf, STARTXREF, pdf.length);
+        if (sx < 0) {
+            return null;
+        }
+        long[] parsed = readInt(pdf, sx + STARTXREF.length);
+        if (parsed == null || parsed[0] < 0 || parsed[0] >= pdf.length) {
+            return null;
+        }
+        int at = (int) parsed[0];
+        if (startsWith(pdf, at, XREF_KEY)) {
+            return null; // classic tables are out of scope for this pass
+        }
+        long[] headerNum = readInt(pdf, at);
+        if (headerNum == null) {
+            return null;
+        }
+        int xrefNumber = (int) headerNum[0];
+        int dictStart = indexOf(pdf, new byte[] {'<', '<'}, at);
+        if (dictStart < 0 || dictStart - at > 64) {
+            return null;
+        }
+        LocatedStream stream = sliceAfterDict(pdf, dictStart);
+        if (stream == null) {
+            return null;
+        }
+        String dict = new String(stream.dict(), StandardCharsets.ISO_8859_1);
+        if (!dict.contains("/Type/XRef") && !dict.contains("/Type /XRef")
+                || dict.contains("/Prev") || dict.contains("/XRefStm") || dict.contains("/Encrypt")) {
+            return null;
+        }
+        Matcher sizeMatcher = SIZE_VALUE.matcher(dict);
+        Matcher rootMatcher = ROOT_VALUE.matcher(dict);
+        long sizeLong = sizeMatcher.find() ? Long.parseLong(sizeMatcher.group(1)) : -1;
+        if (sizeLong <= 0 || sizeLong > Integer.MAX_VALUE || !rootMatcher.find()) {
+            return null;
+        }
+        int size = (int) sizeLong;
+        Matcher wMatcher = Pattern.compile("/W\\s*\\[\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s*\\]")
+                .matcher(dict);
+        if (!wMatcher.find()) {
+            return null;
+        }
+        int w1 = Integer.parseInt(wMatcher.group(1));
+        int w2 = Integer.parseInt(wMatcher.group(2));
+        int w3 = Integer.parseInt(wMatcher.group(3));
+        int rowLen = w1 + w2 + w3;
+        if (rowLen <= 0 || rowLen > 64) {
+            return null;
+        }
+        Matcher fm = FILTER_VALUE.matcher(dict);
+        byte[] slice;
+        long sliceLen = stream.declaredLength();
+        if (sliceLen <= 0 || sliceLen > pdf.length - stream.dataStart()) {
+            return null;
+        }
+        slice = Arrays.copyOfRange(pdf, stream.dataStart(), stream.dataStart() + (int) sliceLen);
+        byte[] rows;
+        if (!fm.find()) {
+            rows = slice;
+        } else {
+            String value = fm.group(1);
+            if (!value.equals("/FlateDecode") && !value.equals("/Fl")
+                    && !value.equals("[/FlateDecode]") && !value.equals("[/Fl]")) {
+                return null;
+            }
+            rows = inflateUpTo(slice, MAX_XMP_DECODE_BYTES);
+            if (rows == null) {
+                return null;
+            }
+        }
+        Matcher predictorMatcher = Pattern.compile("/Predictor\\s+(\\d+)").matcher(dict);
+        if (predictorMatcher.find()) {
+            int predictor = Integer.parseInt(predictorMatcher.group(1));
+            if (predictor >= 10) {
+                Matcher columnsMatcher = Pattern.compile("/Columns\\s+(\\d+)").matcher(dict);
+                long columns = columnsMatcher.find() ? Long.parseLong(columnsMatcher.group(1)) : rowLen;
+                if (columns != rowLen) {
+                    return null;
+                }
+                rows = pngUnfilter(rows, rowLen);
+                if (rows == null) {
+                    return null;
+                }
+            } else if (predictor != 1) {
+                return null;
+            }
+        }
+        Matcher indexMatcher = Pattern.compile("/Index\\s*\\[([^\\]]*)\\]").matcher(dict);
+        int[] index;
+        if (indexMatcher.find()) {
+            String[] parts = indexMatcher.group(1).trim().split("\\s+");
+            index = new int[parts.length];
+            try {
+                for (int i = 0; i < parts.length; i++) {
+                    index[i] = Integer.parseInt(parts[i]);
+                }
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (index.length % 2 != 0) {
+                return null;
+            }
+        } else {
+            index = new int[] {0, size};
+        }
+        int[] type = new int[size];
+        long[] field2 = new long[size];
+        int[] gen = new int[size];
+        int p = 0;
+        for (int s = 0; s < index.length; s += 2) {
+            int start = index[s];
+            int count = index[s + 1];
+            if (start < 0 || count < 0 || (long) start + count > size) {
+                return null;
+            }
+            for (int k = 0; k < count; k++) {
+                if (p + rowLen > rows.length) {
+                    return null;
+                }
+                int q = p;
+                long v1 = 0;
+                for (int j = 0; j < w1; j++) v1 = (v1 << 8) | (rows[q++] & 0xFF);
+                long v2 = 0;
+                for (int j = 0; j < w2; j++) v2 = (v2 << 8) | (rows[q++] & 0xFF);
+                long v3 = 0;
+                for (int j = 0; j < w3; j++) v3 = (v3 << 8) | (rows[q++] & 0xFF);
+                p += rowLen;
+                type[start + k] = w1 == 0 ? 1 : (int) v1;
+                field2[start + k] = v2;
+                gen[start + k] = (int) v3;
+            }
+        }
+        Matcher infoMatcher = INFO_VALUE.matcher(dict);
+        String info = infoMatcher.find() ? infoMatcher.group() : null;
+        return new XrefInfo(xrefNumber, size, rootMatcher.group(), info, idFragment(dict),
+                type, field2, gen, at);
+    }
+
+    private static byte[] pngUnfilter(byte[] data, int rowLen) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length);
+        byte[] prev = new byte[rowLen];
+        int i = 0;
+        while (i < data.length) {
+            int tag = data[i++] & 0xFF;
+            if (i + rowLen > data.length) {
+                return null;
+            }
+            byte[] row = Arrays.copyOfRange(data, i, i + rowLen);
+            i += rowLen;
+            switch (tag) {
+                case 0 -> { }
+                case 1 -> {
+                    for (int x = 1; x < rowLen; x++) row[x] += row[x - 1];
+                }
+                case 2 -> {
+                    for (int x = 0; x < rowLen; x++) row[x] += prev[x];
+                }
+                case 3 -> {
+                    for (int x = 0; x < rowLen; x++) {
+                        int a = x > 0 ? row[x - 1] & 0xFF : 0;
+                        row[x] += (byte) ((a + (prev[x] & 0xFF)) >>> 1);
+                    }
+                }
+                case 4 -> {
+                    for (int x = 0; x < rowLen; x++) {
+                        int a = x > 0 ? row[x - 1] & 0xFF : 0;
+                        int b = prev[x] & 0xFF;
+                        int c = x > 0 ? prev[x - 1] & 0xFF : 0;
+                        int pr = paeth(a, b, c);
+                        row[x] += (byte) pr;
+                    }
+                }
+                default -> {
+                    return null;
+                }
+            }
+            out.write(row, 0, rowLen);
+            prev = row;
+        }
+        return out.toByteArray();
+    }
+
+    private static int paeth(int a, int b, int c) {
+        int p = a + b - c;
+        int pa = Math.abs(p - a);
+        int pb = Math.abs(p - b);
+        int pc = Math.abs(p - c);
+        if (pa <= pb && pa <= pc) {
+            return a;
+        }
+        return pb <= pc ? b : c;
+    }
+
+    private static byte[] pngUp(byte[] data, int rowLen) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + data.length / rowLen);
+        byte[] prev = new byte[rowLen];
+        for (int i = 0; i < data.length; i += rowLen) {
+            out.write(2);
+            for (int x = 0; x < rowLen; x++) {
+                out.write((data[i + x] - prev[x]) & 0xFF);
+            }
+            System.arraycopy(data, i, prev, 0, rowLen);
+        }
+        return out.toByteArray();
+    }
+
+    private static int[] catalogMetadataRef(byte[] pdf) {
+        int[] ref = findCatalogMetadataRef(pdf);
+        if (ref != null) {
+            return ref;
+        }
+        // qpdf output packs the catalog dictionary into an object stream, so
+        // the plain search misses it. Inflate each /ObjStm and search its
+        // contained objects (the header pairs before /First contain no dicts).
+        for (byte[] needle : new byte[][] {TYPE_OBJSTM, TYPE_OBJSTM_SP}) {
+            int at = indexOf(pdf, needle);
+            while (at >= 0) {
+                LocatedStream objstm = streamContaining(pdf, at);
+                if (objstm != null) {
+                    byte[] decoded = objstmDecoded(pdf, objstm);
+                    if (decoded != null) {
+                        ref = findCatalogMetadataRef(decoded);
+                        if (ref != null) {
+                            return ref;
+                        }
+                    }
+                }
+                at = indexOf(pdf, needle, at + 1);
+            }
+        }
+        return null;
+    }
+
+    private static int[] findCatalogMetadataRef(byte[] haystack) {
+        for (byte[] needle : new byte[][] {TYPE_CATALOG, TYPE_CATALOG_SP}) {
+            int at = indexOf(haystack, needle);
+            while (at >= 0) {
+                int from = at;
+                for (int tries = 0; tries < 32; tries++) {
+                    int dictStart = lastIndexOf(haystack, new byte[] {'<', '<'}, from);
+                    if (dictStart < 0) {
+                        break;
+                    }
+                    int dictEnd = dictEnd(haystack, dictStart);
+                    if (dictEnd >= at) {
+                        String dict = new String(haystack, dictStart, dictEnd + 2 - dictStart,
+                                StandardCharsets.ISO_8859_1);
+                        Matcher m = METADATA_REF.matcher(dict);
+                        if (m.find()) {
+                            return new int[] {Integer.parseInt(m.group(1)),
+                                    Integer.parseInt(m.group(2))};
+                        }
+                    }
+                    from = dictStart;
+                }
+                at = indexOf(haystack, needle, at + 1);
+            }
+        }
+        return null;
+    }
+
+    private static byte[] objstmDecoded(byte[] pdf, LocatedStream objstm) {
+        String dict = new String(objstm.dict(), StandardCharsets.ISO_8859_1);
+        long length = objstm.declaredLength();
+        if (length <= 0 || length > pdf.length - objstm.dataStart()) {
+            return null;
+        }
+        byte[] slice = Arrays.copyOfRange(pdf, objstm.dataStart(),
+                objstm.dataStart() + (int) length);
+        Matcher fm = FILTER_VALUE.matcher(dict);
+        if (!fm.find()) {
+            return slice;
+        }
+        String value = fm.group(1);
+        if (!value.equals("/FlateDecode") && !value.equals("/Fl")
+                && !value.equals("[/FlateDecode]") && !value.equals("[/Fl]")
+                || dict.contains("/Predictor")) {
+            return null;
+        }
+        return inflateUpTo(slice, MAX_XMP_DECODE_BYTES);
+    }
+
+    /** The stream object whose dictionary contains {@code needlePos}, or null. */
+    private static LocatedStream streamContaining(byte[] pdf, int needlePos) {
+        int from = needlePos;
+        for (int tries = 0; tries < 32; tries++) {
+            int dictStart = lastIndexOf(pdf, new byte[] {'<', '<'}, from);
+            if (dictStart < 0) {
+                return null;
+            }
+            LocatedStream located = sliceAfterDict(pdf, dictStart);
+            if (located != null) {
+                return located;
+            }
+            from = dictStart;
+        }
+        return null;
+    }
+
+    private static LocatedStream sliceAfterDict(byte[] pdf, int dictStart) {
+        int dictEndExcl = dictEnd(pdf, dictStart);
+        if (dictEndExcl <= dictStart) {
+            return null;
+        }
+        int sp = skipWs(pdf, dictEndExcl + 2);
+        if (!startsWith(pdf, sp, STREAM_KEY)) {
+            return null;
+        }
+        int dataStart = sp + STREAM_KEY.length;
+        if (dataStart < pdf.length && pdf[dataStart] == '\r') {
+            dataStart++;
+        }
+        if (dataStart < pdf.length && pdf[dataStart] == '\n') {
+            dataStart++;
+        }
+        byte[] dict = Arrays.copyOfRange(pdf, dictStart, dictEndExcl + 2);
+        Matcher lm = LENGTH_VALUE.matcher(new String(dict, StandardCharsets.ISO_8859_1));
+        if (!lm.find()) {
+            return null; // indirect /Length: not handled
+        }
+        long length = Long.parseLong(lm.group(1));
+        long dataEnd = (long) dataStart + length;
+        if (dataEnd > pdf.length) {
+            return null;
+        }
+        int q = skipWs(pdf, (int) dataEnd);
+        if (!startsWith(pdf, q, ENDSTREAM_KEY)) {
+            return null;
+        }
+        return new LocatedStream(dict, dataStart, length);
+    }
+
+    private static LocatedStream locatedStream(byte[] pdf, int num, int gen) {
+        byte[] header = ("%d %d obj".formatted(num, gen)).getBytes(StandardCharsets.US_ASCII);
+        int at = indexOf(pdf, header);
+        while (at >= 0) {
+            if (at == 0 || isWhitespace(pdf[at - 1])) {
+                int dictStart = skipWs(pdf, at + header.length);
+                if (dictStart + 1 < pdf.length && pdf[dictStart] == '<' && pdf[dictStart + 1] == '<') {
+                    LocatedStream located = sliceAfterDict(pdf, dictStart);
+                    if (located != null) {
+                        return located;
+                    }
+                }
+            }
+            at = indexOf(pdf, header, at + 1);
+        }
+        return null;
+    }
+
+    private static String idFragment(String dictText) {
+        int at = dictText.indexOf("/ID");
+        if (at < 0) {
+            return null;
+        }
+        int open = dictText.indexOf('[', at + 3);
+        if (open < 0 || open - at > 8) {
+            return null;
+        }
+        int close = dictText.indexOf(']', open);
+        if (close < 0) {
+            return null;
+        }
+        return "/ID" + dictText.substring(open, close + 1);
+    }
+
+    private static String rebuiltMetadataDict(String dict, int newLength, boolean hadFilter) {
+        String out = DL_VALUE.matcher(dict).replaceAll("");
+        Matcher lm = LENGTH_VALUE.matcher(out);
+        if (!lm.find()) {
+            return null;
+        }
+        out = lm.replaceFirst("/Length " + newLength);
+        if (hadFilter) {
+            Matcher fm = FILTER_VALUE.matcher(out);
+            if (!fm.find()) {
+                return null;
+            }
+            out = fm.replaceFirst("/Filter /FlateDecode");
+        } else {
+            int close = out.lastIndexOf(">>");
+            if (close < 0) {
+                return null;
+            }
+            out = out.substring(0, close) + " /Filter /FlateDecode " + out.substring(close);
+        }
+        return out;
+    }
+
+    private static int lastIndexOf(byte[] haystack, byte[] needle, int fromEnd) {
+        int limit = Math.min(fromEnd, haystack.length) - needle.length;
+        outer:
+        for (int i = limit; i >= 0; i--) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    // Index of the closing ">>" of the dict starting at {@code start} (which
+    // points at "<<"), or -1. Counts nesting and skips literal/hex strings.
+    private static int dictEnd(byte[] pdf, int start) {
+        int depth = 0;
+        int i = start;
+        while (i + 1 < pdf.length) {
+            byte b = pdf[i];
+            if (b == '(') {
+                int nesting = 1;
+                i++;
+                while (i < pdf.length && nesting > 0) {
+                    if (pdf[i] == '\\') {
+                        i += 2;
+                        continue;
+                    }
+                    if (pdf[i] == '(') nesting++;
+                    else if (pdf[i] == ')') nesting--;
+                    i++;
+                }
+                continue;
+            }
+            if (b == '<' && pdf[i + 1] != '<') {
+                int close = indexOfByte(pdf, (byte) '>', i + 1);
+                if (close < 0) return -1;
+                i = close + 1;
+                continue;
+            }
+            if (b == '<' && pdf[i + 1] == '<') {
+                depth++;
+                i += 2;
+                continue;
+            }
+            if (b == '>' && pdf[i + 1] == '>') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+                i += 2;
+                continue;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    private static byte[] deflate9(byte[] data) {
+        Deflater deflater = new Deflater(9);
+        byte[] buf = new byte[8192];
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, data.length / 2));
+        try {
+            deflater.setInput(data);
+            deflater.finish();
+            while (!deflater.finished()) {
+                int n = deflater.deflate(buf);
+                if (n > 0) {
+                    out.write(buf, 0, n);
+                }
+            }
+            return out.toByteArray();
+        } finally {
+            deflater.end();
+        }
+    }
+
+    private static byte[] inflateUpTo(byte[] data, int cap) {
+        try (Inflater inflater = new Inflater()) {
+            inflater.setInput(data);
+            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, data.length));
+            byte[] buf = new byte[8192];
+            while (!inflater.finished()) {
+                int n = inflater.inflate(buf);
+                if (n > 0) {
+                    if (out.size() + n > cap) {
+                        return null;
+                    }
+                    out.write(buf, 0, n);
+                } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                    break;
+                }
+            }
+            return inflater.finished() ? out.toByteArray() : null;
+        } catch (DataFormatException e) {
+            return null;
+        }
+    }
+
+    private static int bytesFor(long v) {
+        int w = 1;
+        while (w < 8 && v >= 1L << (8 * w)) {
+            w++;
+        }
+        return w;
     }
 
     // Marker sweep over the raw bytes: one forward pass records the first offset
