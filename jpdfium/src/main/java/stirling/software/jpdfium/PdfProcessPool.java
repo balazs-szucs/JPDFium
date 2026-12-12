@@ -379,10 +379,25 @@ public final class PdfProcessPool implements AutoCloseable {
 
         /** Reads one protocol line bounded by {@code timeoutMillis}; a failure marks it broken. */
         private String readLine(long timeoutMillis, String what) {
+            // Poll in slices, not one long wait: nothing enqueues a wake-up line
+            // when the worker dies, so a single poll(timeout) would block for the
+            // full job timeout even though the process is already gone. Slices
+            // let streamEnded be observed (and reported) promptly.
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
             try {
-                String line = lines.poll(timeoutMillis, TimeUnit.MILLISECONDS);
-                if (line != null) {
-                    return line;
+                while (true) {
+                    long remainingMs =
+                            TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (remainingMs <= 0) {
+                        break;
+                    }
+                    String line = lines.poll(Math.min(remainingMs, 100), TimeUnit.MILLISECONDS);
+                    if (line != null) {
+                        return line;
+                    }
+                    if (streamEnded) {
+                        break;
+                    }
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
