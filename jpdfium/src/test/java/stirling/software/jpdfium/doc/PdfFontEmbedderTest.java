@@ -487,6 +487,91 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    void ligatureAndVariantGlyphNamesResolveThroughTheDonorCmap(@TempDir Path empty) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
+        // DejaVu Sans carries FB05/FB06 glyphs named uniFB05/uniFB06 in post, so
+        // the legacy ligature names st/longst, underscore-joined forms (s_t,
+        // f_i) and dotted variants (A.swash) only resolve if glyphForName maps
+        // them onto the donor cmap instead of falling back to .notdef.
+        String[][] names = {
+            {"F1", "st"},
+            {"F2", "longst"},
+            {"F3", "s_t"},
+            {"F4", "f_i"},
+            {"F5", "f_f_i"},
+            {"F6", "A.swash"},
+            {"F7", "uniFB06"},
+            {"F8", "fi"},
+            {"F9", "ffi"},
+            {"F10", "uni0041"},
+            {"F11", "glyph123"},
+        };
+        byte[] input;
+        try (PDDocument pdf = new PDDocument()) {
+            PDPage page = new PDPage();
+            pdf.addPage(page);
+            COSDictionary fonts = new COSDictionary();
+            StringBuilder content = new StringBuilder("BT ");
+            for (int i = 0; i < names.length; i++) {
+                fonts.setItem(names[i][0], differencesFont(names[i][1], "DejaVuSans"));
+                content.append('/').append(names[i][0]).append(" 12 Tf 40 ")
+                        .append(700 - 14 * i).append(" Td (X) Tj ");
+            }
+            content.append("ET");
+            COSDictionary resources = new COSDictionary();
+            resources.setItem(COSName.FONT, fonts);
+            page.setResources(new PDResources(resources));
+            page.setContents(new PDStream(pdf, new ByteArrayInputStream(
+                    content.toString().getBytes(StandardCharsets.US_ASCII))));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            pdf.save(out);
+            input = out.toByteArray();
+        }
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, empty);
+        assertTrue(result.embedded().contains("DejaVuSans"),
+                "DejaVuSans substitute must be installed: " + result.unresolved());
+        try (PDDocument pdf = Loader.loadPDF(result.pdf())) {
+            PDResources resources = pdf.getPage(0).getResources();
+            float st = resources.getFont(COSName.getPDFName("F1")).getWidth(0xE9);
+            float longst = resources.getFont(COSName.getPDFName("F2")).getWidth(0xE9);
+            float sUnderscoreT = resources.getFont(COSName.getPDFName("F3")).getWidth(0xE9);
+            float fUnderscoreI = resources.getFont(COSName.getPDFName("F4")).getWidth(0xE9);
+            float fUnderscoreFI = resources.getFont(COSName.getPDFName("F5")).getWidth(0xE9);
+            float aSwash = resources.getFont(COSName.getPDFName("F6")).getWidth(0xE9);
+            float uniFb06 = resources.getFont(COSName.getPDFName("F7")).getWidth(0xE9);
+            float fi = resources.getFont(COSName.getPDFName("F8")).getWidth(0xE9);
+            float ffi = resources.getFont(COSName.getPDFName("F9")).getWidth(0xE9);
+            float uniA = resources.getFont(COSName.getPDFName("F10")).getWidth(0xE9);
+            float notdef = resources.getFont(COSName.getPDFName("F11")).getWidth(0xE9);
+            assertEquals(uniFb06, st, "st must resolve to the FB06 glyph");
+            assertNotEquals(notdef, st, "st must not fall back to .notdef");
+            assertNotEquals(notdef, longst, "longst must resolve to the FB05 glyph");
+            assertNotEquals(st, longst, "longst (FB05) differs from st (FB06)");
+            assertEquals(st, sUnderscoreT, "s_t must resolve like st");
+            assertEquals(fi, fUnderscoreI, "f_i must resolve like fi");
+            assertEquals(ffi, fUnderscoreFI, "f_f_i must resolve like ffi");
+            assertEquals(uniA, aSwash, "A.swash must resolve like A");
+            assertTrue(toUnicodeOf(resources, "F1").contains("<E9> <FB06>"),
+                    "st must generate a FB06 ToUnicode entry");
+            assertTrue(toUnicodeOf(resources, "F2").contains("<E9> <FB05>"),
+                    "longst must generate a FB05 ToUnicode entry");
+            assertFalse(toUnicodeOf(resources, "F11").contains("<E9> <FB06>"),
+                    "an unknown glyph name stays unresolved");
+        }
+    }
+
+    private static String toUnicodeOf(PDResources resources, String key) throws IOException {
+        COSDictionary font = resources.getFont(COSName.getPDFName(key)).getCOSObject();
+        COSStream stream = (COSStream) font.getDictionaryObject(COSName.TO_UNICODE);
+        if (stream == null) {
+            return "";
+        }
+        try (InputStream in = stream.createInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
     void cidSubstituteIsRemappedToTheProgramGlyphOrder() throws Exception {
         assertCidRemap("<0001> <0041>");
     }
@@ -918,10 +1003,14 @@ class PdfFontEmbedderTest {
     }
 
     private static COSDictionary differencesFont(String glyphName) {
+        return differencesFont(glyphName, "Helvetica");
+    }
+
+    private static COSDictionary differencesFont(String glyphName, String baseFont) {
         COSDictionary font = new COSDictionary();
         font.setItem(COSName.TYPE, COSName.FONT);
         font.setItem(COSName.SUBTYPE, COSName.TYPE1);
-        font.setName(COSName.BASE_FONT, "Helvetica");
+        font.setName(COSName.BASE_FONT, baseFont);
         COSDictionary encoding = new COSDictionary();
         COSArray differences = new COSArray();
         differences.add(COSInteger.get(0xE9));

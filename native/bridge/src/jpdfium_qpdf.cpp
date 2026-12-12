@@ -1808,8 +1808,15 @@ QPDFObjectHandle makeProgramStream(QPDF& qpdf, FontProgram const& p, ProgramKind
 }
 
 FT_UInt glyphForName(FT_Face face, std::string const& name) {
-    if (FT_HAS_GLYPH_NAMES(face)) {
-        if (FT_UInt gid = FT_Get_Name_Index(face, name.c_str())) return gid;
+    auto byName = [&](std::string const& candidate) -> FT_UInt {
+        return FT_HAS_GLYPH_NAMES(face) ? FT_Get_Name_Index(face, candidate.c_str()) : 0;
+    };
+    if (FT_UInt gid = byName(name)) return gid;
+    // AGL variant suffix: everything from the first '.' on is a tag, not part
+    // of the glyph name (A.swash, s_t.alt, uni02E5.5).
+    std::string base = name.substr(0, name.find('.'));
+    if (base != name) {
+        if (FT_UInt gid = byName(base)) return gid;
     }
     // The AGL uXXXX form requires uppercase digits; uniXXXX keeps its old leniency.
     auto hexValue = [](std::string const& text, bool lowercase) -> uint32_t {
@@ -1824,25 +1831,64 @@ FT_UInt glyphForName(FT_Face face, std::string const& name) {
         }
         return value;
     };
-    uint32_t u = 0;
-    if (name.size() == 7 && name.starts_with("uni")) {
-        u = hexValue(name.substr(3), true);
-    } else if (name.size() >= 5 && name.size() <= 7 && name[0] == 'u' && !name.starts_with("uni")) {
-        u = hexValue(name.substr(1), false);
-        if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) u = 0;
-    } else if (name.size() == 1) {
-        u = static_cast<uint8_t>(name[0]);
-    }
-    if (!u) {
+    auto fromAgl = [](std::string const& candidate) -> uint32_t {
         auto const* first = std::begin(kAdobeGlyphNames);
         auto const* last = std::end(kAdobeGlyphNames);
-        auto it = std::lower_bound(first, last, name,
+        auto it = std::lower_bound(first, last, candidate,
                                    [](AdobeGlyphName const& entry, std::string const& value) {
                                        return std::strcmp(entry.name, value.c_str()) < 0;
                                    });
-        if (it != last && name == it->name) u = it->unicode;
+        return it != last && candidate == it->name ? it->unicode : 0;
+    };
+    auto simpleUnicode = [&](std::string const& candidate) -> uint32_t {
+        uint32_t u = 0;
+        if (candidate.size() == 7 && candidate.starts_with("uni")) {
+            u = hexValue(candidate.substr(3), true);
+        } else if (candidate.size() >= 5 && candidate.size() <= 7 && candidate[0] == 'u' &&
+                   !candidate.starts_with("uni")) {
+            u = hexValue(candidate.substr(1), false);
+            if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) u = 0;
+        } else if (candidate.size() == 1) {
+            u = static_cast<uint8_t>(candidate[0]);
+        }
+        return u ? u : fromAgl(candidate);
+    };
+    auto byUnicode = [&](uint32_t u) -> FT_UInt {
+        return u && !FT_Select_Charmap(face, FT_ENCODING_UNICODE) ? FT_Get_Char_Index(face, u) : 0;
+    };
+    // Ligature names join component glyph names with '_' (f_f_i, s_t). Resolve
+    // each component, then recover the one ligature glyph: the joined post
+    // name (fi, st, longst) wins, else its presentation-form codepoint in cmap.
+    // A sequence with no single glyph (A_uni0042) stays unresolved.
+    if (base.find('_') != std::string::npos) {
+        std::vector<uint32_t> sequence;
+        bool ok = true;
+        for (size_t start = 0; ok;) {
+            size_t sep = base.find('_', start);
+            uint32_t u = simpleUnicode(base.substr(start, sep - start));
+            if (!u) {
+                ok = false;
+                break;
+            }
+            sequence.push_back(u);
+            if (sep == std::string::npos) break;
+            start = sep + 1;
+        }
+        if (!ok) return 0;
+        if (sequence.size() == 1) return byUnicode(sequence[0]);
+        std::string joined;
+        for (uint32_t u : sequence) {
+            if (u == 0x17F)
+                joined += "longs";
+            else if (u < 0x80)
+                joined += static_cast<char>(u);
+            else
+                return 0;
+        }
+        if (FT_UInt gid = byName(joined)) return gid;
+        return byUnicode(fromAgl(joined));
     }
-    return u && !FT_Select_Charmap(face, FT_ENCODING_UNICODE) ? FT_Get_Char_Index(face, u) : 0;
+    return byUnicode(simpleUnicode(base));
 }
 
 struct SimpleEncoding {
