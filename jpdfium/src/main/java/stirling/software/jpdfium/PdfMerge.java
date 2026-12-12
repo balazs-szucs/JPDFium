@@ -1,10 +1,11 @@
 package stirling.software.jpdfium;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -16,6 +17,7 @@ import stirling.software.jpdfium.doc.PdfPageImporter;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.SaveOptions;
 import stirling.software.jpdfium.model.StorageOptions;
+import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 /**
@@ -56,18 +58,16 @@ public final class PdfMerge {
      * Merge multiple open PDF documents with explicit storage control.
      * FILE mode fails loudly when the native file-backed merge is unavailable
      * or fails; live documents are materialized to temp files first.
+     *
+     * <p>Bookmarks from every source are carried into the result with their
+     * page targets remapped to the merged page order.
      */
     public static PdfDocument merge(List<PdfDocument> documents, StorageOptions options) {
         if (documents.isEmpty()) throw new IllegalArgumentException("At least one document is required");
         if (documents.size() == 1) return reopenViaBytes(documents.getFirst());
 
-        List<Bookmark> mergedBookmarks = new ArrayList<>();
         int pageOffset = 0;
         for (PdfDocument sourceDoc : documents) {
-            List<Bookmark> sourceBookmarks = sourceDoc.bookmarks();
-            if (!sourceBookmarks.isEmpty()) {
-                mergedBookmarks.addAll(offsetBookmarks(sourceBookmarks, pageOffset));
-            }
             pageOffset += sourceDoc.pageCount();
         }
 
@@ -89,23 +89,14 @@ public final class PdfMerge {
                     Path tmp = options.createTempFile("jpdfium-merge", ".pdf");
                     cleanup.add(tmp);
                     if (QpdfLib.mergeFiles(filePaths, tmp, false)) {
-                        Path result = tmp;
-                        if (!mergedBookmarks.isEmpty()) {
-                            Path tmpBookmarks = options.createTempFile("jpdfium-merge-bm", ".pdf");
-                            cleanup.add(tmpBookmarks);
-                            try (PdfDocument merged = PdfDocument.open(tmp)) {
-                                PdfBookmarkEditor.setBookmarks(merged, mergedBookmarks, tmpBookmarks, false);
-                            }
-                            result = tmpBookmarks;
-                        }
-                        try (PdfDocument verify = PdfDocument.open(result)) {
+                        try (PdfDocument verify = PdfDocument.open(tmp)) {
                             if (verify.pageCount() == pageOffset) {
-                                cleanup.remove(result);
-                                return PdfDocument.openTemp(result);
+                                cleanup.remove(tmp);
+                                return PdfDocument.openTemp(tmp);
                             }
                         }
                     }
-                } catch (Exception _) {
+                } catch (IOException | RuntimeException _) {
                     // Fall through to the in-memory paths below
                 } finally {
                     for (Path leftover : cleanup) {
@@ -121,9 +112,6 @@ public final class PdfMerge {
         if (PdfMerger.isSupported()) {
             byte[] mergedBytes = PdfMerger.mergeDocuments(documents.toArray(new PdfDocument[0]));
             if (mergedBytes != null) {
-                if (!mergedBookmarks.isEmpty()) {
-                    mergedBytes = PdfBookmarkEditor.setBookmarks(mergedBytes, mergedBookmarks);
-                }
                 PdfDocument candidate = null;
                 try {
                     candidate = PdfDocument.open(mergedBytes);
@@ -147,15 +135,16 @@ public final class PdfMerge {
 
         // FPDF_ImportPages leaves imported pages referencing objects owned by source documents;
         // serialize and reload while sources remain open so the returned document is standalone.
-        return detachWithBookmarks(destinationDoc, mergedBookmarks, options);
+        return detachWithBookmarks(destinationDoc, collectMergedBookmarks(documents), options);
     }
 
     /**
      * Merge PDF files from paths into a new document.
      *
      * <p>Opens each file, imports all pages, closes the sources, and returns a
-     * fully self-contained document. The caller owns the returned document and
-     * must close it.
+     * fully self-contained document. Bookmarks are carried into the result
+     * with their page targets remapped to the merged page order. The caller
+     * owns the returned document and must close it.
      *
      * @param paths file paths to merge
      * @return merged document
@@ -210,7 +199,7 @@ public final class PdfMerge {
             // A native failure surfaces as JPDFiumException and openTemp() can throw
             // runtime exceptions, so catch Exception: otherwise a file-backed
             // failure escapes instead of falling through to the in-memory paths.
-        } catch (Exception _) {
+        } catch (IOException | RuntimeException _) {
                 // Fall through to the paths below
             }
         }
@@ -300,10 +289,10 @@ public final class PdfMerge {
      * by native code. Peak heap stays flat regardless of input size, which is
      * what makes multi-gigabyte merges feasible.
      *
-     * <p>No bookmarks are merged by this method. Read source bookmarks first
-     * (via short-lived {@link PdfDocument#open(Path)} handles, which only
-     * parse the catalog) and apply the combined tree afterwards with
-     * {@code PdfBookmarkEditor}.
+     * <p>Bookmarks from every input are merged natively with their titles,
+     * hierarchy and page destinations remapped to the output page order. An
+     * outline item whose source destination is not a page (a URI or file
+     * action) keeps its title and position but loses the action.
      *
      * <p>Falls back to {@link #mergeFiles(List)} plus save when the
      * file-backed native path is unavailable.
@@ -327,24 +316,12 @@ public final class PdfMerge {
         if (paths.size() == 1) {
             // Use staging so the destination is replaced only on success and aliased
             // inputs (src == output) are handled safely, matching the multi-input path.
-            Path staged;
-            try {
-                staged = options.createStagingFile(output);
-            } catch (IOException _) {
-                staged = null;
-            }
-            if (staged != null) {
-                try {
-                    Files.copy(paths.getFirst(), staged, StandardCopyOption.REPLACE_EXISTING);
-                    Files.move(staged, output, StandardCopyOption.REPLACE_EXISTING);
-                    staged = null;
-                    return;
-                } finally {
-                    deleteQuietly(staged);
+            try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
+                try (OutputStream out = Files.newOutputStream(tx.staging(), StandardOpenOption.TRUNCATE_EXISTING)) {
+                    Files.copy(paths.getFirst(), out);
                 }
+                tx.publish(SaveOptions.ephemeral());
             }
-            // Staging unavailable, fall back to direct copy (best-effort).
-            Files.copy(paths.getFirst(), output, StandardCopyOption.REPLACE_EXISTING);
             return;
         }
 
@@ -358,15 +335,11 @@ public final class PdfMerge {
 
         // Save through a staging file so the destination is replaced only after the
         // merge and the save both succeed; a failed save must not truncate it.
-        Path staged = options.createStagingFile(output);
-        try {
+        try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
             try (PdfDocument merged = mergeFiles(paths, options)) {
-                merged.save(staged);
+                merged.saveTo(tx.staging(), SaveOptions.ephemeral());
             }
-            Files.move(staged, output, StandardCopyOption.REPLACE_EXISTING);
-            staged = null;
-        } finally {
-            deleteQuietly(staged);
+            tx.publish(SaveOptions.ephemeral());
         }
     }
 
@@ -378,19 +351,18 @@ public final class PdfMerge {
      */
     private static boolean stageNativeMerge(List<Path> paths, Path output, StorageOptions options)
             throws IOException {
-        Path staged;
+        OutputTransaction tx;
         try {
-            staged = options.createStagingFile(output);
+            tx = OutputTransaction.begin(output, options.durable());
         } catch (IOException _) {
             return false;
         }
-        try {
-            if (!QpdfLib.mergeFiles(paths, staged) || Files.size(staged) == 0) return false;
-            Files.move(staged, output, StandardCopyOption.REPLACE_EXISTING);
-            staged = null;
+        try (tx) {
+            if (!QpdfLib.mergeFiles(paths, tx.staging(), false) || Files.size(tx.staging()) == 0) {
+                return false;
+            }
+            tx.publish(SaveOptions.ephemeral());
             return true;
-        } finally {
-            deleteQuietly(staged);
         }
     }
 
@@ -427,6 +399,19 @@ public final class PdfMerge {
                 Files.deleteIfExists(path);
             } catch (IOException _) {}
         }
+    }
+
+    private static List<Bookmark> collectMergedBookmarks(List<PdfDocument> documents) {
+        List<Bookmark> merged = new ArrayList<>();
+        int pageOffset = 0;
+        for (PdfDocument document : documents) {
+            List<Bookmark> sourceBookmarks = document.bookmarks();
+            if (!sourceBookmarks.isEmpty()) {
+                merged.addAll(offsetBookmarks(sourceBookmarks, pageOffset));
+            }
+            pageOffset += document.pageCount();
+        }
+        return merged;
     }
 
     private static List<Bookmark> offsetBookmarks(List<Bookmark> bookmarks, int pageOffset) {

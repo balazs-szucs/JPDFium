@@ -13,22 +13,48 @@
 // All functions use libc::malloc for output allocation so the Java side can
 // free them with jpdfium_rust_free regardless of Rust's internal allocator.
 
+use std::ffi::{c_void, CStr};
+use std::fmt::Write as _;
 use std::io::{Cursor, Read};
+use std::mem::ManuallyDrop;
+use std::os::raw::c_char;
 use std::slice;
+
+use std::cell::RefCell;
+
+thread_local! {
+    /// Reused encoding buffer. JPEG output is copied into a libc allocation for the C ABI, but the scratch Vec keeps its capacity between images.
+    static CMYK_JPEG_BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 use fast_image_resize as fir;
 use fir::images::Image as FirImage;
 use flate2::read::ZlibDecoder;
 use lopdf::Document;
-use zopfli::{Format, Options, compress as zopfli_compress};
+use zopfli::{compress as zopfli_compress, Format, Options};
+
+use harfrust::{
+    Buffer as HarfBuffer, Font as HarfFont, Language, ShapeOptions, ShapePlan,
+    ShaperFont as HarfShaperFont,
+};
+use read_fonts::collections::IntSet;
+use read_fonts::types::{GlyphId, NameId, Tag};
+use read_fonts::TableProvider;
+use skera::{subset_font, Plan, SubsetFlags, DEFAULT_LAYOUT_FEATURES};
 
 // Return codes matching jpdfium.h / jpdfium_rust.h
 const JPDFIUM_OK: i32 = 0;
 const JPDFIUM_ERR_INVALID: i32 = -1;
 const JPDFIUM_ERR_GENERIC: i32 = -1;
+/// Native output allocation failed (matches jpdfium.h JPDFIUM_ERR_ALLOC).
+const JPDFIUM_ERR_ALLOC: i32 = -12;
+/// Native text/font operation failed (matches jpdfium.h JPDFIUM_ERR_NATIVE).
+const JPDFIUM_ERR_NATIVE: i32 = -99;
 const JPDFIUM_REPAIR_FIXED: i32 = 1;
 const JPDFIUM_REPAIR_FAILED: i32 = -1;
 
+/// Per-stream cap on decompressed bytes (256 MiB). A small crafted stream must not expand without bound and exhaust memory.
+const MAX_STREAM_DECOMPRESSED: usize = 256 * 1024 * 1024;
 
 /// Allocate a buffer with libc::malloc and copy `data` into it.
 /// Returns null if malloc fails or data is empty.
@@ -47,9 +73,12 @@ unsafe fn malloc_copy(data: &[u8]) -> *mut u8 {
 /// Decompress ZLib (FlateDecode) bytes using flate2.
 /// Returns the raw content, or None on failure.
 fn flate2_decompress_zlib(data: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(data);
+    let mut decoder = ZlibDecoder::new(data).take(MAX_STREAM_DECOMPRESSED as u64 + 1);
     let mut output = Vec::new();
     decoder.read_to_end(&mut output).ok()?;
+    if output.len() > MAX_STREAM_DECOMPRESSED {
+        return None;  // decompression bomb / oversized stream: refuse
+    }
     Some(output)
 }
 
@@ -71,7 +100,6 @@ fn zopfli_compress_zlib(input: &[u8], iterations: u32) -> Option<Vec<u8>> {
         _ => None,
     }
 }
-
 
 /// Shared system-font database for SVG text rendering (loaded lazily once).
 fn system_fontdb() -> std::sync::Arc<usvg::fontdb::Database> {
@@ -115,28 +143,36 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
     let input_slice = slice::from_raw_parts(input, input_len as usize);
     let iterations = zopfli_iters.max(1) as u32;
 
-    match compress_pdf_impl(input_slice, iterations) {
-        Ok(bytes) => {
+    // Contain panics: unwinding across the C ABI is UB.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compress_pdf_impl(input_slice, iterations)
+    })) {
+        Ok(Ok(bytes)) => {
             let ptr = malloc_copy(&bytes);
             if ptr.is_null() {
-                return JPDFIUM_ERR_GENERIC;
+                return JPDFIUM_ERR_ALLOC;
             }
             *out_ptr = ptr;
             *out_len = bytes.len() as i64;
             JPDFIUM_OK
         }
-        Err(_) => JPDFIUM_ERR_GENERIC,
+        _ => JPDFIUM_ERR_GENERIC,
     }
 }
 
-fn compress_pdf_impl(
-    input: &[u8],
-    iterations: u32,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut doc = Document::load_from(Cursor::new(input))?;
+fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    // Bounded load: object/xref streams are decompressed eagerly by the loader, so cap per-stream inflation here too (zip-bomb defence).
+    let mut doc = Document::load_from_with_options(
+        Cursor::new(input),
+        lopdf::LoadOptions::with_max_decompressed_size(MAX_STREAM_DECOMPRESSED),
+    )?;
 
-    // lopdf's decompress() uses flate2 internally for all FlateDecode streams.
-    doc.decompress();
+    // Bounded per-stream decompress; doc.decompress() is unbounded. Errors are ignored per stream, as with doc.decompress().
+    for object in doc.objects.values_mut() {
+        if let lopdf::Object::Stream(stream) = object {
+            let _ = stream.decompress_with_limit(MAX_STREAM_DECOMPRESSED);
+        }
+    }
 
     for (_, obj) in doc.objects.iter_mut() {
         if let lopdf::Object::Stream(ref mut stream) = obj {
@@ -167,10 +203,9 @@ fn compress_pdf_impl(
                 stream.content = compressed;
                 // Ensure the Filter entry is set correctly (flate2-decoded
                 // streams had their Filter removed by doc.decompress()).
-                stream.dict.set(
-                    "Filter",
-                    lopdf::Object::Name(b"FlateDecode".to_vec()),
-                );
+                stream
+                    .dict
+                    .set("Filter", lopdf::Object::Name(b"FlateDecode".to_vec()));
             } else if still_filtered {
                 // flate2 decoded the stream but zopfli didn't help: store the
                 // decoded bytes re-compressed with the default FlateDecode so
@@ -185,7 +220,6 @@ fn compress_pdf_impl(
     doc.save_to(&mut Cursor::new(&mut output))?;
     Ok(output)
 }
-
 
 /// Repair a PDF using lopdf's tolerant XRef parser.
 ///
@@ -212,8 +246,10 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
 
     let input_slice = slice::from_raw_parts(input, input_len as usize);
 
-    match repair_lopdf_impl(input_slice) {
-        Ok(bytes) => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        repair_lopdf_impl(input_slice)
+    })) {
+        Ok(Ok(bytes)) => {
             let ptr = malloc_copy(&bytes);
             if ptr.is_null() {
                 return JPDFIUM_REPAIR_FAILED;
@@ -222,19 +258,22 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
             *out_len = bytes.len() as i64;
             JPDFIUM_REPAIR_FIXED
         }
-        Err(_) => JPDFIUM_REPAIR_FAILED,
+        _ => JPDFIUM_REPAIR_FAILED,
     }
 }
 
 fn repair_lopdf_impl(input: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     // lopdf's tolerant XRef parser handles many corruptions.
     // Immediately saving rebuilds the XRef table correctly from object offsets.
-    let mut doc = Document::load_from(Cursor::new(input))?;
+    // Bounded load: object/xref streams are decompressed eagerly by the loader, so cap per-stream inflation here too (zip-bomb defence).
+    let mut doc = Document::load_from_with_options(
+        Cursor::new(input),
+        lopdf::LoadOptions::with_max_decompressed_size(MAX_STREAM_DECOMPRESSED),
+    )?;
     let mut output = Vec::new();
     doc.save_to(&mut Cursor::new(&mut output))?;
     Ok(output)
 }
-
 
 /// Resize raw interleaved pixel data using SIMD-accelerated Lanczos3 resampling.
 ///
@@ -281,24 +320,26 @@ pub unsafe extern "C" fn jpdfium_rust_resize_pixels(
         _ => return JPDFIUM_ERR_GENERIC,
     };
 
-    match resize_pixels_impl(
-        src_slice,
-        src_width as u32,
-        src_height as u32,
-        dst_width as u32,
-        dst_height as u32,
-        pixel_type,
-    ) {
-        Ok(bytes) => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resize_pixels_impl(
+            src_slice,
+            src_width as u32,
+            src_height as u32,
+            dst_width as u32,
+            dst_height as u32,
+            pixel_type,
+        )
+    })) {
+        Ok(Ok(bytes)) => {
             let ptr = malloc_copy(&bytes);
             if ptr.is_null() {
-                return JPDFIUM_ERR_GENERIC;
+                return JPDFIUM_ERR_ALLOC;
             }
             *out_ptr = ptr;
             *out_len = bytes.len() as i64;
             JPDFIUM_OK
         }
-        Err(_) => JPDFIUM_ERR_GENERIC,
+        _ => JPDFIUM_ERR_GENERIC,
     }
 }
 
@@ -316,8 +357,7 @@ fn resize_pixels_impl(
 
     // from_slice_u8 requires &mut [u8]; clone so we own the data.
     let mut src_buf = src.to_vec();
-    let src_image =
-        FirImage::from_slice_u8(src_w, src_h, &mut src_buf, pixel_type)?;
+    let src_image = FirImage::from_slice_u8(src_w, src_h, &mut src_buf, pixel_type)?;
     let mut dst_image = FirImage::new(dst_w, dst_h, pixel_type);
 
     let mut resizer = fir::Resizer::new();
@@ -327,7 +367,6 @@ fn resize_pixels_impl(
 
     Ok(dst_image.into_vec())
 }
-
 
 /// Unpack raw samples into opaque ARGB u32s. Formats: 1=gray8, 2=rgb24, 3=cmyk32, 4=bgr24, 5=bgrx/bgra.
 ///
@@ -372,6 +411,8 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
     let h = height as usize;
     let stride = src_stride as usize;
 
+    // Contain panics (e.g. indexing) so they cannot unwind across the C ABI.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     match format {
         1 => {
             for y in 0..h {
@@ -436,11 +477,13 @@ pub unsafe extern "C" fn jpdfium_rust_unpack_pixels(
                 }
             }
         }
-        _ => return JPDFIUM_ERR_INVALID,
+        _ => {}  // unreachable: format validated against 1..=5 above
     }
-    JPDFIUM_OK
+    })) {
+        Ok(()) => JPDFIUM_OK,
+        Err(_) => JPDFIUM_ERR_INVALID,
+    }
 }
-
 
 /// Optimise a standalone PNG byte stream using oxipng (lossless).
 ///
@@ -475,24 +518,215 @@ pub unsafe extern "C" fn jpdfium_rust_compress_png(
     let preset = level.clamp(0, 6) as u8;
 
     let options = oxipng::Options::from_preset(preset);
-    match oxipng::optimize_from_memory(input_slice, &options) {
-        Ok(optimized) if optimized.len() < input_slice.len() => {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        oxipng::optimize_from_memory(input_slice, &options)
+    })) {
+        Ok(Ok(optimized)) if optimized.len() < input_slice.len() => {
             let ptr = malloc_copy(&optimized);
             if ptr.is_null() {
-                return JPDFIUM_ERR_GENERIC;
+                return JPDFIUM_ERR_ALLOC;
             }
             *out_ptr = ptr;
             *out_len = optimized.len() as i64;
             JPDFIUM_OK
         }
-        Ok(_) => JPDFIUM_ERR_GENERIC, // already optimal
-        Err(_) => JPDFIUM_ERR_GENERIC, // not a valid PNG
+        _ => JPDFIUM_ERR_GENERIC,  // already optimal, invalid PNG, or panic contained
     }
 }
 
+/// Encode 4-component DeviceCMYK sample data as a CMYK JPEG byte stream. `cmyk` must point to `cmyk_len` bytes holding `width * height * 4` samples in standard DeviceCMYK order, one byte per channel, where 0 means no ink. The encoder writes an Adobe APP14 marker with transform=0 and stores the samples inverted (255 - value), matching the `/Decode [1 0 1 0 1 0 1 0]` entry PDFium attaches when it re-embeds a 4-component JPEG - so the values round-trip through PDFium's image pipeline back to the intended ink levels. Returns 0 and fills out_ptr/out_len on success. The output is allocated with libc::malloc and must be freed with jpdfium_rust_free. # Safety `cmyk` must point to `cmyk_len` readable bytes; the out pointers must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_encode_cmyk_jpeg(
+    cmyk: *const u8,
+    cmyk_len: i64,
+    width: i32,
+    height: i32,
+    quality: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    *out_ptr = std::ptr::null_mut();
+    *out_len = 0;
 
-/// Whether this library was built with the Rust-powered features (always 1
-/// here; the C++ stub bridge answers 0 so callers can probe capability).
+    // Contain a panic so it cannot unwind across the C ABI boundary.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        encode_cmyk_jpeg(cmyk, cmyk_len, width, height, quality, out_ptr, out_len)
+    }))
+    .unwrap_or(JPDFIUM_ERR_GENERIC)
+}
+
+/// Encoding body, separated so the exported wrapper can contain panics. # Safety `cmyk` must point to `cmyk_len` readable bytes; the out pointers must be valid.
+unsafe fn encode_cmyk_jpeg(
+    cmyk: *const u8,
+    cmyk_len: i64,
+    width: i32,
+    height: i32,
+    quality: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if cmyk.is_null() || width <= 0 || height <= 0 || width > 65535 || height > 65535 {
+        return JPDFIUM_ERR_INVALID;
+    }
+
+    let needed = width as usize * height as usize * 4;
+    if cmyk_len < 0 || needed > cmyk_len as usize {
+        return JPDFIUM_ERR_INVALID;
+    }
+
+    let data = slice::from_raw_parts(cmyk, needed);
+    let quality = quality.clamp(1, 100) as u8;
+
+    let mut buffer = CMYK_JPEG_BUFFER.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    buffer.clear();
+    let encoder = jpeg_encoder::Encoder::new(&mut buffer, quality);
+    let encoded = encoder
+        .encode(
+            data,
+            width as u16,
+            height as u16,
+            jpeg_encoder::ColorType::Cmyk,
+        )
+        .is_ok();
+    if !encoded || buffer.is_empty() {
+        CMYK_JPEG_BUFFER.with(|cell| *cell.borrow_mut() = buffer);
+        return JPDFIUM_ERR_GENERIC;
+    }
+
+    let ptr = malloc_copy(&buffer);
+    let len = buffer.len();
+    let capacity = buffer.capacity();
+    if capacity > 4 * 1024 * 1024 {
+        // A single huge JPEG must not pin its capacity to a long-lived worker.
+        CMYK_JPEG_BUFFER.with(|cell| *cell.borrow_mut() = Vec::new());
+    } else {
+        CMYK_JPEG_BUFFER.with(|cell| *cell.borrow_mut() = buffer);
+    }
+    if ptr.is_null() {
+        return JPDFIUM_ERR_GENERIC;
+    }
+    *out_ptr = ptr;
+    *out_len = len as i64;
+    JPDFIUM_OK
+}
+
+/// Encode interleaved 8-bit gray (1 byte/px) or RGB (3 bytes/px) pixels as a baseline JPEG with optimized Huffman tables. RGB uses 4:2:0 chroma. The encoder uses optimized Huffman tables, trellis quantization and deringing; its output can differ from ImageIO at the same quality setting. # Safety `pixels` must point to `pixels_len` readable bytes; the out pointers must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_encode_jpeg(
+    pixels: *const u8,
+    pixels_len: i64,
+    width: i32,
+    height: i32,
+    components: i32,
+    quality: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    jpdfium_rust_encode_jpeg_ex(
+        pixels, pixels_len, width, height, components, quality, 0, out_ptr, out_len,
+    )
+}
+
+/// As [`jpdfium_rust_encode_jpeg`], with a progressive-scan flag. # Safety `pixels` must point to `pixels_len` readable bytes; the out pointers must be valid.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn jpdfium_rust_encode_jpeg_ex(
+    pixels: *const u8,
+    pixels_len: i64,
+    width: i32,
+    height: i32,
+    components: i32,
+    quality: i32,
+    progressive: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    *out_ptr = std::ptr::null_mut();
+    *out_len = 0;
+
+    // Contain a panic so it cannot unwind across the C ABI boundary.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        encode_jpeg(
+            pixels,
+            pixels_len,
+            width,
+            height,
+            components,
+            quality,
+            progressive != 0,
+            out_ptr,
+            out_len,
+        )
+    }))
+    .unwrap_or(JPDFIUM_ERR_GENERIC)
+}
+
+/// Encoding body, separated so the exported wrapper can contain panics. # Safety `pixels` must point to `pixels_len` readable bytes; the out pointers must be valid.
+#[allow(clippy::too_many_arguments)]
+unsafe fn encode_jpeg(
+    pixels: *const u8,
+    pixels_len: i64,
+    width: i32,
+    height: i32,
+    components: i32,
+    quality: i32,
+    progressive: bool,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    let color = match components {
+        1 => mozjpeg_rs::Subsampling::Gray,
+        3 => mozjpeg_rs::Subsampling::S420,
+        _ => return JPDFIUM_ERR_INVALID,
+    };
+    if pixels.is_null() || width <= 0 || height <= 0 || width > 65535 || height > 65535 {
+        return JPDFIUM_ERR_INVALID;
+    }
+
+    let needed = width as usize * height as usize * components as usize;
+    if pixels_len < 0 || needed > pixels_len as usize {
+        return JPDFIUM_ERR_INVALID;
+    }
+
+    let data = slice::from_raw_parts(pixels, needed);
+    let quality = quality.clamp(1, 100) as u8;
+
+    // Baseline is the default for maximum reader compatibility; progressive saves 4-5% more on scans. Both presets enable trellis quantization, deringing and optimized Huffman tables.
+    let preset = if progressive {
+        mozjpeg_rs::Preset::ProgressiveBalanced
+    } else {
+        mozjpeg_rs::Preset::BaselineBalanced
+    };
+    let encoder = mozjpeg_rs::Encoder::new(preset)
+        .quality(quality)
+        .subsampling(color)
+        .trellis(mozjpeg_rs::TrellisConfig::default())
+        .optimize_huffman(true)
+        .overshoot_deringing(true);
+    let encoded = if components == 1 {
+        encoder.encode_gray(data, width as u32, height as u32)
+    } else {
+        encoder.encode_rgb(data, width as u32, height as u32)
+    };
+    let buffer = match encoded {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        _ => return JPDFIUM_ERR_GENERIC,
+    };
+
+    let ptr = malloc_copy(&buffer);
+    if ptr.is_null() {
+        return JPDFIUM_ERR_ALLOC;
+    }
+    *out_ptr = ptr;
+    *out_len = buffer.len() as i64;
+    JPDFIUM_OK
+}
 #[no_mangle]
 pub extern "C" fn jpdfium_has_rust() -> i32 {
     1
@@ -517,6 +751,24 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> i32 {
+    // Contain panics (unwinding across the C ABI is UB). A panic may leak the malloc'd output buffer, but out pointers publish only at the end.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        svg_to_rgba_inner(svg, svg_len, width, height, out_ptr, out_len, out_w, out_h)
+    }))
+    .unwrap_or(JPDFIUM_ERR_GENERIC)
+}
+
+/// # Safety Same contract as [`jpdfium_rust_svg_to_rgba`].
+unsafe fn svg_to_rgba_inner(
+    svg: *const u8,
+    svg_len: usize,
+    width: i32,
+    height: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+    out_w: *mut i32,
+    out_h: *mut i32,
+) -> i32 {
     if svg.is_null() || svg_len == 0 || out_ptr.is_null() || out_len.is_null() {
         return JPDFIUM_ERR_GENERIC;
     }
@@ -524,14 +776,16 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     // Untrusted SVG: allow only inline data: images. The default string
     // resolver reads image files from the local filesystem, which would let a
     // crafted document embed host files into the raster.
-    let mut options = usvg::Options::default();
     // usvg's default font database is empty, so <text> in an SVG would parse
     // but rasterize with no fonts at all. Load the system fonts once (shared,
     // read-only) instead of per conversion.
-    options.fontdb = system_fontdb();
-    options.image_href_resolver = usvg::ImageHrefResolver {
-        resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-        resolve_string: Box::new(|_, _| None),
+    let options = usvg::Options {
+        fontdb: system_fontdb(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
     };
     let tree = match usvg::Tree::from_data(data, &options) {
         Ok(tree) => tree,
@@ -576,7 +830,7 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     let byte_len = (target_w as usize) * (target_h as usize) * 4;
     let ptr = libc::malloc(byte_len) as *mut u8;
     if ptr.is_null() {
-        return JPDFIUM_ERR_GENERIC;
+        return JPDFIUM_ERR_ALLOC;
     }
     std::ptr::write_bytes(ptr, 0, byte_len);
     let buf = slice::from_raw_parts_mut(ptr, byte_len);
@@ -593,7 +847,7 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
         &mut pixmap,
     );
     // End the mutable borrow of `buf` before touching it again.
-    drop(pixmap);
+    let _ = pixmap;
 
     // tiny-skia stores premultiplied RGBA; the JVM and libvips want straight.
     for px in buf.chunks_exact_mut(4) {
@@ -628,5 +882,876 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
 pub unsafe extern "C" fn jpdfium_rust_free(ptr: *mut u8) {
     if !ptr.is_null() {
         libc::free(ptr as *mut libc::c_void);
+    }
+}
+
+/// Encode a packed 1-bit image as CCITT Group 4 (T.6) for PDF `/CCITTFaxDecode` with `/K -1`. `pixels` is row-major, MSB-first, one bit per pixel. A set bit is white by default (DeviceGray convention); `invert` flips that interpretation. The caller supplies the final `/BlackIs1` value to match. # Safety `pixels` must point to `pixels_len` readable bytes; the out pointers must be valid.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn jpdfium_rust_encode_ccitt_g4(
+    pixels: *const u8,
+    pixels_len: i64,
+    width: i32,
+    height: i32,
+    invert: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    *out_ptr = std::ptr::null_mut();
+    *out_len = 0;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        encode_ccitt_g4(
+            pixels,
+            pixels_len,
+            width,
+            height,
+            invert != 0,
+            out_ptr,
+            out_len,
+        )
+    }))
+    .unwrap_or(JPDFIUM_ERR_GENERIC)
+}
+
+/// Encoding body for [`jpdfium_rust_encode_ccitt_g4`]. # Safety `pixels` must point to `pixels_len` readable bytes; the out pointers must be valid.
+unsafe fn encode_ccitt_g4(
+    pixels: *const u8,
+    pixels_len: i64,
+    width: i32,
+    height: i32,
+    invert: bool,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if pixels.is_null()
+        || width <= 0
+        || height <= 0
+        || width > 64 * 1024
+        || height > 64 * 1024
+        || (width as i64) * (height as i64) > 64 * 1024 * 1024
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let row_bytes = (width as usize).div_ceil(8);
+    let needed = row_bytes * height as usize;
+    if pixels_len < 0 || needed > pixels_len as usize {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let data = slice::from_raw_parts(pixels, needed);
+    let writer = fax::VecWriter::with_capacity(needed / 8 + 64);
+    let mut encoder = fax::encoder::Encoder::new(writer);
+    for y in 0..height as usize {
+        let row = &data[y * row_bytes..(y + 1) * row_bytes];
+        let line = (0..width as usize).map(|x| {
+            let bit = (row[x / 8] >> (7 - (x % 8))) & 1;
+            let white = if invert { bit == 0 } else { bit == 1 };
+            if white {
+                fax::Color::White
+            } else {
+                fax::Color::Black
+            }
+        });
+        if encoder.encode_line(line, width as u32).is_err() {
+            return JPDFIUM_ERR_GENERIC;
+        }
+    }
+    let writer = match encoder.finish() {
+        Ok(writer) => writer,
+        Err(_) => return JPDFIUM_ERR_GENERIC,
+    };
+    let buffer = writer.finish();
+    let ptr = malloc_copy(&buffer);
+    if ptr.is_null() {
+        return JPDFIUM_ERR_ALLOC;
+    }
+    *out_ptr = ptr;
+    *out_len = buffer.len() as i64;
+    JPDFIUM_OK
+}
+
+/// Encode a packed 1-bit image as a PDF JBIG2 fragment pair. `pixels` is row-major, MSB-first, one bit per pixel; a set bit means white (DeviceGray). The returned `page` is the image stream; `globals`, when non-empty, is the `/JBIG2Globals` stream. # Safety `pixels` must point to `pixels_len` readable bytes; all out pointers must be valid.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn jpdfium_rust_encode_jbig2(
+    pixels: *const u8,
+    pixels_len: i64,
+    width: i32,
+    height: i32,
+    invert: i32,
+    page_out: *mut *mut u8,
+    page_len: *mut i64,
+    globals_out: *mut *mut u8,
+    globals_len: *mut i64,
+) -> i32 {
+    if page_out.is_null() || page_len.is_null() || globals_out.is_null() || globals_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    *page_out = std::ptr::null_mut();
+    *page_len = 0;
+    *globals_out = std::ptr::null_mut();
+    *globals_len = 0;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        encode_jbig2(
+            pixels,
+            pixels_len,
+            width,
+            height,
+            invert != 0,
+            page_out,
+            page_len,
+            globals_out,
+            globals_len,
+        )
+    }))
+    .unwrap_or(JPDFIUM_ERR_GENERIC)
+}
+
+/// Encoding body for [`jpdfium_rust_encode_jbig2`]. # Safety `pixels` must point to `pixels_len` readable bytes; all out pointers must be valid.
+#[allow(clippy::too_many_arguments)]
+unsafe fn encode_jbig2(
+    pixels: *const u8,
+    pixels_len: i64,
+    width: i32,
+    height: i32,
+    invert: bool,
+    page_out: *mut *mut u8,
+    page_len: *mut i64,
+    globals_out: *mut *mut u8,
+    globals_len: *mut i64,
+) -> i32 {
+    if pixels.is_null()
+        || width <= 0
+        || height <= 0
+        || width > 64 * 1024
+        || height > 64 * 1024
+        || (width as i64) * (height as i64) > 64 * 1024 * 1024
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let row_bytes = (width as usize).div_ceil(8);
+    let needed = row_bytes * height as usize;
+    if pixels_len < 0 || needed > pixels_len as usize {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let packed = slice::from_raw_parts(pixels, needed);
+    let mut raster = Vec::with_capacity(width as usize * height as usize);
+    for y in 0..height as usize {
+        let row = &packed[y * row_bytes..(y + 1) * row_bytes];
+        for x in 0..width as usize {
+            let bit = (row[x / 8] >> (7 - (x % 8))) & 1;
+            let white = if invert { bit == 0 } else { bit == 1 };
+            raster.push(if white { 0 } else { 1 });
+        }
+    }
+    let context =
+        jbig2enc_rust::Jbig2Context::with_config(jbig2enc_rust::Jbig2Config::text_lossless(), true);
+    let encoded = match jbig2enc_rust::encode_single_image_with_config(
+        &raster,
+        width as u32,
+        height as u32,
+        context,
+    ) {
+        Ok(encoded) => encoded,
+        Err(_) => return JPDFIUM_ERR_GENERIC,
+    };
+    let page_ptr = malloc_copy(&encoded.page_data);
+    if page_ptr.is_null() {
+        return JPDFIUM_ERR_ALLOC;
+    }
+    *page_out = page_ptr;
+    *page_len = encoded.page_data.len() as i64;
+    if let Some(globals) = encoded.global_data {
+        let globals_ptr = malloc_copy(&globals);
+        if globals_ptr.is_null() {
+            libc::free(page_ptr as *mut libc::c_void);
+            *page_out = std::ptr::null_mut();
+            *page_len = 0;
+            return JPDFIUM_ERR_ALLOC;
+        }
+        *globals_out = globals_ptr;
+        *globals_len = globals.len() as i64;
+    }
+    JPDFIUM_OK
+}
+
+/// Copy `s` into a libc allocation with a trailing NUL.
+fn malloc_cstring(s: &str) -> *mut c_char {
+    let len = s.len();
+    let raw = unsafe { libc::malloc(len + 1) } as *mut u8;
+    if raw.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(s.as_ptr(), raw, len);
+        *raw.add(len) = 0;
+    }
+    raw as *mut c_char
+}
+
+/// Match HarfBuzz's process-locale default instead of leaving the language unset. harfrust's guess_segment_properties currently has a language TODO, so a TRK-specific locl substitution would otherwise pick the default branch.
+fn language_from_locale_values(
+    lc_all: Option<&str>,
+    lc_ctype: Option<&str>,
+    lang: Option<&str>,
+) -> Option<Language> {
+    for value in [lc_all, lc_ctype, lang].into_iter().flatten() {
+        let tag = value.split(['.', '@']).next().unwrap_or("");
+        if tag.is_empty() {
+            continue;
+        }
+        // An explicit C/POSIX override means "no language systems"; do not fall through to a later locale variable, matching HarfBuzz.
+        if tag == "C" || tag == "POSIX" {
+            return None;
+        }
+        if let Some(language) = Language::new(tag.replace('_', "-")) {
+            return Some(language);
+        }
+    }
+    None
+}
+
+fn shaping_language() -> Option<Language> {
+    let lc_all = std::env::var("LC_ALL").ok();
+    let lc_ctype = std::env::var("LC_CTYPE").ok();
+    let lang = std::env::var("LANG").ok();
+    language_from_locale_values(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref())
+}
+
+/// Reject a shape result that failed or silently dropped glyphs because the buffer ran out of room. `harfrust::shape` returns `Ok` for the latter and only reports it through [`HarfBuffer::allocation_successful`].
+fn checked_shape(result: Result<(), harfrust::ShapeError>, buffer: &HarfBuffer) -> Result<(), i32> {
+    if result.is_err() || !buffer.allocation_successful() {
+        return Err(JPDFIUM_ERR_NATIVE);
+    }
+    Ok(())
+}
+
+/// Shape one UTF-8 run with harfrust. # Safety `font_data` must point to `font_len` readable bytes and `utf8_text` must be a NUL-terminated string, both valid for the duration of the call.
+unsafe fn shape_utf8(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+) -> Result<HarfBuffer, i32> {
+    if font_data.is_null() || font_len <= 0 || utf8_text.is_null() || !font_size.is_finite() {
+        return Err(JPDFIUM_ERR_INVALID);
+    }
+    let scaled = font_size as f64 * 64.0;
+    if font_size <= 0.0 || scaled > i32::MAX as f64 {
+        return Err(JPDFIUM_ERR_INVALID);
+    }
+
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let Some(font) = HarfFont::new(data, 0) else {
+        return Err(JPDFIUM_ERR_INVALID);
+    };
+    if read_fonts::FontRef::from_index(data, 0)
+        .ok()
+        .and_then(|parsed| parsed.maxp().ok().map(|maxp| maxp.num_glyphs()))
+        .is_none_or(|glyphs| glyphs == 0)
+    {
+        return Err(JPDFIUM_ERR_INVALID);
+    }
+    let mut shaper = HarfShaperFont::new(&font);
+    shaper.set_scale(scaled as i32);
+
+    let text = unsafe { CStr::from_ptr(utf8_text) }.to_bytes();
+    let text = String::from_utf8_lossy(text);
+    let mut buffer = HarfBuffer::new();
+    buffer.push_str(text.as_ref());
+    buffer.set_language(shaping_language());
+    buffer.guess_segment_properties();
+    checked_shape(
+        harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+        &buffer,
+    )?;
+    Ok(buffer)
+}
+
+/// Shape a UTF-8 run and return the JSON glyph array consumed by the bridge. One buffer is one run; mixed direction or script must be split by the caller. # Safety The pointers must satisfy the contract of [`shape_utf8`].
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_text_shape(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+) -> *mut c_char {
+    let Ok(buffer) = (unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) }) else {
+        return std::ptr::null_mut();
+    };
+
+    let infos = buffer.glyph_infos();
+    let positions = buffer.glyph_positions();
+    // One preallocated string avoids a temporary allocation per glyph; this was ~15-20% of the Latin shaping call.
+    let mut json = String::with_capacity(infos.len() * 64 + 2);
+    json.push('[');
+    for (i, (info, pos)) in infos.iter().zip(positions).enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        let _ = write!(
+            json,
+            "{{\"g\":{},\"ax\":{},\"ay\":{},\"dx\":{},\"dy\":{},\"cluster\":{}}}",
+            info.glyph_id, pos.x_advance, pos.y_advance, pos.x_offset, pos.y_offset, info.cluster
+        );
+    }
+    json.push(']');
+    malloc_cstring(&json)
+}
+
+/// One glyph in the packed ABI. The layout matches `jpdfium_shaped_glyph` in `jpdfium_rust.h`; advances and offsets are 26.6 fixed point.
+#[repr(C)]
+pub struct JpdfiumShapedGlyph {
+    pub glyph: i32,
+    pub cluster: i32,
+    pub ax: i32,
+    pub ay: i32,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// Packed variant of [`jpdfium_rust_text_shape`]. `*out` receives a libc allocation freed with `jpdfium_free_buffer`; `*count` receives the glyph count. Both are cleared on entry, so error paths leave a safe result. # Safety The font/text pointers must satisfy the contract of [`shape_utf8`]; `out` and `count` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+    out: *mut *mut JpdfiumShapedGlyph,
+    count: *mut i32,
+) -> i32 {
+    if out.is_null() || count.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    unsafe {
+        *out = std::ptr::null_mut();
+        *count = 0;
+    }
+
+    let buffer = match unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) } {
+        Ok(buffer) => buffer,
+        Err(code) => return code,
+    };
+    let infos = buffer.glyph_infos();
+    let positions = buffer.glyph_positions();
+    let Ok(glyph_count) = i32::try_from(infos.len()) else {
+        return JPDFIUM_ERR_INVALID;
+    };
+    if glyph_count == 0 {
+        return JPDFIUM_OK;
+    }
+    let Some(bytes) = (glyph_count as usize).checked_mul(std::mem::size_of::<JpdfiumShapedGlyph>())
+    else {
+        return JPDFIUM_ERR_ALLOC;
+    };
+    // SAFETY: malloc returns uninitialized storage for `glyph_count` records. Every record is written before the pointer is exposed.
+    let ptr = unsafe { libc::malloc(bytes) } as *mut JpdfiumShapedGlyph;
+    if ptr.is_null() {
+        return JPDFIUM_ERR_ALLOC;
+    }
+    for (i, (info, pos)) in infos.iter().zip(positions).enumerate() {
+        // SAFETY: `i` is within the allocation of `glyph_count` records.
+        unsafe {
+            ptr.add(i).write(JpdfiumShapedGlyph {
+                glyph: info.glyph_id as i32,
+                cluster: info.cluster as i32,
+                ax: pos.x_advance,
+                ay: pos.y_advance,
+                dx: pos.x_offset,
+                dy: pos.y_offset,
+            });
+        }
+    }
+    unsafe {
+        *out = ptr;
+        *count = glyph_count;
+    }
+    JPDFIUM_OK
+}
+
+/// Shape a run of UTF-32 code points with LTR direction and monotone-grapheme clusters, then fill `out[p]` with the first codepoint of the cluster that contains position `p`. Returns the number of positions, or a negative error. # Safety `font_data` and `codepoints` must be readable for their stated lengths and `out` must be writable for `count` entries.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_shape_clusters(
+    font_data: *const u8,
+    font_len: i64,
+    codepoints: *const u32,
+    count: i32,
+    out: *mut i32,
+    cap: i32,
+) -> i32 {
+    if font_data.is_null()
+        || font_len <= 0
+        || codepoints.is_null()
+        || count <= 0
+        || out.is_null()
+        || cap < count
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+    let Some(font) = HarfFont::new(data, 0) else {
+        return JPDFIUM_ERR_INVALID;
+    };
+    if read_fonts::FontRef::from_index(data, 0)
+        .ok()
+        .and_then(|parsed| parsed.maxp().ok().map(|maxp| maxp.num_glyphs()))
+        .is_none_or(|glyphs| glyphs == 0)
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let shaper = HarfShaperFont::new(&font);
+    let mut buffer = HarfBuffer::new();
+    buffer.set_direction(harfrust::Direction::LeftToRight);
+    buffer.set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
+    buffer.set_language(shaping_language());
+    buffer.push_codepoints(cps);
+    if checked_shape(
+        harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+        &buffer,
+    )
+    .is_err()
+    {
+        return JPDFIUM_ERR_NATIVE;
+    }
+
+    let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
+    fill_cluster_starts(cps.len(), buffer.glyph_infos(), slots);
+    count
+}
+
+/// Reset `slots` to identity and then extend each glyph's cluster over the codepoint positions it covers. Shared by the stateless and session paths.
+fn fill_cluster_starts(cps_len: usize, infos: &[harfrust::GlyphInfo], slots: &mut [i32]) {
+    for (i, slot) in slots.iter_mut().enumerate() {
+        *slot = i as i32;
+    }
+    for g in 0..infos.len() {
+        let cluster = infos[g].cluster as usize;
+        let next = if g + 1 < infos.len() {
+            infos[g + 1].cluster as usize
+        } else {
+            cps_len
+        };
+        if cluster >= cps_len {
+            continue;
+        }
+        for slot in slots.iter_mut().take(next.min(cps_len)).skip(cluster) {
+            *slot = cluster as i32;
+        }
+    }
+}
+
+/// Cached shaping state for one font. `ShapePlan` and `ShaperFont` borrow the boxed font, so they are dropped before it. The session borrows the caller's font bytes; see [`jpdfium_rust_shape_session_create`].
+struct ShapeSession {
+    buffer: ManuallyDrop<HarfBuffer>,
+    plan: ManuallyDrop<ShapePlan>,
+    shaper: ManuallyDrop<HarfShaperFont<'static, 'static>>,
+    font: ManuallyDrop<Box<HarfFont>>,
+}
+
+impl Drop for ShapeSession {
+    fn drop(&mut self) {
+        // SAFETY: every field is initialized by `create`. The buffer is independent; plan and shaper borrow the font and must drop first.
+        unsafe {
+            ManuallyDrop::drop(&mut self.buffer);
+            ManuallyDrop::drop(&mut self.plan);
+            ManuallyDrop::drop(&mut self.shaper);
+            ManuallyDrop::drop(&mut self.font);
+        }
+    }
+}
+
+/// Parse a font once and cache its LTR shaping plan. Returns null for an unparseable font. Destroy with [`jpdfium_rust_shape_session_destroy`]. # Safety `font_data` must point to `font_len` readable bytes that stay alive and unchanged until the returned session is destroyed.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_shape_session_create(
+    font_data: *const u8,
+    font_len: i64,
+) -> *mut c_void {
+    if font_data.is_null() || font_len <= 0 {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the caller guarantees the bytes outlive the session.
+    let data: &'static [u8] = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let Some(font) = HarfFont::new(data, 0) else {
+        return std::ptr::null_mut();
+    };
+    let font = Box::new(font);
+    // SAFETY: `font` is boxed, so the reference targets an allocation that stays fixed until the session is destroyed.
+    let font_ref: &'static HarfFont = unsafe { &*(font.as_ref() as *const HarfFont) };
+    let shaper = HarfShaperFont::new(font_ref);
+    let language = shaping_language();
+    let plan = ShapePlan::new(
+        font_ref,
+        harfrust::Direction::LeftToRight,
+        None,
+        language.as_ref(),
+        &[],
+    );
+    let session = Box::new(ShapeSession {
+        buffer: ManuallyDrop::new(HarfBuffer::new()),
+        plan: ManuallyDrop::new(plan),
+        shaper: ManuallyDrop::new(shaper),
+        font: ManuallyDrop::new(font),
+    });
+    Box::into_raw(session) as *mut c_void
+}
+
+/// Shape codepoints through a cached session. Same LTR/monotone-grapheme contract and output as [`jpdfium_rust_shape_clusters`]. # Safety `session` must be a live pointer from [`jpdfium_rust_shape_session_create`]; `codepoints` must be readable for `count` entries and `out` writable for `count` entries.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_shape_session_clusters(
+    session: *mut c_void,
+    codepoints: *const u32,
+    count: i32,
+    out: *mut i32,
+    cap: i32,
+) -> i32 {
+    if session.is_null() || codepoints.is_null() || count <= 0 || out.is_null() || cap < count {
+        return JPDFIUM_ERR_INVALID;
+    }
+    // SAFETY: the caller passes a live session created by this module.
+    let session = unsafe { &mut *(session as *mut ShapeSession) };
+    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+    session.buffer.clear();
+    session
+        .buffer
+        .set_direction(harfrust::Direction::LeftToRight);
+    session
+        .buffer
+        .set_cluster_level(harfrust::ClusterLevel::MonotoneGraphemes);
+    session.buffer.push_codepoints(cps);
+    if checked_shape(
+        harfrust::shape(
+            &session.shaper,
+            &mut session.buffer,
+            ShapeOptions::new().plan(Some(&session.plan)),
+        ),
+        &session.buffer,
+    )
+    .is_err()
+    {
+        return JPDFIUM_ERR_NATIVE;
+    }
+    let slots = unsafe { slice::from_raw_parts_mut(out, count as usize) };
+    fill_cluster_starts(cps.len(), session.buffer.glyph_infos(), slots);
+    count
+}
+
+/// Destroy a session and release its plan, shaper, font and buffer. # Safety `session` must be null or a live pointer returned by [`jpdfium_rust_shape_session_create`] that has not already been destroyed.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_shape_session_destroy(session: *mut c_void) {
+    if session.is_null() {
+        return;
+    }
+    // SAFETY: the caller transfers ownership of the session back to Rust.
+    drop(unsafe { Box::from_raw(session as *mut ShapeSession) });
+}
+
+fn subset_font_bytes(
+    data: &[u8],
+    glyphs: &[u32],
+    unicodes: &[u32],
+    flags: SubsetFlags,
+) -> Option<Vec<u8>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        subset_font_bytes_inner(data, glyphs, unicodes, flags)
+    }))
+    .ok()
+    .flatten()
+}
+
+fn subset_font_bytes_inner(
+    data: &[u8],
+    glyphs: &[u32],
+    unicodes: &[u32],
+    flags: SubsetFlags,
+) -> Option<Vec<u8>> {
+    let font = read_fonts::FontRef::from_index(data, 0).ok()?;
+    let mut glyph_set = IntSet::<GlyphId>::empty();
+    for &g in glyphs {
+        glyph_set.insert(GlyphId::new(g));
+    }
+    let mut unicode_set = IntSet::<u32>::empty();
+    for &u in unicodes {
+        unicode_set.insert(u);
+    }
+    let mut features = IntSet::<Tag>::empty();
+    features.extend_unsorted(DEFAULT_LAYOUT_FEATURES.iter().copied());
+    // skera copies DSIG as a no-subset table, but subsetting changes the glyph set and invalidates a signed program. HarfBuzz drops it by default.
+    let mut drop_tables = IntSet::<Tag>::empty();
+    drop_tables.insert(Tag::new(b"DSIG"));
+    // Match hb-subset's default name retention: IDs 0-6 in the Windows English record. Keeping every localized name (IntSet::all()) bloats CJK font subsets by tens of KB with no PDF-embedding benefit.
+    let mut name_ids = IntSet::<NameId>::empty();
+    name_ids.insert_range(NameId::from(0)..=NameId::from(6));
+    let mut name_languages = IntSet::<u16>::empty();
+    name_languages.insert(0x0409);
+    let plan = Plan::new(
+        &glyph_set,
+        &unicode_set,
+        &font,
+        flags,
+        &drop_tables,
+        &IntSet::<Tag>::all(),
+        &features,
+        &name_ids,
+        &name_languages,
+    );
+    subset_font(&font, &plan).ok()
+}
+
+unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: *mut i64) -> i32 {
+    let Some(bytes) = subset else {
+        return JPDFIUM_ERR_NATIVE;
+    };
+    if bytes.is_empty() {
+        return JPDFIUM_ERR_NATIVE;
+    }
+    // On Unix Rust's global allocator is libc malloc, so the caller's jpdfium_free_buffer/free can release the Vec allocation directly. Avoid copying potentially hundreds of KB (large CID font subsets) on every call. Windows uses its own heap via std, so keep the libc copy there.
+    #[cfg(not(windows))]
+    {
+        let mut bytes = bytes;
+        let len = bytes.len();
+        let ptr = bytes.as_mut_ptr();
+        std::mem::forget(bytes);
+        unsafe {
+            *out_ptr = ptr;
+            *out_len = len as i64;
+        }
+        JPDFIUM_OK
+    }
+    #[cfg(windows)]
+    {
+        let ptr = malloc_copy(&bytes);
+        if ptr.is_null() {
+            return JPDFIUM_ERR_ALLOC;
+        }
+        unsafe {
+            *out_ptr = ptr;
+            *out_len = bytes.len() as i64;
+        }
+        JPDFIUM_OK
+    }
+}
+
+/// Subset a font to the given Unicode codepoints, keeping GIDs when requested. # Safety `font_data` and `codepoints` must be readable for their stated lengths; `out_ptr` and `out_len` must be writable. On success `*out_ptr` points to a libc allocation freed with `jpdfium_free_buffer`.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_font_subset(
+    font_data: *const u8,
+    font_len: i64,
+    codepoints: *const u32,
+    count: i32,
+    retain_gids: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if font_data.is_null()
+        || font_len <= 0
+        || codepoints.is_null()
+        || count <= 0
+        || out_ptr.is_null()
+        || out_len.is_null()
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let cps = unsafe { slice::from_raw_parts(codepoints, count as usize) };
+    let mut flags = SubsetFlags::SUBSET_FLAGS_DEFAULT;
+    if retain_gids != 0 {
+        flags |= SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS;
+    }
+    let subset = subset_font_bytes(data, &[], cps, flags);
+    unsafe { write_subset(subset, out_ptr, out_len) }
+}
+
+/// Subset a font to an explicit glyph set plus its Unicode mappings. Used by the qpdf font stripper, which must keep GIDs and glyph names stable. # Safety The input arrays must be readable for their stated lengths; `out_ptr` and `out_len` must be writable. On success `*out_ptr` points to a libc allocation freed with `jpdfium_free_buffer`.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_font_subset_glyphs(
+    font_data: *const u8,
+    font_len: i64,
+    glyphs: *const u32,
+    glyph_count: i32,
+    unicodes: *const u32,
+    unicode_count: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if font_data.is_null()
+        || font_len <= 0
+        || glyphs.is_null()
+        || glyph_count <= 0
+        || (unicode_count > 0 && unicodes.is_null())
+        || out_ptr.is_null()
+        || out_len.is_null()
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let data = unsafe { slice::from_raw_parts(font_data, font_len as usize) };
+    let gids = unsafe { slice::from_raw_parts(glyphs, glyph_count as usize) };
+    let ucs = if unicode_count > 0 {
+        unsafe { slice::from_raw_parts(unicodes, unicode_count as usize) }
+    } else {
+        &[]
+    };
+    let flags = SubsetFlags::SUBSET_FLAGS_RETAIN_GIDS
+        | SubsetFlags::SUBSET_FLAGS_GLYPH_NAMES
+        | SubsetFlags::SUBSET_FLAGS_NOTDEF_OUTLINE;
+    let subset = subset_font_bytes(data, gids, ucs, flags);
+    unsafe { write_subset(subset, out_ptr, out_len) }
+}
+
+#[cfg(test)]
+mod jbig2_roundtrip_tests {
+    use super::*;
+
+    /// Glyph-like 1-bit tile: 8x10 with one 1-pixel notch/gap difference from its neighbours, so near-identical symbols ('c'/'e', '0'/'O', '1'/'l') exercise the symbol dictionary's exact-match path.
+    fn glyph(kind: usize) -> [[bool; 8]; 10] {
+        let mut g = [[false; 8]; 10];
+        // Hollow box body shared by every glyph.
+        for row in g.iter_mut().take(9).skip(1) {
+            row[1] = true;
+            row[6] = true;
+        }
+        g[1][1..7].fill(true);
+        g[8][1..7].fill(true);
+        match kind {
+            0 => g[5][2] = true, // 'e' crossbar
+            1 => {
+                g[5][2] = true;
+                g[4][3] = true;
+            } // differs by one pixel
+            2 => g[2][4] = true, // '0' dot
+            3 => {
+                g[2][4] = true;
+                g[6][4] = true; // 'O' second dot
+            }
+            4 => g[3][2] = true, // 'l' stem
+            _ => {}
+        }
+        g
+    }
+
+    #[test]
+    fn near_identical_glyphs_round_trip_bit_exact() {
+        const W: usize = 60;
+        const H: usize = 40;
+        let row_bytes = W.div_ceil(8);
+        let mut packed = vec![0u8; row_bytes * H];
+
+        // Two rows of five glyphs each, all near-identical but distinct.
+        for i in 0..10 {
+            let g = glyph(i % 6);
+            let ox = 2 + (i % 5) * 11;
+            let oy = 3 + (i / 5) * 16;
+            for (y, row) in g.iter().enumerate() {
+                for (x, &black) in row.iter().enumerate() {
+                    if black {
+                        let px = ox + x;
+                        let py = oy + y;
+                        // A set bit means white in the PDF stream, so black is 0.
+                        packed[py * row_bytes + px / 8] &= !(0x80 >> (px % 8));
+                    } else {
+                        let px = ox + x;
+                        let py = oy + y;
+                        packed[py * row_bytes + px / 8] |= 0x80 >> (px % 8);
+                    }
+                }
+            }
+        }
+
+        let mut page_ptr: *mut u8 = std::ptr::null_mut();
+        let mut page_len: i64 = 0;
+        let mut globals_ptr: *mut u8 = std::ptr::null_mut();
+        let mut globals_len: i64 = 0;
+        let rc = unsafe {
+            encode_jbig2(
+                packed.as_ptr(),
+                packed.len() as i64,
+                W as i32,
+                H as i32,
+                false,
+                &mut page_ptr,
+                &mut page_len,
+                &mut globals_ptr,
+                &mut globals_len,
+            )
+        };
+        assert_eq!(rc, JPDFIUM_OK, "encode_jbig2 must succeed");
+        assert!(!page_ptr.is_null() && page_len > 0);
+
+        let page = unsafe { slice::from_raw_parts(page_ptr, page_len as usize) }.to_vec();
+        let globals = if globals_ptr.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(globals_ptr, globals_len as usize) }.to_vec())
+        };
+        unsafe {
+            libc::free(page_ptr as *mut libc::c_void);
+            if !globals_ptr.is_null() {
+                libc::free(globals_ptr as *mut libc::c_void);
+            }
+        }
+
+        let decoded = jbig2enc_rust::decode::decode_embedded(
+            globals.as_deref(),
+            &page,
+            &jbig2enc_rust::decode::DecodeOptions::default(),
+        )
+        .expect("encoded JBIG2 must decode");
+        assert_eq!(decoded.width() as usize, W);
+        assert_eq!(decoded.height() as usize, H);
+
+        let decoded_bytes = decoded.as_msb_bytes().to_vec();
+        assert_eq!(decoded_bytes.len(), packed.len());
+        for y in 0..H {
+            for x in 0..W {
+                // The PDF stream stores 1 = white; the decoder's bitmap stores 1 = black, so the two are exact complements of each other.
+                let a = (packed[y * row_bytes + x / 8] >> (7 - (x % 8))) & 1;
+                let b = (decoded_bytes[y * row_bytes + x / 8] >> (7 - (x % 8))) & 1;
+                assert_eq!(1 - a, b, "pixel mismatch at ({x},{y})");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::language_from_locale_values;
+
+    #[test]
+    fn explicit_c_locale_does_not_fall_through() {
+        assert!(language_from_locale_values(Some("C"), Some("tr_TR.UTF-8"), None).is_none());
+        assert!(language_from_locale_values(Some("POSIX"), Some("tr_TR.UTF-8"), None).is_none());
+    }
+
+    #[test]
+    fn turkish_locale_is_preserved() {
+        let language = language_from_locale_values(Some("tr_TR.UTF-8"), None, None)
+            .expect("Turkish locale should be accepted");
+        assert_eq!("tr-tr", language.as_str());
+    }
+}
+
+#[cfg(test)]
+mod shaping_tests {
+    use super::{checked_shape, JPDFIUM_ERR_NATIVE};
+    use harfrust::{Buffer as HarfBuffer, ShapeError};
+
+    #[test]
+    fn failed_shape_or_allocation_is_not_success() {
+        assert_eq!(checked_shape(Ok(()), &HarfBuffer::new()), Ok(()));
+        assert_eq!(
+            checked_shape(Err(ShapeError::DirectionUnset), &HarfBuffer::new()),
+            Err(JPDFIUM_ERR_NATIVE)
+        );
+
+        // Reserving past the default maximum length fails without allocating, leaving the same `allocation_successful() == false` state that a GSUB expansion overrun produces after `shape` returns `Ok`.
+        let mut buffer = HarfBuffer::new();
+        assert!(!buffer.reserve(usize::MAX));
+        assert_eq!(
+            checked_shape(Ok(()), &buffer),
+            Err(JPDFIUM_ERR_NATIVE),
+            "partial glyph output must not be published"
+        );
     }
 }

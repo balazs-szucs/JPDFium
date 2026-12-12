@@ -1,5 +1,4 @@
-import java.nio.file.Files
-import java.nio.file.Path
+import jpdfium.HostPlatform
 
 plugins {
     id("jpdfium.library-conventions")
@@ -69,44 +68,53 @@ graalvmNative {
     }
 }
 
+val localNatives = configurations.create("localNatives") {
+    isCanBeConsumed = false
+    isCanBeResolved = false
+}
+configurations.named("runtimeClasspath") { extendsFrom(localNatives) }
+configurations.named("testRuntimeClasspath") { extendsFrom(localNatives) }
+// GraalVM's native-image classpath is created from a snapshot of the runtime
+// dependencies, so extending runtimeClasspath is not enough for nativeCompile.
+configurations.named("nativeImageClasspath") { extendsFrom(localNatives) }
+configurations.findByName("nativeImageCliClasspath")?.extendsFrom(localNatives)
+configurations.findByName("nativeImageTestClasspath")?.extendsFrom(localNatives)
+
+// CI helper: materialize the exact xz runtime jar so compatibility checks can
+// put it on the module path without a vendored copy in the repository.
+tasks.register<Copy>("copyXzRuntimeJar") {
+    group = "build"
+    description = "Copies the resolved xz runtime jar to build/ci/xz.jar"
+    from(configurations.runtimeClasspath) {
+        include("xz-*.jar")
+    }
+    into(layout.buildDirectory.dir("ci"))
+    rename { "xz.jar" }
+}
+
 dependencies {
-    // No imageio-webp: jpdfium-vips registers a libvips-backed ImageCodec as
-    // the default and writes WebP without an ImageIO plugin. WebP writing
-    // without the vips module is intentionally unsupported
-    // (canWrite(WEBP) == false). TwelveMonkeys TIFF stays for the ImageIO
-    // fallback (BigTIFF/CMYK + compression the JDK writer lacks).
-    implementation(libs.imageio.tiff)
+    // No imageio-webp or imageio-tiff runtime dependency: jpdfium-vips
+    // registers a libvips-backed ImageCodec and handles TIFF, including
+    // multi-page output. Core-only users can add a TIFF ImageIO plugin; the
+    // core test path deliberately uses only the stock JDK TIFF writer.
+    compileOnly(libs.imageio.tiff)
+    // Decompresses the xz-compressed native payload in the per-platform
+    // native jars. Kept tiny (~120 KiB) and pure Java so the runtime has no
+    // additional native dependency.
+    implementation(libs.xz)
     // Which platform's native jar lands on the classpath. Auto-detects host OS
     // and arch by default; CI overrides per matrix job with
     // -Pjpdfium.testNatives=<platform> so the smoke loads the native it built.
-    val defaultPlatform = run {
-        val os = System.getProperty("os.name").lowercase()
-        val arch = System.getProperty("os.arch").lowercase()
-        val isArm = arch == "aarch64" || arch == "arm64"
-        when {
-            os.contains("mac") || os.contains("darwin") -> if (isArm) "darwin-arm64" else "darwin-x64"
-            os.contains("win") -> if (isArm) "windows-arm64" else "windows-x64"
-            else -> {
-                // Linux natives are libc-specific: a musl host (Alpine) needs the
-                // linux-musl-* artifact - a glibc-linked libjpdfium.so won't load
-                // into a musl JVM. Mirror NativeLoader's detection here so builds
-                // executed on Alpine resolve the right natives jar automatically.
-                val muslLoader = Path.of("/lib/ld-musl-${if (isArm) "aarch64" else "x86_64"}.so.1")
-                val musl = Files.exists(muslLoader)
-                    || runCatching {
-                        Files.newDirectoryStream(Path.of("/lib"), "ld-musl-*").use { it.iterator().hasNext() }
-                    }.getOrDefault(false)
-                when {
-                    musl && isArm -> "linux-musl-arm64"
-                    musl -> "linux-musl-x64"
-                    isArm -> "linux-arm64"
-                    else -> "linux-x64"
-                }
-            }
-        }
-    }
+    val defaultPlatform = HostPlatform.detect()
     val testNatives = (findProperty("jpdfium.testNatives") ?: defaultPlatform).toString()
-    runtimeOnly(project(":jpdfium-natives:jpdfium-natives-$testNatives"))
+    // Local run/native-image/test classpaths only. This must NOT be a
+    // runtimeOnly dependency: that is published in the POM and Gradle module
+    // metadata, which forced every consumer to download the Linux x64 natives
+    // even on macOS/Windows/ARM. Consumers pick their platform artifact.
+    localNatives(project(":jpdfium-natives:jpdfium-natives-$testNatives"))
+    // The fallback font pack is an optional published artifact; tests exercise
+    // the bundled-pack path, so keep it on the test runtime only.
+    testRuntimeOnly(project(":jpdfium-fonts"))
     testImplementation(libs.pdfbox)
     jmhImplementation(libs.jmh.core)
     jmhAnnotationProcessor(libs.jmh.annproc)
@@ -194,7 +202,10 @@ val jpdfiumFunctions = listOf(
     "jpdfium_text_get_char_positions",
     "jpdfium_redact_region", "jpdfium_redact_pattern", "jpdfium_redact_words",
     "jpdfium_redact_words_ex", "jpdfium_crop_remove_content",
+    "jpdfium_crop_remove_content_ex",
     "jpdfium_page_flatten", "jpdfium_page_to_image",
+    "jpdfium_doc_rebuild_clean", "jpdfium_page_replace_with_jpeg",
+    "jpdfium_doc_flatten_annotations", "jpdfium_doc_flatten_to_images",
     // Advanced Pattern Engine (PCRE2 JIT)
     "jpdfium_pcre2_compile", "jpdfium_pcre2_match_all", "jpdfium_pcre2_free",
     "jpdfium_luhn_validate",
@@ -209,7 +220,8 @@ val jpdfiumFunctions = listOf(
     // Glyph-Level Redaction
     "jpdfium_redact_glyph_aware",
     // XMP Metadata Redaction
-    "jpdfium_xmp_redact_patterns", "jpdfium_metadata_strip", "jpdfium_metadata_strip_all",
+    "jpdfium_xmp_redact_patterns", "jpdfium_xmp_redact_snapshot", "jpdfium_xmp_redact_file",
+    "jpdfium_xmp_redact_commit", "jpdfium_metadata_strip", "jpdfium_metadata_strip_all",
     // ICU4C Text Processing
     "jpdfium_icu_normalize_nfc", "jpdfium_icu_break_sentences", "jpdfium_icu_bidi_reorder",
     // Annotation-Based Redaction (Mark → Commit pattern)
@@ -243,7 +255,13 @@ val jpdfiumFunctions = listOf(
     "jpdfium_rust_free",
     // QPDF in-process functions
     "jpdfium_qpdf_optimize",
+    "jpdfium_qpdf_optimize_ex",
     "jpdfium_qpdf_optimize_file",
+    "jpdfium_qpdf_optimize_ex_file",
+    "jpdfium_qpdf_inspect",
+    "jpdfium_qpdf_inspect_file",
+    "jpdfium_qpdf_set_docinfo",
+    "jpdfium_qpdf_set_docinfo_file",
     "jpdfium_qpdf_sanitize",
     "jpdfium_qpdf_sanitize_file",
     "jpdfium_qpdf_merge",
@@ -359,7 +377,10 @@ val patchBindingsForCrossPlatform = tasks.register("patchBindingsForCrossPlatfor
 
             // qpdf symbols are optional in stub/non-qpdf builds. Make their lookup graceful.
             val qpdfFuncs = listOf(
-                "jpdfium_qpdf_optimize", "jpdfium_qpdf_optimize_file",
+                "jpdfium_qpdf_optimize", "jpdfium_qpdf_optimize_ex",
+                "jpdfium_qpdf_optimize_file", "jpdfium_qpdf_optimize_ex_file",
+                "jpdfium_qpdf_inspect", "jpdfium_qpdf_inspect_file",
+                "jpdfium_qpdf_set_docinfo", "jpdfium_qpdf_set_docinfo_file",
                 "jpdfium_qpdf_sanitize", "jpdfium_qpdf_merge",
                 "jpdfium_qpdf_extract_pages", "jpdfium_qpdf_encrypt", "jpdfium_qpdf_decrypt"
             )
@@ -401,7 +422,7 @@ val patchBindingsForCrossPlatform = tasks.register("patchBindingsForCrossPlatfor
                      * {@link JpdfiumLib} wrappers (e.g. a raw-created document given to
                      * {@code JpdfiumLib.docClose} would consume another document's live count and
                      * let shutdown destroy PDFium early). Normal callers use
-                     * {@link stirling.software.jpdfium.PdfDocument} and friends, which keep both
+                     * {@code PdfDocument} and friends, which keep both
                      * sides consistent.
                      */
                     """.trimIndent() + "\n"
@@ -446,10 +467,11 @@ tasks.register<Test>("integrationTest") {
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath       = sourceSets.test.get().runtimeClasspath
     systemProperty("jpdfium.integration", "true")
-    // Forward -Djpdfium.bench.* / -Djpdfium.compress.* from the invocation.
+    // Forward bench/compress/PDF-X test knobs from the invocation.
     System.getProperties().forEach { k, v ->
         val key = k.toString()
-        if (key.startsWith("jpdfium.bench") || key.startsWith("jpdfium.compress")) {
+        if (key.startsWith("jpdfium.bench") || key.startsWith("jpdfium.compress")
+            || key.startsWith("jpdfium.pdfx") || key.startsWith("jpdfium.test.")) {
             systemProperty(key, v.toString())
         }
     }
@@ -475,7 +497,9 @@ tasks.register<Test>("corpusTest") {
     // Forward corpus shard selection (used by the sharded CI job).
     System.getProperties().forEach { k, v ->
         val key = k.toString()
-        if (key.startsWith("jpdfium.corpus.")) systemProperty(key, v.toString())
+        if (key.startsWith("jpdfium.corpus.") || key.startsWith("jpdfium.pdfx")) {
+            systemProperty(key, v.toString())
+        }
     }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     maxHeapSize = System.getProperty("jpdfium.bench.xmx", "4g")
@@ -512,6 +536,8 @@ tasks.register<Test>("nativeSmokeTest") {
     systemProperty("jpdfium.smoke", "true")
     filter {
         includeTestsMatching("*NativeSmokeTest")
+        // Flatten assertions need real PDFium: the stub-based :test task skips them.
+        includeTestsMatching("*FlattenApiTest")
         includeTestsMatching("*PdfEncryptionCopyTest")
     }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
@@ -520,6 +546,26 @@ tasks.register<Test>("nativeSmokeTest") {
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showStackTraces = true
+        showCauses = true
+    }
+}
+
+// The compatibility gate must exercise the real qpdf paths on each Ubuntu runtime.
+tasks.register<Test>("nativeCompatibilityTest") {
+    group = "verification"
+    description = "Verify native loading, pattern matching and merge/extract preservation"
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    systemProperty("jpdfium.smoke", "true")
+    filter {
+        includeTestsMatching("*NativeSmokeTest")
+        includeTestsMatching("*PdfMergeSplitPreservationTest")
+        includeTestsMatching("*PatternEngineTest")
+    }
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    testLogging {
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showCauses = true
     }
 }
