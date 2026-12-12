@@ -2,6 +2,8 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
 
@@ -188,15 +190,15 @@ public final class PdfCompressor {
                 read = null;
             }
             originalBytesKnown = read != null;
-            sourceBytes = read != null ? read : doc.saveBytes();
+            sourceBytes = read != null ? read : serializeLive(doc);
         } else {
-            sourceBytes = doc.saveBytes();
+            sourceBytes = serializeLive(doc);
             originalBytesKnown = false;
         }
 
         // Snapshot of the live document carrying any in-memory edits, so the size
         // guarantee can fall back to it without discarding them.
-        byte[] openStateBytes = originalBytesKnown ? doc.saveBytes() : sourceBytes;
+        byte[] openStateBytes = originalBytesKnown ? serializeLive(doc) : sourceBytes;
 
         // 0. Signed documents are never rewritten: recompression would
         //    invalidate the signature's /ByteRange coverage.
@@ -293,7 +295,7 @@ public final class PdfCompressor {
                 metadataRemoved =
                         sec.xmpMetadataFieldsRemoved() + sec.documentMetadataFieldsRemoved();
                 if (metadataRemoved > 0) {
-                    baseBytes = working.saveBytes();
+                    baseBytes = serializeLive(working);
                     actions.add("Removed %d metadata fields".formatted(metadataRemoved));
                 }
             }
@@ -329,7 +331,7 @@ public final class PdfCompressor {
                         opts.maxImageEdgePx(), opts.convertPngToJpeg(),
                         opts.jpegProgressive(), allowQualityOnly);
                 if (n > 0) {
-                    imagePostBytes = working.saveBytes();
+                    imagePostBytes = serializeLive(working);
                 }
             } catch (RuntimeException ex) {
                 imageRollbackBytes = preImage;
@@ -498,7 +500,7 @@ public final class PdfCompressor {
             return true;
         }
         try (PdfDocument pristine = PdfDocument.open(sourceBytes)) {
-            return equalIgnoringInstanceId(pristine.saveBytes(), liveBytes);
+            return equalIgnoringInstanceId(serializeLive(pristine), liveBytes);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return false;
@@ -567,6 +569,21 @@ public final class PdfCompressor {
     }
 
     // Signature count PDFium reports; 0 when unavailable.
+    // PdfDocument refuses a full rewrite of an edited signed document. This
+    // pipeline has already recorded the signed-modified warning by then, so
+    // serialize through the raw bridge rather than discard the caller's edit.
+    private static byte[] serializeLive(PdfDocument doc) {
+        try {
+            return doc.saveBytes();
+        } catch (JPDFiumException e) {
+            String msg = e.getMessage();
+            if (msg != null && msg.contains(PdfSignatures.REFUSAL_MARKER)) {
+                return JpdfiumLib.docSaveBytes(doc.nativeHandle());
+            }
+            throw e;
+        }
+    }
+
     private static int signatureCount(PdfDocument doc) {
         try {
             return doc.signatureCount();

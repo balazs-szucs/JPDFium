@@ -16,6 +16,8 @@ import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.PdfCorruptException;
+import stirling.software.jpdfium.exception.RedactedSaveException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -28,6 +30,7 @@ import stirling.software.jpdfium.panama.EmbedPdfTextBindings;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
@@ -99,6 +102,16 @@ public final class PdfDocument implements AutoCloseable {
     private volatile boolean contentModified;
 
     /**
+     * Set once content has been removed in place (annotation/form flattening,
+     * page rasterisation, attachment deletion, security stripping). An
+     * incremental save would append a new revision while leaving the removed
+     * objects recoverable in the retained prefix, so it is refused; a full
+     * save drops them. Cleared only by a whole-document rebuild-clean reload,
+     * whose retained bytes no longer contain the removed objects.
+     */
+    private volatile boolean contentRemoved;
+
+    /**
      * Temporary file this document owns, deleted on {@link #close()}.
      *
      * <p>Set both when a document is opened from a stream (which spools to a
@@ -116,6 +129,8 @@ public final class PdfDocument implements AutoCloseable {
      */
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
+    private volatile boolean sanitizeOnSave;
+    private volatile Boolean signedForSaveCache;
 
     PdfDocument(long handle) {
         this(handle, null);
@@ -123,8 +138,21 @@ public final class PdfDocument implements AutoCloseable {
 
     PdfDocument(long handle, Path ownedTempFile) {
         this.handle = handle;
-        this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         this.ownedTempFile = ownedTempFile;
+        try {
+            this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        } catch (Throwable t) {
+            // Native open already succeeded and registered the document; a
+            // failed raw query must not leak the handle (mirrors openStream).
+            if (handle != 0) {
+                try {
+                    JpdfiumLib.docClose(handle);
+                } catch (Throwable ignored) {
+                    t.addSuppressed(ignored);
+                }
+            }
+            throw t;
+        }
     }
 
     /**
@@ -151,6 +179,7 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        ensureOpen();
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
@@ -182,6 +211,22 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
+     * Records that content was removed in place, so {@link #saveBytesIncremental()}
+     * refuses (the removed objects would survive recoverably in the appended
+     * file's retained prefix). Mirrors the native redaction gate for the
+     * removal paths that do not set the native redacted flag.
+     */
+    public void markContentRemoved() {
+        markContentModified();
+        contentRemoved = true;
+    }
+
+    /** True once tracked APIs removed content in place; incremental save is then refused. */
+    public boolean isContentRemoved() {
+        return contentRemoved;
+    }
+
+    /**
      * Invalidates every previously opened page (internal use only; called
      * automatically after structural ops that free native state).
      */
@@ -198,9 +243,126 @@ public final class PdfDocument implements AutoCloseable {
     public static PdfDocument open(Path path) {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         Path abs = path.toAbsolutePath();
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
+        try {
+            PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
+            doc.sourcePath = abs;
+            PdfDocument result = salvageIfZeroPages(doc, () -> readForSalvage(abs), null);
+            result.sourcePath = abs;
+            return result;
+        } catch (PdfCorruptException corrupt) {
+            return salvageFromPath(abs, null, corrupt);
+        }
+    }
+
+    /**
+     * Rebuilds a document the native parser rejected (missing header or trailer,
+     * truncated xref section, trailer pointing at the wrong object) by scanning
+     * for indirect objects and synthesising a fresh xref section; see
+     * {@link PdfSalvage}. Only tried after a normal open failed with
+     * {@link PdfCorruptException}; when the rebuilt bytes do not open either,
+     * the original failure is rethrown (with the salvage failure suppressed).
+     */
+    private static PdfDocument salvageFromPath(Path abs, String password, PdfCorruptException original) {
+        PdfDocument doc = trySalvage(readForSalvage(abs), password, original);
         doc.sourcePath = abs;
         return doc;
+    }
+
+    private static byte[] readForSalvage(Path path) {
+        try {
+            if (Files.size(path) > PdfSalvage.MAX_SALVAGE_BYTES) {
+                return null;
+            }
+            return Files.readAllBytes(path);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Salvage rebuild containment: the scan is best-effort over hostile
+     * bytes, so any runtime failure inside it is treated as "no rebuild"
+     * and the caller's original failure (or document) stands, instead of
+     * the scan's exception escaping the open.
+     */
+    private static byte[] tryRebuild(byte[] data) {
+        try {
+            return data == null ? null : PdfSalvage.rebuild(data);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static PdfDocument trySalvage(byte[] data, String password, PdfCorruptException original) {
+        byte[] rebuilt = tryRebuild(data);
+        if (rebuilt == null) {
+            throw original;
+        }
+        try {
+            return openRebuilt(rebuilt, password);
+        } catch (RuntimeException salvageFailure) {
+            original.addSuppressed(salvageFailure);
+            throw original;
+        }
+    }
+
+    private static PdfDocument openRebuilt(byte[] rebuilt, String password) {
+        long handle = password == null || password.isEmpty()
+                ? JpdfiumLib.docOpenBytes(rebuilt)
+                : JpdfiumLib.docOpenBytesProtected(rebuilt, password);
+        PdfDocument doc = new PdfDocument(handle);
+        doc.sourceBytes = rebuilt;
+        return doc;
+    }
+
+    /**
+     * A trailer pointing at a non-catalog object can open "successfully" with
+     * zero pages instead of failing. When that happens, try the scan rebuild
+     * and keep the original document unless the rebuilt one actually has
+     * pages, so a legitimately empty document is never replaced.
+     */
+    private static PdfDocument salvageIfZeroPages(PdfDocument doc,
+            java.util.function.Supplier<byte[]> dataSupplier, String password) {
+        try {
+            if (doc.pageCount() != 0) {
+                return doc;
+            }
+        } catch (RuntimeException ignored) {
+            return doc;
+        }
+        byte[] data;
+        try {
+            data = dataSupplier.get();
+        } catch (RuntimeException ignored) {
+            return doc;
+        }
+        byte[] rebuilt = tryRebuild(data);
+        if (rebuilt == null) {
+            return doc;
+        }
+        PdfDocument salvaged = null;
+        try {
+            salvaged = openRebuilt(rebuilt, password);
+            if (salvaged.pageCount() > 0) {
+                try {
+                    doc.close();
+                } catch (RuntimeException ignored) {
+                    // Best effort: the salvaged copy is valid either way.
+                }
+                return salvaged;
+            }
+            salvaged.close();
+            return doc;
+        } catch (RuntimeException ignored) {
+            if (salvaged != null) {
+                try {
+                    salvaged.close();
+                } catch (RuntimeException ignoredClose) {
+                    // Best effort cleanup of the rejected rebuild.
+                }
+            }
+            return doc;
+        }
     }
 
     /**
@@ -214,13 +376,18 @@ public final class PdfDocument implements AutoCloseable {
     public static PdfDocument open(byte[] data) {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        PdfDocument doc;
+        try {
+            doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        } catch (PdfCorruptException corrupt) {
+            return trySalvage(data, null, corrupt);
+        }
         // Retained by reference (not copied): an eager whole-document copy cost
         // more than the open itself on hot paths and regressed the byte-open
         // benchmark, so the snapshot contract moves to the caller: do not mutate
         // the array until the document is closed. sourceBytes() still clones.
         doc.sourceBytes = data;
-        return doc;
+        return salvageIfZeroPages(doc, () -> data, null);
     }
 
     /**
@@ -233,11 +400,16 @@ public final class PdfDocument implements AutoCloseable {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
         if (password == null) throw new IllegalArgumentException("password must not be null");
-        PdfDocument doc = password.isEmpty()
-                ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
-                : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
+        PdfDocument doc;
+        try {
+            doc = password.isEmpty()
+                    ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
+                    : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
+        } catch (PdfCorruptException corrupt) {
+            return trySalvage(data, password, corrupt);
+        }
         doc.sourceBytes = data;
-        return doc;
+        return salvageIfZeroPages(doc, () -> data, password);
     }
 
     /**
@@ -312,9 +484,15 @@ public final class PdfDocument implements AutoCloseable {
         long handle = 0;
         boolean ok = false;
         try {
-            handle = password == null
-                    ? JpdfiumLib.docOpen(spooled.toAbsolutePath().toString())
-                    : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
+            try {
+                handle = password == null
+                        ? JpdfiumLib.docOpen(spooled.toAbsolutePath().toString())
+                        : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
+            } catch (PdfCorruptException corrupt) {
+                // Salvaged bytes are opened from the heap, so the spool file is
+                // not owned by the returned document and is deleted by finally.
+                return trySalvage(readForSalvage(spooled), password, corrupt);
+            }
             PdfDocument doc = new PdfDocument(handle, spooled);
             ok = true;
             return doc;
@@ -413,7 +591,17 @@ public final class PdfDocument implements AutoCloseable {
             // Heap buffers still copy once via docOpenBytes (jextract downcalls reject them).
             int remaining = buffer.remaining();
             MemorySegment seg = MemorySegment.ofBuffer(buffer.duplicate());
-            long handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            long handle;
+            try {
+                handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            } catch (PdfCorruptException corrupt) {
+                ByteBuffer copy = buffer.duplicate();
+                byte[] bytes = new byte[copy.remaining()];
+                copy.get(bytes);
+                PdfDocument salvaged = trySalvage(bytes, null, corrupt);
+                buffer.position(buffer.position() + remaining);
+                return salvaged;
+            }
             // Advance position to match the heap path (buffer.get(bytes) does the same).
             buffer.position(buffer.position() + remaining);
             return new PdfDocument(handle);
@@ -454,10 +642,17 @@ public final class PdfDocument implements AutoCloseable {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         if (password == null) throw new IllegalArgumentException("password must not be null");
         if (password.isEmpty()) return open(path);
-        PdfDocument doc =
-                new PdfDocument(JpdfiumLib.docOpenProtected(path.toAbsolutePath().toString(), password));
-        doc.sourcePath = path.toAbsolutePath();
-        return doc;
+        Path abs = path.toAbsolutePath();
+        try {
+            PdfDocument doc =
+                    new PdfDocument(JpdfiumLib.docOpenProtected(abs.toString(), password));
+            doc.sourcePath = abs;
+            PdfDocument result = salvageIfZeroPages(doc, () -> readForSalvage(abs), password);
+            result.sourcePath = abs;
+            return result;
+        } catch (PdfCorruptException corrupt) {
+            return salvageFromPath(abs, password, corrupt);
+        }
     }
 
     /** Original open path, or null when not file-backed. Never deleted here. */
@@ -1025,7 +1220,7 @@ public final class PdfDocument implements AutoCloseable {
                 } finally {
                     JpdfiumLib.pageClose(pageHandle);
                 }
-                markContentModified();
+                markContentRemoved();
             }
             case FULL -> convertPageToImage(pageIndex, dpi);
         }
@@ -1087,7 +1282,7 @@ public final class PdfDocument implements AutoCloseable {
                     JpdfiumLib.docFlattenAnnotationsDisplay(handle);
                 } finally {
                     // A failed pass can still have baked the pages before it.
-                    markContentModified();
+                    markContentRemoved();
                 }
             }
             case FULL -> {
@@ -1103,7 +1298,7 @@ public final class PdfDocument implements AutoCloseable {
                 try {
                     JpdfiumLib.docFlattenAnnotations(handle);
                 } finally {
-                    if (hadAnnotations) markContentModified();
+                    if (hadAnnotations) markContentRemoved();
                 }
                 int count = pageCount();
                 List<byte[]> jpegs = new ArrayList<>(count);
@@ -1120,12 +1315,22 @@ public final class PdfDocument implements AutoCloseable {
                         jpegs.add(encodeJpeg(img, 0.85f));
                     }
                 }
+                // Rasterisation replaces page content in place; only the
+                // rebuild-clean reload below makes a later incremental save
+                // safe again (it clears the flag there). Setting the flag
+                // here, after every render succeeded, preserves the
+                // rolled-back-pass contract for failures during rendering.
+                markContentRemoved();
                 for (int i = 0; i < count; i++) {
                     JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i], heights[i]);
                 }
                 JpdfiumLib.docRebuildClean(handle);
                 invalidateOpenPages();
                 markContentModified();
+                // The reload retained only the rebuilt-clean serialization, so
+                // removed content no longer survives in any prefix an
+                // incremental save would append to.
+                contentRemoved = false;
             }
         }
     }
@@ -1203,6 +1408,22 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         if (destination == null) throw new IllegalArgumentException("destination must not be null");
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            Path source = sourcePath;
+            if (source != null
+                    && source.toAbsolutePath().equals(destination.toAbsolutePath())) {
+                throw new JPDFiumException(
+                        "refusing to save a signed document over its own source file");
+            }
+            try (OutputTransaction tx = OutputTransaction.begin(destination, opts.durable())) {
+                Files.write(tx.staging(), verbatim);
+                tx.publish(opts);
+            } catch (IOException e) {
+                throw new JPDFiumException("docSaveToFile failed", e);
+            }
+            return;
+        }
         // Staging, reopen validation, and publish all live in docSaveToFile
         // (via OutputTransaction.publish); duplicating the probe here would
         // let the two paths drift.
@@ -1245,7 +1466,17 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void saveTo(WritableByteChannel channel, SaveOptions options) throws IOException {
         ensureOpen();
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            checkVerbatimCap(verbatim, opts.maxOutputBytes());
+            ByteBuffer buf = ByteBuffer.wrap(verbatim);
+            while (buf.hasRemaining()) {
+                channel.write(buf);
+            }
+            return;
+        }
+        JpdfiumLib.docSaveTo(handle, channel, opts);
     }
 
     /**
@@ -1302,17 +1533,184 @@ public final class PdfDocument implements AutoCloseable {
      */
     public Path saveToTempFile(SaveOptions options) {
         ensureOpen();
-        return JpdfiumLib.docSaveToTempFile(handle, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            return JpdfiumLib.saveBytesToTempFile(verbatim, opts);
+        }
+        return JpdfiumLib.docSaveToTempFile(handle, opts);
+    }
+
+    /**
+     * Full-save signature guard. A signature seals the exact bytes in its
+     * /ByteRange, so a whole-file rewrite of a signed document silently
+     * invalidates it. Returns the open-time source bytes when they may be
+     * emitted verbatim instead (signed, unedited, no sanitize pass, and a
+     * pristine open of the source serializes identically to the live
+     * document modulo the trailer /ID),
+     * {@code null} for ordinary documents, and throws when the document is
+     * signed and edited: the caller must use {@link #saveBytesIncremental()}
+     * (which appends a revision and leaves the sealed revision untouched) or
+     * remove the signature first.
+     */
+    private byte[] verbatimSignedSourceOrNull() {
+        if (!signedForSave()) return null;
+        if (isContentModified() || sanitizeOnSave) throw signedFullSaveRefusal();
+        byte[] source = sourceBytes;
+        if (source == null && sourcePath != null) {
+            try {
+                source = Files.readAllBytes(sourcePath);
+            } catch (IOException e) {
+                throw new JPDFiumException("failed to read signed source bytes", e);
+            }
+        }
+        if (source == null) return null;
+        if (isEncryptedForVerbatim()) return source.clone();
+        // PDFium's own serialization never matches the source layout, so
+        // compare against a pristine open of the source instead (the same
+        // check PdfCompressor uses): any difference means an untracked edit
+        // (e.g. through a read handle) changed the live document.
+        byte[] live = JpdfiumLib.docSaveBytes(handle);
+        byte[] pristineBytes;
+        try (PdfDocument pristine = PdfDocument.open(source.clone())) {
+            pristineBytes = JpdfiumLib.docSaveBytes(pristine.handle);
+        } catch (RuntimeException e) {
+            throw signedFullSaveRefusal();
+        }
+        if (!java.util.Arrays.equals(
+                normalizeDocumentId(pristineBytes), normalizeDocumentId(live))) {
+            throw signedFullSaveRefusal();
+        }
+        return source.clone();
+    }
+
+    private boolean isEncryptedForVerbatim() {
+        try {
+            return stirling.software.jpdfium.doc.PdfEncryption.isEncrypted(rawDocSegment);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static JPDFiumException signedFullSaveRefusal() {
+        return new JPDFiumException("full save refuses a signed document: rewriting "
+                + PdfSignatures.REFUSAL_MARKER + ". Use saveBytesIncremental() to append "
+                + "a revision instead, or remove the signature first.");
+    }
+
+    private boolean signedForSave() {
+        Boolean cached = signedForSaveCache;
+        if (cached != null) return cached;
+        boolean signed = detectSignedForSave();
+        signedForSaveCache = signed;
+        return signed;
+    }
+
+    private boolean detectSignedForSave() {
+        try {
+            if (signatureCount() > 0) return true;
+        } catch (RuntimeException ignored) {
+            // Fall through to the byte scan below.
+        }
+        byte[] retained = sourceBytes;
+        if (retained != null) return PdfSignatures.hasEmbeddedSignature(retained);
+        Path path = sourcePath;
+        if (path != null) {
+            try {
+                return PdfSignatures.hasEmbeddedSignature(path);
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static void checkVerbatimCap(byte[] bytes, long capOption) {
+        long cap = capOption > 0 ? capOption : JpdfiumLib.maxSaveResultBytes();
+        if (cap > 0 && bytes.length > cap) {
+            throw new JPDFiumException("save output " + bytes.length
+                    + " bytes exceeds limit " + cap);
+        }
     }
 
     /**
      * Serialise the document to a byte array.
      *
+     * <p>A signed, unedited document returns its open-time bytes verbatim so
+     * the signature stays valid; a signed, edited document is refused (use
+     * {@link #saveBytesIncremental()}).
+     *
      * @return PDF bytes
      */
     public byte[] saveBytes() {
         ensureOpen();
-        return JpdfiumLib.docSaveBytes(handle);
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            checkVerbatimCap(verbatim, 0);
+            return verbatim;
+        }
+        return normalizeDocumentId(JpdfiumLib.docSaveBytes(handle));
+    }
+
+     /**
+      * PDFium regenerates the second /ID element on every save (per-revision
+      * identifier), so repeat saves of unchanged content differ in those bytes.
+      * saveBytes() rewrites the second element to match the first, keeping the
+      * length unchanged. File and incremental saves are not normalized.
+      */
+    private static byte[] normalizeDocumentId(byte[] bytes) {
+        if (bytes == null || bytes.length < 76) return bytes;
+        byte[] needle = {'/', 'I', 'D', '[', '<'};
+        int pairStart = -1;
+        int pairFirst = -1;
+        int pairSecond = -1;
+        for (int i = bytes.length - needle.length - 68; i >= 0; i--) {
+            boolean match = true;
+            for (int k = 0; k < needle.length; k++) {
+                if (bytes[i + k] != needle[k]) { match = false; break; }
+            }
+            if (!match) continue;
+            int first = i + needle.length;
+            int sep = first + 32;
+            int second = sep + 2;
+            if (second + 32 <= bytes.length
+                    && bytes[sep] == '>' && bytes[sep + 1] == '<'
+                    && bytes[second + 32] == '>'
+                    && isHex(bytes, first, 32) && isHex(bytes, second, 32)) {
+                pairStart = i;
+                pairFirst = first;
+                pairSecond = second;
+                break;
+            }
+        }
+        if (pairStart < 0) return bytes;
+        byte[] firstHex = java.util.Arrays.copyOfRange(bytes, pairFirst, pairFirst + 32);
+        // Rewrite every occurrence of this exact pair (linearized files carry
+        // the same /ID in two trailers).
+        for (int i = 0; i + needle.length + 68 <= bytes.length; i++) {
+            if (bytes[i] != '/' || bytes[i + 1] != 'I' || bytes[i + 2] != 'D'
+                    || bytes[i + 3] != '[' || bytes[i + 4] != '<') {
+                continue;
+            }
+            int first = i + needle.length;
+            int second = first + 34;
+            if (bytes[first + 32] == '>' && bytes[first + 33] == '<'
+                    && bytes[second + 32] == '>' && bytes[second + 33] == ']'
+                    && java.util.Arrays.equals(bytes, first, first + 32, firstHex, 0, 32)
+                    && isHex(bytes, second, 32)) {
+                System.arraycopy(firstHex, 0, bytes, second, 32);
+            }
+        }
+        return bytes;
+    }
+
+    private static boolean isHex(byte[] b, int off, int len) {
+        for (int i = off; i < off + len; i++) {
+            byte c = b[i];
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     /**
@@ -1461,10 +1859,32 @@ public final class PdfDocument implements AutoCloseable {
      * <p>This is the recommended save mode during annotation-based redaction
      * workflows where the document stays open between mark/commit cycles.
      *
+     * <p>Incremental output retains the open-time bytes as a prefix, so
+     * anything removed in place earlier in this handle's life (flattened
+     * annotations/form fields, a page converted to an image, a deleted
+     * attachment, security stripping) would remain recoverable from the
+     * result even though the latest revision no longer references it. Such
+     * saves are refused with {@link RedactedSaveException}; use
+     * {@link #saveBytes()} instead. The native redaction gate refuses
+     * incremental saves the same way after content redaction. Edits made
+     * through {@link #rawHandle()} are untracked, as with
+     * {@link #isContentModified()}.
+     *
+     * <p>For a signed document this is the only save that preserves the
+     * signature: the sealed revision stays byte-identical and the changes
+     * arrive as a later revision. Whether post-signing revisions are
+     * permitted is governed by the signature's DocMDP/UR3 permissions; the
+     * caller must enforce them.
+     *
      * @return byte array containing the incrementally-saved PDF
      */
     public byte[] saveBytesIncremental() {
         ensureOpen();
+        if (contentRemoved) {
+            throw new RedactedSaveException(
+                    "Incremental save refused after content removal "
+                            + "(flatten/convert/delete) - use full save");
+        }
         return JpdfiumLib.docSaveIncremental(handle);
     }
 
@@ -1490,9 +1910,10 @@ public final class PdfDocument implements AutoCloseable {
         }
         JpdfiumLib.pageToImage(handle, pageIndex, dpi);
         // The page is replaced by an image, so the document no longer matches
-        // the bytes it was opened with.
+        // the bytes it was opened with. The original text/vector layer must
+        // not survive in an incremental prefix: refuse incremental saves.
         invalidateOpenPages();
-        markContentModified();
+        markContentRemoved();
     }
 
     /**
@@ -1513,6 +1934,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void setSanitizeOnSave(boolean enable) {
         ensureOpen();
+        this.sanitizeOnSave = enable;
         JpdfiumLib.docSetSanitizeOnSave(handle, enable);
     }
 
@@ -1743,7 +2165,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public boolean deleteAttachment(int index) {
         boolean deleted = PdfAttachments.delete(rawHandleForRead(), index);
-        if (deleted) markContentModified();
+        if (deleted) markContentRemoved();
         return deleted;
     }
 

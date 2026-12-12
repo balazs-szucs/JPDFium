@@ -130,6 +130,17 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- Full-rewrite saves now refuse signed documents instead of silently
+  invalidating their signatures. Plain `save`/`saveBytes` of a signed,
+  unedited document returns the open-time bytes verbatim; editing one and
+  saving in full throws (use the incremental save, which appends a revision
+  and leaves the sealed revision untouched). `PdfLinearizer`,
+  `PdfOptimizer`, `PdfStreamOptimizer`, `PdfVersionConverter`,
+  `PdfEncryption.setEncryption`, `PdfSecurity` encrypt/decrypt/
+  copyEncryption, and `PdfOutputIntent` rewrites likewise refuse signed
+  input. `PdfCompressor` keeps its warn-and-serialize behaviour for edited
+  signed documents.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

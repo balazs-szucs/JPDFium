@@ -29,6 +29,7 @@ public final class PdfStreamOptimizer {
      */
     public static void optimize(Path input, Path output) {
         try {
+            PdfSignatures.assertNotSigned(input, "stream optimization");
             if (QpdfLib.optimizeFile(input, output, 0, PdfOptimizer.OBJECT_STREAMS_GENERATE,
                     PdfOptimizer.DEFAULT, PdfOptimizer.DEFAULT)) {
                 return;
@@ -47,6 +48,8 @@ public final class PdfStreamOptimizer {
                 Files.write(tx.staging(), out);
                 tx.publish(null);
             }
+        } catch (JPDFiumException e) {
+            throw e;
         } catch (IOException e) {
             throw new JPDFiumException("qpdf optimization failed", e);
         }
@@ -61,6 +64,7 @@ public final class PdfStreamOptimizer {
      */
     public static void compact(Path input, Path output) {
         try {
+            PdfSignatures.assertNotSigned(input, "compaction");
             if (QpdfLib.optimizeFile(input, output, 0, PdfOptimizer.DEFAULT,
                     PdfOptimizer.DEFAULT, PdfOptimizer.DEFAULT)) {
                 return;
@@ -79,6 +83,8 @@ public final class PdfStreamOptimizer {
                 Files.write(tx.staging(), out);
                 tx.publish(null);
             }
+        } catch (JPDFiumException e) {
+            throw e;
         } catch (IOException e) {
             throw new JPDFiumException("qpdf compaction failed", e);
         }
