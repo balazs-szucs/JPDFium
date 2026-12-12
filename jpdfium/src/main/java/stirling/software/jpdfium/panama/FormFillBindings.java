@@ -87,6 +87,10 @@ public final class FormFillBindings {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS,
                     NativeLayouts.C_ULONG, ADDRESS));
 
+    /* Whether the document's AcroForm asks viewers to regenerate widget appearances from field values ({@code /NeedAppearances}). Follows the same {@code (model) -> int} shape as {@link #EPDFForm_CountFields}; optional so older native builds without the symbol degrade to a no-op. */
+    public static final MethodHandle EPDFForm_GetNeedAppearances = downcallOptional(
+            "EPDFForm_GetNeedAppearances", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
     /** Newer EmbedPDF form API: regenerate a text/choice field's widget appearances. */
     public static final MethodHandle EPDFForm_RedrawFieldWidgets = downcallOptional(
             "EPDFForm_RedrawFieldWidgets",

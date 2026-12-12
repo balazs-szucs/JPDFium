@@ -25,6 +25,11 @@ import stirling.software.jpdfium.panama.RenderBindings;
  * This renderer draws the page and then calls {@code FPDF_FFLDraw} with a form
  * fill environment, which builds and paints those widget appearances.
  *
+ * <p>When the document sets {@code /NeedAppearances}, stale stored appearances are
+ * first regenerated from the field values (text and choice fields), because a
+ * stored stream may draw outdated text; the document's appearance streams are
+ * updated in place, as a viewer that redraws the field would leave them.
+ *
  * <pre>{@code
  * try (var doc = PdfDocument.open(Path.of("form.pdf"))) {
  *     RenderResult page = PdfFormRenderer.renderPage(doc, 0, 150);
@@ -59,6 +64,7 @@ public final class PdfFormRenderer {
         // open/render/draw/teardown sequence: PDFium form state is process-wide.
         return PdfiumRuntime.execute(() -> {
             MemorySegment rawDoc = document.rawHandle();
+            PdfFormFiller.regenerateAppearancesIfNeeded(rawDoc);
             PdfFormFiller.FormEnv env = PdfFormFiller.initFormEnvironment(rawDoc);
             try (PdfPage page = document.page(pageIndex)) {
                 MemorySegment rawPage = page.rawHandle();

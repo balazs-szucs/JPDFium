@@ -260,6 +260,70 @@ public final class PdfFormFiller {
         return new FormEnv(formHandle, formArena);
     }
 
+    /* Regenerate text/choice widget appearances from their field values when the document sets {@code /NeedAppearances}. A stored appearance stream may be stale in such a file (written by a producer that left drawing to the viewer); flattening or rendering it verbatim would bake or paint text the page does not show (upstream #7863). Without the flag the stored appearance is authoritative and is left alone. <p>Best-effort: a native build without the model API, or a redraw that returns failure for one field, leaves that field's appearance as-is. The model is enumerated and closed before any write, because a write invalidates it (see {@code PdfPageGeometry}). */
+    public static void regenerateAppearancesIfNeeded(MemorySegment rawDoc) {
+        if (FormFillBindings.EPDFForm_GetNeedAppearances == null
+                || FormFillBindings.EPDFForm_LoadModel == null
+                || FormFillBindings.EPDFForm_CloseModel == null
+                || FormFillBindings.EPDFForm_CountFields == null
+                || FormFillBindings.EPDFForm_GetFieldObjNum == null) {
+            return;
+        }
+        List<Integer> textChoiceFields = new ArrayList<>();
+        MemorySegment model;
+        try {
+            model = (MemorySegment) FormFillBindings.EPDFForm_LoadModel.invokeExact(rawDoc);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return;
+        }
+        if (model == null || MemorySegment.NULL.equals(model)) {
+            return;
+        }
+        try {
+            int need = (int) FormFillBindings.EPDFForm_GetNeedAppearances.invokeExact(model);
+            if (need == 0) {
+                return;
+            }
+            int count = (int) FormFillBindings.EPDFForm_CountFields.invokeExact(model);
+            for (int i = 0; i < count; i++) {
+                int family = FormFillBindings.EPDFForm_GetFieldFamily == null
+                        ? FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN
+                        : (int) FormFillBindings.EPDFForm_GetFieldFamily.invokeExact(model, i);
+                if (family != FormFillBindings.EPDF_FORMFIELD_FAMILY_TEXT
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_COMBOBOX
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_LISTBOX
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN) {
+                    continue;
+                }
+                int objNum = (int) FormFillBindings.EPDFForm_GetFieldObjNum.invokeExact(model, i);
+                if (objNum > 0) {
+                    textChoiceFields.add(objNum);
+                }
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return;
+        } finally {
+            try {
+                FormFillBindings.EPDFForm_CloseModel.invokeExact(model);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+            }
+        }
+        if (FormFillBindings.EPDFForm_RedrawFieldWidgets == null) {
+            return;
+        }
+        for (int objNum : textChoiceFields) {
+            try {
+                FormFillBindings.redrawFieldWidgets(rawDoc, objNum);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                // One field's failed redraw leaves its stored appearance; keep going.
+            }
+        }
+    }
+
     private void processStandardFields(FormEnv formEnv, int pageCount,
                                         List<String> filledList,
                                         Set<Integer> pagesToFlatten,
