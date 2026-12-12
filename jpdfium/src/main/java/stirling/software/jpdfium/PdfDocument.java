@@ -16,6 +16,7 @@ import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.SignedSaveException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.model.ImageFormat;
@@ -1536,11 +1537,138 @@ public final class PdfDocument implements AutoCloseable {
      * <p>This is the recommended save mode during annotation-based redaction
      * workflows where the document stays open between mark/commit cycles.
      *
+     * <p>Refused on a signed document that was modified after opening: the
+     * appended revision changes objects an existing signature covers, which
+     * viewers that enforce the signature's certification or DocMDP
+     * permissions treat as invalidating it, even though the signed bytes
+     * themselves stay in the file prefix. JPDFium cannot verify signatures,
+     * so it cannot tell an allowed change (for example form filling under
+     * DocMDP permission 2) from a forbidden one. An unmodified signed
+     * document is unaffected: nothing was changed, so the incremental save
+     * returns the open-time bytes. Unsigned signature fields (no
+     * {@code /ByteRange}) do not trigger the refusal.
+     *
      * @return byte array containing the incrementally-saved PDF
+     * @throws SignedSaveException when the document has a signed signature
+     *                             and was modified after opening
      */
     public byte[] saveBytesIncremental() {
         ensureOpen();
+        refuseIncrementalSaveOnModifiedSignedDocument();
         return JpdfiumLib.docSaveIncremental(handle);
+    }
+
+    /**
+     * Refuses an incremental save that would append a revision changing
+     * objects covered by an existing signature. Mirrors the native
+     * redacted-save refusal in {@code jpdfium_doc_save_incremental}: the
+     * danger is invisible in the output bytes (the signed prefix is intact
+     * and its digest still matches), so the refusal has to happen here,
+     * before anything is written. Edits made through
+     * {@link #rawHandleForRead()} are not tracked and cannot be seen here,
+     * as documented on that method.
+     */
+    private void refuseIncrementalSaveOnModifiedSignedDocument() {
+        if (!contentModified) {
+            return;
+        }
+        if (!hasSignedSignature()) {
+            return;
+        }
+        throw new SignedSaveException(
+                "Incremental save refused: document contains a digital signature and was "
+                        + "modified after it was opened. Appending a revision that changes "
+                        + "previously signed objects can invalidate the signature for viewers "
+                        + "that enforce its certification or permissions. Re-sign with a "
+                        + "signing tool, or use a full save only if invalidating the "
+                        + "signature is intended.");
+    }
+
+    /**
+     * True when the document carries a signature with a {@code /ByteRange}.
+     * The signature model is authoritative for reachable signatures; the
+     * byte scan is a fallback for signature dictionaries PDFium does not
+     * enumerate (orphan dictionaries outside the AcroForm are invisible to
+     * {@link #signatureCount()} but a rewrite would still break them).
+     * Unsigned signature fields report no byte range and do not count.
+     */
+    private boolean hasSignedSignature() {
+        try {
+            int count = signatureCount();
+            for (int i = 0; i < count; i++) {
+                SignatureDetails details = signatureDetails(i);
+                if (details.signed() && details.byteRange() != null) {
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            // Model unavailable or index mismatch: fall through to the scan.
+        }
+        byte[] retained = sourceBytes;
+        if (retained != null) {
+            return looksSigned(retained);
+        }
+        Path source = sourcePath;
+        if (source == null) {
+            return false;
+        }
+        try {
+            return looksSigned(Files.readAllBytes(source));
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static final byte[] BYTE_RANGE_TOKEN = {
+        '/', 'B', 'y', 't', 'e', 'R', 'a', 'n', 'g', 'e'
+    };
+
+    /** True when the bytes contain a {@code /ByteRange [n n n n]} array. */
+    private static boolean looksSigned(byte[] pdf) {
+        for (int i = 0; i + BYTE_RANGE_TOKEN.length <= pdf.length; i++) {
+            boolean match = true;
+            for (int j = 0; j < BYTE_RANGE_TOKEN.length; j++) {
+                if (pdf[i + j] != BYTE_RANGE_TOKEN[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match && byteRangeArrayAt(pdf, i + BYTE_RANGE_TOKEN.length)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A signature /ByteRange is a direct array of four non-negative integers. */
+    private static boolean byteRangeArrayAt(byte[] pdf, int pos) {
+        pos = skipPdfSpace(pdf, pos);
+        if (pos >= pdf.length || pdf[pos] != '[') return false;
+        pos++;
+        for (int i = 0; i < 4; i++) {
+            pos = skipPdfSpace(pdf, pos);
+            if (pos >= pdf.length || pdf[pos] < '0' || pdf[pos] > '9') return false;
+            long value = 0;
+            while (pos < pdf.length && pdf[pos] >= '0' && pdf[pos] <= '9') {
+                value = value * 10 + (pdf[pos++] - '0');
+                if (value > Integer.MAX_VALUE) return false;
+            }
+        }
+        pos = skipPdfSpace(pdf, pos);
+        return pos < pdf.length && pdf[pos] == ']';
+    }
+
+    private static int skipPdfSpace(byte[] pdf, int pos) {
+        for (;;) {
+            while (pos < pdf.length
+                    && (pdf[pos] == ' ' || pdf[pos] == '\t' || pdf[pos] == '\r'
+                            || pdf[pos] == '\n' || pdf[pos] == '\f')) {
+                pos++;
+            }
+            if (pos >= pdf.length || pdf[pos] != '%') return pos;
+            while (pos < pdf.length && pdf[pos] != '\n' && pdf[pos] != '\r') pos++;
+        }
     }
 
     /**

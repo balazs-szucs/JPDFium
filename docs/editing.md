@@ -96,6 +96,10 @@ Sanitization requires the qpdf component. Without it, the save fails with `Redac
 
 Incremental save appends a new revision and leaves the original content recoverable in the file. JPDFium refuses it after content redaction with `RedactedSaveException`. Use `save` or `saveBytes`, which write a full file.
 
+### Incremental save on a signed document
+
+An incremental save appends a new revision. On a signed document that was modified after opening, that revision changes objects the existing signature covers. The signed bytes stay in the file and the signature digest still matches, but viewers that enforce the signature's certification or DocMDP permissions treat the signature as invalidated, so different viewers disagree about the result. JPDFium cannot verify signatures, so it cannot tell an allowed change from a forbidden one. It therefore refuses `saveBytesIncremental()` with `SignedSaveException` on a signed, modified document. An unmodified signed document is unaffected: the incremental save returns the open-time bytes. Unsigned signature fields, which carry no `/ByteRange` yet, do not trigger the refusal.
+
 ## Encryption and passwords
 
 Password-protected documents open through overloads that accept a password:
@@ -164,7 +168,7 @@ JPDFium does not create signatures, verify cryptographic signatures, or validate
 
 `signatureDetails`, `signatureRevisionCount`, and `PdfSignatures` provide the remaining read-only access.
 
-Whether an existing signature remains valid across a save is not determined by JPDFium. Because `save()` performs a full rewrite, verify signatures yourself after any save.
+Whether an existing signature remains valid across a save is not determined by JPDFium. Because `save()` performs a full rewrite, verify signatures yourself after any save. Incremental save is stricter: see [Incremental save on a signed document](#incremental-save-on-a-signed-document).
 
 ## Save semantics
 
