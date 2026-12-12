@@ -127,7 +127,7 @@ public final class PdfRepair {
         }
 
         byte[] qdf = PdfOptimizer.repair(input);
-        if (qdf != null) {
+        if (qdf != null && !stripsProtection(input, qdf)) {
             try (PdfDocument doc = PdfDocument.open(qdf)) {
                 if (doc.pageCount() > 0) {
                     return new RepairResult(RepairResult.Status.FIXED, qdf, inspect(input));
@@ -187,11 +187,51 @@ public final class PdfRepair {
             }
         }
 
+        if (coreResult.isUsable() && stripsProtection(inputBytes, coreResult.repairedPdf())) {
+            // Repair stages reconstruct trailers/xrefs from what they can scan. When the
+            // encryption reference itself is the damaged part, that reconstruction drops
+            // /Encrypt and presents ciphertext streams as an unencrypted document. Repair
+            // has no password to supply, so it must never convert a protected input into
+            // an unencrypted output; only an input that already opens with no password
+            // (empty user password) may legitimately come out unprotected.
+            return new RepairResult(RepairResult.Status.FAILED, null,
+                    "{\"error\":\"repair would strip password protection\"}");
+        }
+
         if (!writeDiagnostics) {
             return new RepairResult(coreResult.status(), coreResult.repairedPdf(), null);
         }
 
         return coreResult;
+    }
+
+    private static final byte[] ENCRYPT_TOKEN = "/Encrypt".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+
+    /**
+     * True when {@code repaired} dropped the {@code /Encrypt} entry that {@code input} carried
+     * and the input does not open passwordless (the empty-user case, where stripping protects
+     * nothing that was secret).
+     */
+    private static boolean stripsProtection(byte[] input, byte[] repaired) {
+        if (input == null || repaired == null) return false;
+        if (!contains(input, ENCRYPT_TOKEN) || contains(repaired, ENCRYPT_TOKEN)) return false;
+        try (PdfDocument probe = PdfDocument.open(input)) {
+            probe.pageCount();
+            return false;
+        } catch (Exception _) {
+            return true;
+        }
+    }
+
+    private static boolean contains(byte[] haystack, byte[] token) {
+        outer:
+        for (int i = 0; i + token.length <= haystack.length; i++) {
+            for (int j = 0; j < token.length; j++) {
+                if (haystack[i + j] != token[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
     }
 
     /**

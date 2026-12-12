@@ -149,7 +149,9 @@ public final class PdfSecurity {
      * @param userPassword  user password required to open/view
      * @param ownerPassword owner password required to edit permissions
      * @param permissions   permission flags
-     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R5)
+     * @param keyLength     256 for AES-256 (R6). Any other value selects the native bridge's
+     *                      R5 parameter set, still AES-256, with the R5 KDF, so this entry
+     *                      point cannot write AES-128 (R4) despite the parameter name
      * @throws IOException on I/O error
      */
     public static void encrypt(Path input, Path output, String userPassword, String ownerPassword, int permissions, int keyLength) throws IOException {
@@ -187,7 +189,9 @@ public final class PdfSecurity {
      * @param userPassword  user password required to open/view
      * @param ownerPassword owner password required to edit permissions
      * @param permissions   permission flags
-     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R5)
+     * @param keyLength     256 for AES-256 (R6). Any other value selects the native bridge's
+     *                      R5 parameter set, still AES-256, with the R5 KDF, so this entry
+     *                      point cannot write AES-128 (R4) despite the parameter name
      * @return encrypted PDF bytes, or {@code null} on failure
      */
     public static byte[] encryptBytes(byte[] input, String userPassword, String ownerPassword, int permissions, int keyLength) {

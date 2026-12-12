@@ -1628,7 +1628,22 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Get the document's permission flags.
+     * Returns the permission bits effective for the password class that opened this
+     * document (PDFium {@code FPDF_GetDocPermissions} semantics), not necessarily the
+     * raw {@code /P} word stored in the file:
+     *
+     * <ul>
+     *   <li>unencrypted: {@code -1} (every bit set);</li>
+     *   <li>opened with the user password, or with no password where the user password
+     *       is empty: the raw {@code /P} word;</li>
+     *   <li>opened with the owner password: {@code -4} (every permission bit granted,
+     *       the two reserved low bits clear), check {@code PdfEncryption.isOwnerUnlocked}
+     *       to tell this case apart instead of reading {@code -4} as the stored {@code /P}.</li>
+     * </ul>
+     *
+     * <p>Permission bits are advisory: this library does not enforce them on behalf of
+     * the application, so an owner- or user-opened document reports what it reports here
+     * regardless of the operations the caller then performs.
      */
     public long permissions() {
         ensureOpen();
@@ -1639,11 +1654,12 @@ public final class PdfDocument implements AutoCloseable {
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
         }
-        return 0L;
+        return -1L;
     }
 
     /**
-     * Returns the security handler revision, or 0 if the document is not encrypted.
+     * Returns the security handler revision ({@code /R}), or {@code -1} if the document
+     * is not encrypted.
      */
     public int securityHandlerRevision() {
         ensureOpen();
@@ -1654,7 +1670,7 @@ public final class PdfDocument implements AutoCloseable {
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
         }
-        return 0;
+        return -1;
     }
 
     /**

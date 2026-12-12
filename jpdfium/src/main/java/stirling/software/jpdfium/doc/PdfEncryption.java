@@ -124,7 +124,9 @@ public final class PdfEncryption {
      * @param output        path for the encrypted output PDF
      * @param userPassword  password required to open the document (empty string = no password to open)
      * @param ownerPassword password to control permissions
-     * @param keyLength     encryption key length: 128 or 256 (AES-128 or AES-256)
+     * @param keyLength     256 for AES-256 (R6); any other value currently selects the native
+     *                      bridge's R5 parameter set (still AES-256), not AES-128, see
+     *                      {@link PdfSecurity#encrypt(Path, Path, String, String, int, int)}
      */
     public static void encrypt(Path input, Path output,
                                 String userPassword, String ownerPassword, int keyLength) {
@@ -177,7 +179,9 @@ public final class PdfEncryption {
     }
 
     /**
-     * Get the document permissions bitmask.
+     * Get the permission bits effective for the password class that opened the document
+     * (raw {@code /P} for user/empty opens, all-granted for owner opens, {@code -1} when
+     * unencrypted). See {@link stirling.software.jpdfium.PdfDocument#permissions()}.
      */
     public static long permissions(MemorySegment rawDoc) {
         return PdfMetadata.of(rawDoc).permissions();
