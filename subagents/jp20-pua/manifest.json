@@ -1,0 +1,50 @@
+{
+ "jp20-control-h.pdf": {
+  "expected": "日本語のテキストです\\nHello World",
+  "mode": "correct",
+  "verticalEnc": false,
+  "bytes": 30964
+ },
+ "jp20-pua-tounicode.pdf": {
+  "expected": "日本語のテキストです",
+  "mode": "pua",
+  "verticalEnc": false,
+  "bytes": 30697
+ },
+ "jp20-no-tounicode.pdf": {
+  "expected": "日本語のテキストです",
+  "mode": "none",
+  "verticalEnc": false,
+  "bytes": 30145
+ },
+ "jp20-partial-tounicode.pdf": {
+  "expected": "日本語のテキストです",
+  "mode": "partial",
+  "verticalEnc": false,
+  "bytes": 30709
+ },
+ "jp20-vertical-h.pdf": {
+  "expected": "縦書きのテスト123",
+  "mode": "correct",
+  "verticalEnc": false,
+  "bytes": 31002
+ },
+ "jp20-vertical-v.pdf": {
+  "expected": "縦書きのテスト123",
+  "mode": "correct",
+  "verticalEnc": true,
+  "bytes": 31002
+ },
+ "jp20-rotated-cjk.pdf": {
+  "expected": "日本語のテキストです",
+  "mode": "correct",
+  "verticalEnc": false,
+  "bytes": 30730
+ },
+ "jp20-mongolian-v.pdf": {
+  "expected": "ᠮᠣᠩᠭᠣᠯᠪᠢᠴᠢᠭ",
+  "mode": "correct",
+  "verticalEnc": true,
+  "bytes": 5309
+ }
+}

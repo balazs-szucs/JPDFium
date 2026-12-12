@@ -2,7 +2,12 @@ package stirling.software.jpdfium.text;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
 
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,6 +36,8 @@ import java.util.List;
  */
 public final class PdfTextExtractor {
 
+    private static final int PACKED_RECORD_BYTES = 32;
+
     private PdfTextExtractor() {}
 
     /**
@@ -42,8 +49,10 @@ public final class PdfTextExtractor {
      */
     public static PageText extractPage(PdfDocument doc, int pageIndex) {
         try (PdfPage page = doc.page(pageIndex)) {
-            String json = page.extractTextJson();
-            List<TextChar> chars = parseCharsJson(json);
+            byte[] packed = page.extractTextCharsPacked();
+            List<TextChar> chars = packed != null
+                    ? parseCharsPacked(packed)
+                    : parseCharsJson(page.extractTextJson());
             List<TextLine> lines = buildLines(chars);
             return new PageText(pageIndex, lines, chars);
         }
@@ -61,6 +70,71 @@ public final class PdfTextExtractor {
             results.add(extractPage(doc, i));
         }
         return results;
+    }
+
+    /**
+     * Extracts every page, then strips running heads/feet (repeated
+     * header/footer furniture) via {@link RunningHeadDetector}. Opt-in only:
+     * {@link #extractAll} remains faithful and never removes lines. Page size
+     * is taken from page 0, so this assumes a uniform page size.
+     */
+    public static List<PageText> extractAllWithoutRunningHeads(PdfDocument doc) {
+        List<PageText> pages = extractAll(doc);
+        if (pages.size() < 2) return pages;
+        try (PdfPage first = doc.page(0)) {
+            var size = first.size();
+            return RunningHeadDetector.strip(pages, size.width(), size.height());
+        } catch (RuntimeException _) {
+            return pages;
+        }
+    }
+
+    public static PageText extractPageWithUnicodeRecovery(PdfDocument doc, int pageIndex) {
+        PageText nativePage = extractPage(doc, pageIndex);
+        UnicodeRecovery recovery = recoveryFor(doc);
+        if (recovery == null) return nativePage;
+        try {
+            List<TextChar> recovered = recovery.recoverPage(pageIndex, nativePage.chars());
+            if (recovered == nativePage.chars()) return nativePage;
+            return new PageText(pageIndex, buildLines(recovered), recovered);
+        } catch (RuntimeException _) {
+            return nativePage;
+        }
+    }
+
+    public static List<PageText> extractAllWithUnicodeRecovery(PdfDocument doc) {
+        UnicodeRecovery recovery = recoveryFor(doc);
+        List<PageText> results = new ArrayList<>();
+        for (int i = 0; i < doc.pageCount(); i++) {
+            PageText nativePage = extractPage(doc, i);
+            if (recovery == null) {
+                results.add(nativePage);
+                continue;
+            }
+            try {
+                List<TextChar> recovered = recovery.recoverPage(i, nativePage.chars());
+                results.add(recovered == nativePage.chars()
+                        ? nativePage
+                        : new PageText(i, buildLines(recovered), recovered));
+            } catch (RuntimeException _) {
+                results.add(nativePage);
+            }
+        }
+        return results;
+    }
+
+    private static UnicodeRecovery recoveryFor(PdfDocument doc) {
+        try {
+            if (doc == null || doc.isContentModified() || doc.contentGeneration() != 0) return null;
+            byte[] bytes = doc.sourceBytes();
+            if (bytes == null && doc.sourcePath() != null) {
+                bytes = java.nio.file.Files.readAllBytes(doc.sourcePath());
+            }
+            if (bytes == null || bytes.length > 64 * 1024 * 1024) return null;
+            return UnicodeRecovery.parse(bytes);
+        } catch (Exception _) {
+            return null;
+        }
     }
 
     /**
@@ -85,6 +159,52 @@ public final class PdfTextExtractor {
      * handed to {@code Integer.parseInt}/{@code Float.parseFloat} as substrings.
      * Malformed objects are skipped wholesale.
      */
+    static List<TextChar> parseCharsPacked(byte[] packed) {
+        try {
+            return decodeCharsPacked(packed);
+        } catch (BufferUnderflowException | IllegalArgumentException | IndexOutOfBoundsException e) {
+            throw new JPDFiumException("malformed packed text characters", e);
+        }
+    }
+
+    private static List<TextChar> decodeCharsPacked(byte[] packed) {
+        ByteBuffer buf = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
+        int count = buf.getInt();
+        int fontCount = buf.getInt();
+        int recordsStart = buf.position();
+        long recordsEnd = recordsStart + (long) count * PACKED_RECORD_BYTES;
+        if (count < 0 || fontCount < 0 || recordsEnd > packed.length) {
+            throw new IllegalArgumentException("counts exceed the buffer");
+        }
+        buf.position((int) recordsEnd);
+        String[] fonts = new String[fontCount];
+        for (int f = 0; f < fontCount; f++) {
+            int len = buf.getInt();
+            if (len < 0 || len > buf.remaining()) {
+                throw new IllegalArgumentException("font name exceeds the buffer");
+            }
+            fonts[f] = new String(packed, buf.position(), len, StandardCharsets.UTF_8);
+            buf.position(buf.position() + len);
+        }
+        buf.position(recordsStart);
+        List<TextChar> chars = new ArrayList<>(count);
+        for (int c = 0; c < count; c++) {
+            int index = buf.getInt();
+            int unicode = buf.getInt();
+            float x = buf.getFloat();
+            float y = buf.getFloat();
+            float w = buf.getFloat();
+            float h = buf.getFloat();
+            float size = buf.getFloat();
+            int fontId = buf.getInt();
+            if (fontId < 0 || fontId >= fontCount) {
+                throw new IllegalArgumentException("font id " + fontId + " out of range");
+            }
+            chars.add(new TextChar(index, unicode, x, y, w, h, fonts[fontId], size));
+        }
+        return chars;
+    }
+
     static List<TextChar> parseCharsJson(String json) {
         if (json == null || json.isEmpty() || "[]".equals(json)) return new ArrayList<>();
         final int jsonLength = json.length();
@@ -188,32 +308,42 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
+        // The bridge can emit scientific notation, and "-0.x" lost its sign
+        // via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
+                    return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
             }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            int intPart = parseIntFast(s, start, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            return intPart >= 0 ? intPart + frac : intPart - frac;
-        } catch (NumberFormatException | IndexOutOfBoundsException | NullPointerException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
+        }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
             }
         }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {
@@ -261,22 +391,125 @@ public final class PdfTextExtractor {
 
         List<TextLine> lines = new ArrayList<>();
         List<TextChar> currentLineChars = new ArrayList<>();
+        TextChar lastTextChar = null;
+        boolean vertical = false;
         float currentLineY = characters.getFirst().y();
         float lineThreshold = characters.getFirst().height() * 0.5f;
 
         for (TextChar textChar : characters) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
-                lines.add(buildLine(currentLineChars));
+            if (currentLineChars.isEmpty()) {
+                currentLineChars.add(textChar);
+                if (!isSyntheticSeparator(textChar)) {
+                    lastTextChar = textChar;
+                    currentLineY = textChar.y();
+                    lineThreshold = textChar.height() * 0.5f;
+                }
+                continue;
+            }
+            if (vertical) {
+                if (isSyntheticSeparator(textChar)
+                        || (lastTextChar != null && followsVertically(lastTextChar, textChar, true))) {
+                    currentLineChars.add(textChar);
+                    if (!isSyntheticSeparator(textChar)) lastTextChar = textChar;
+                } else {
+                    emitLine(lines, currentLineChars, true);
+                    currentLineChars.clear();
+                    vertical = false;
+                    currentLineChars.add(textChar);
+                    if (!isSyntheticSeparator(textChar)) {
+                        lastTextChar = textChar;
+                        currentLineY = textChar.y();
+                        lineThreshold = textChar.height() * 0.5f;
+                    } else {
+                        lastTextChar = null;
+                    }
+                }
+                continue;
+            }
+            if (lastTextChar != null && followsVertically(lastTextChar, textChar, false)) {
+                vertical = true;
+                currentLineChars.add(textChar);
+                lastTextChar = textChar;
+                continue;
+            }
+            if (!isSyntheticSeparator(textChar) && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
+                emitLine(lines, currentLineChars, false);
                 currentLineChars.clear();
+                currentLineChars.add(textChar);
+                lastTextChar = textChar;
+                currentLineY = textChar.y();
                 lineThreshold = textChar.height() * 0.5f;
+                continue;
             }
             currentLineChars.add(textChar);
-            currentLineY = textChar.y();
+            if (!isSyntheticSeparator(textChar)) {
+                lastTextChar = textChar;
+                currentLineY = textChar.y();
+            }
         }
 
-        lines.add(buildLine(currentLineChars));
+        emitLine(lines, currentLineChars, vertical);
 
         return lines;
+    }
+
+    private static boolean isSyntheticSeparator(TextChar c) {
+        return (c.unicode() == '\n' || c.unicode() == '\r')
+                && (c.fontName() == null || c.fontName().isEmpty());
+    }
+
+    private static boolean followsVertically(TextChar prev, TextChar c, boolean established) {
+        float size = Math.max(prev.fontSize(), c.fontSize());
+        if (size <= 0 || prev.fontSize() <= 0 || c.fontSize() <= 0) return false;
+        if (Math.abs(c.fontSize() - prev.fontSize()) > 0.1f * size) return false;
+        if (!established && !(verticalCapable(prev.unicode()) && verticalCapable(c.unicode()))) return false;
+        float centerDx = Math.abs(c.x() + c.width() * 0.5f - (prev.x() + prev.width() * 0.5f));
+        float tolerance = established ? 0.4f : 0.2f;
+        if (centerDx >= tolerance * size) return false;
+        float centerStep = Math.abs(c.y() + c.height() * 0.5f - (prev.y() + prev.height() * 0.5f));
+        return centerStep > 0.7f * size && centerStep < 1.7f * size;
+    }
+
+    private static boolean verticalCapable(int cp) {
+        if (cp < 0x1100) return false;
+        Character.UnicodeScript script = Character.UnicodeScript.of(cp);
+        if (script == Character.UnicodeScript.HAN || script == Character.UnicodeScript.HIRAGANA
+                || script == Character.UnicodeScript.KATAKANA || script == Character.UnicodeScript.HANGUL
+                || script == Character.UnicodeScript.MONGOLIAN) {
+            return true;
+        }
+        Character.UnicodeBlock block = Character.UnicodeBlock.of(cp);
+        return block == Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION
+                || block == Character.UnicodeBlock.VERTICAL_FORMS
+                || block == Character.UnicodeBlock.CJK_COMPATIBILITY_FORMS
+                || block == Character.UnicodeBlock.HALFWIDTH_AND_FULLWIDTH_FORMS && cp < 0xFF61;
+    }
+
+    /** Emits one accumulated line */
+    private static void emitLine(List<TextLine> lines, List<TextChar> lineChars, boolean vertical) {
+        if (lineChars.isEmpty()) return;
+        if (!vertical) {
+            lines.add(buildLine(lineChars));
+            return;
+        }
+        long textCount = lineChars.stream().filter(c -> !isSyntheticSeparator(c)).count();
+        if (textCount >= 3) {
+            lines.add(buildLine(lineChars));
+            return;
+        }
+        List<TextChar> single = new ArrayList<>(1);
+        for (TextChar c : lineChars) {
+            if (isSyntheticSeparator(c) && !single.isEmpty()) {
+                single.add(c);
+                continue;
+            }
+            if (!single.isEmpty()) {
+                lines.add(buildLine(single));
+                single.clear();
+            }
+            single.add(c);
+        }
+        if (!single.isEmpty()) lines.add(buildLine(single));
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {
