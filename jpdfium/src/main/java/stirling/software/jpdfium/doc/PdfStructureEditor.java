@@ -15,51 +15,45 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Build and apply tagged structure trees for PDF/UA accessibility compliance.
+ * Record intended structure tags and export them as XML, not a tagged-structure writer.
  *
- * <p>Supports manual tagging via a fluent builder and automatic structure inference
- * from font sizes, text positions, and detected tables/images.
- *
- * <pre>{@code
- * try (PdfDocument doc = PdfDocument.open(path)) {
- *     // Manual tagging
- *     PdfStructureEditor.tag(doc)
- *         .setLanguage("en-US")
- *         .setTitle("Annual Report")
- *         .addHeading(0, new Rect(72, 700, 468, 30), 1, "Introduction")
- *         .addParagraph(0, new Rect(72, 600, 468, 80), "Body text...")
- *         .addFigure(0, new Rect(72, 400, 200, 150), "Chart showing growth")
- *         .apply();
- *
- *     // Auto-tag: infer structure from content
- *     TagResult result = PdfStructureEditor.autoTag(doc);
- *     System.out.println(result.summary());
- * }
- * }</pre>
+ * <p>Tags recorded via the builder can be serialised with {@link #toXml}. {@link Builder#apply()}
+ * and {@link #autoTag} write only invisible FREETEXT marker annotations whose {@code /Contents}
+ * carry {@code [STRUCT:<type>] …}; they create no {@code StructTreeRoot}, {@code ParentTree},
+ * marked content, or {@code MarkInfo}, and write neither the catalog {@code /Lang} nor a title.
+ * The saved file is therefore exactly as untagged as the input and is not PDF/UA (or PDF/A level-a)
+ * compliant, whatever the recorded tags say. Real tagging needs a structure-tree writer, which
+ * PDFium does not expose; use {@link PdfStructureTree} to read an existing tree.
  */
 public final class PdfStructureEditor {
 
     private PdfStructureEditor() {}
 
     /**
-     * Begin manually tagging a document.
+     * Begin recording intended tags for a document.
      *
      * @param doc the open PDF document
-     * @return a builder for adding structure tags
+     * @return a builder for adding tag entries (in memory; see {@link Builder#apply()})
+     * @deprecated {@code apply()} writes marker annotations only, not a structure tree; record tags
+     *     for {@link #toXml} export instead
      */
+    @Deprecated
     public static Builder tag(PdfDocument doc) {
         return new Builder(doc);
     }
 
     /**
-     * Automatically infer and apply structure tags from content analysis.
+     * Automatically infer intended tags from content and write marker annotations for them.
      *
      * <p>Uses font sizes for heading detection, table extractor for table regions,
-     * image extractor for figures, and remaining text for paragraphs.
+     * image extractor for figures, and remaining text for paragraphs. The counts returned
+     * are recorded markers, not structure elements: no structure tree is created.
      *
      * @param doc the open PDF document
-     * @return summary of what was tagged
+     * @return counts of the recorded markers
+     * @deprecated writes marker annotations only, not a structure tree; see the class docs
      */
+    @Deprecated
     public static TagResult autoTag(PdfDocument doc) {
         int headings = 0;
         int paragraphs = 0;
@@ -215,11 +209,11 @@ public final class PdfStructureEditor {
     }
 
     /**
-     * Result of auto-tagging.
+     * Counts of recorded tag markers. These are not structure elements in the saved file.
      */
     public record TagResult(int headings, int paragraphs, int tables, int figures, int lists) {
         public String summary() {
-            return String.format("Tagged: %d headings, %d paragraphs, %d tables, %d figures, %d lists",
+            return String.format("Recorded tag markers: %d headings, %d paragraphs, %d tables, %d figures, %d lists",
                     headings, paragraphs, tables, figures, lists);
         }
 
@@ -229,11 +223,10 @@ public final class PdfStructureEditor {
     }
 
     /**
-     * Fluent builder for manually tagging document structure.
+     * Fluent builder recording intended tags in memory.
      *
-     * <p>Tags are recorded in-memory and applied as custom metadata entries
-     * when {@link #apply()} is called. The structure tree is stored as
-     * document-level metadata using the standard StructTreeRoot pattern.
+     * <p>{@link #apply()} turns each entry into an invisible FREETEXT marker annotation;
+     * no structure tree, marked content, or document metadata is written.
      */
     public static final class Builder {
         private final PdfDocument doc;
@@ -286,11 +279,12 @@ public final class PdfStructureEditor {
         }
 
         /**
-         * Add a figure tag with alt text.
+         * Add a figure tag with intended alt text (stored only in the marker annotation
+         * contents and {@link #toXml} output; no Figure {@code /Alt} is written).
          *
          * @param pageIndex page number (0-based)
          * @param bounds    bounding rectangle
-         * @param altText   alternative text for accessibility
+         * @param altText   intended alternative text
          */
         public Builder addFigure(int pageIndex, Rect bounds, String altText) {
             tags.add(new TagEntry(pageIndex, "Figure", bounds, null, altText));
@@ -309,7 +303,8 @@ public final class PdfStructureEditor {
         }
 
         /**
-         * Add an artifact tag (decorative content, skipped in reading).
+         * Add an intended-artifact marker (recorded only; no marked content is written,
+         * so assistive technology does not skip the region).
          *
          * @param pageIndex page number (0-based)
          * @param bounds    bounding rectangle
@@ -320,7 +315,8 @@ public final class PdfStructureEditor {
         }
 
         /**
-         * Set the document language (e.g. "en-US").
+         * Record the intended document language (e.g. "en-US") for {@link #language()} and
+         * {@link PdfStructureEditor#toXml}. {@link #apply()} does not write catalog {@code /Lang}.
          */
         public Builder setLanguage(String lang) {
             this.language = lang;
@@ -328,7 +324,8 @@ public final class PdfStructureEditor {
         }
 
         /**
-         * Set the document title.
+         * Record the intended document title for {@link #title()} and
+         * {@link PdfStructureEditor#toXml}. {@link #apply()} does not write it to the file.
          */
         public Builder setTitle(String title) {
             this.title = title;
@@ -336,13 +333,15 @@ public final class PdfStructureEditor {
         }
 
         /**
-         * Apply all tags to the document.
+         * Write one invisible FREETEXT marker annotation per recorded tag.
          *
-         * <p>Creates invisible annotations with marked content to represent
-         * the structure tree. Each tag becomes a FREETEXT annotation with
-         * zero opacity positioned at the tag bounds, carrying the structure
-         * type and content in its properties.
+         * <p>Each marker sits at the tag bounds with zero opacity and carries
+         * {@code [STRUCT:<type>] text [ALT:…]} in {@code /Contents}. No structure tree,
+         * marked content, {@code /Lang}, or title is written: the document stays untagged.
+         *
+         * @deprecated marker annotations are not tagged structure; see the class docs
          */
+        @Deprecated
         public void apply() {
             for (TagEntry tag : tags) {
                 if (tag.pageIndex < 0 || tag.pageIndex >= doc.pageCount()) continue;
@@ -359,9 +358,7 @@ public final class PdfStructureEditor {
                 }
             }
 
-            // Set document-level metadata if provided
-            // Structure metadata stored as custom metadata via the existing API
-            // Title and language are standard PDF document properties
+            // Language/title are intentionally not written: apply() emits markers only.
         }
 
         private static String buildContents(TagEntry tag) {

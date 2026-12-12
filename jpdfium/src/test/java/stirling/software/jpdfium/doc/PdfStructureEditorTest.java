@@ -3,10 +3,12 @@ package stirling.software.jpdfium.doc;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.NativeLoader;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -19,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Tests for PdfStructureEditor manual tagging and auto-tagging.
  */
+@SuppressWarnings("deprecation") // exercises the deprecated marker-writing entry points deliberately
 class PdfStructureEditorTest {
 
     @BeforeAll
@@ -136,6 +139,47 @@ class PdfStructureEditorTest {
             assertNotNull(result.summary());
         } finally {
             Files.deleteIfExists(input);
+        }
+    }
+
+    /**
+     * Pins the honest contract of {@code apply()}: it writes invisible FREETEXT marker
+     * annotations only. No structure tree, MarkInfo, catalog language, or title reaches
+     * the file, so the output must never be described as tagged or PDF/UA compliant.
+     */
+    @Test
+    void applyWritesMarkerAnnotationsNotAStructureTree() throws Exception {
+        Path input = loadResource("/pdfs/general/minimal.pdf");
+        Path out = Files.createTempFile("structure-markers-", ".pdf");
+        try {
+            String inputText = new String(Files.readAllBytes(input), StandardCharsets.ISO_8859_1);
+            assertFalse(inputText.contains("StructTreeRoot"), "fixture premise: input is untagged");
+
+            try (PdfDocument doc = PdfDocument.open(input)) {
+                PdfStructureEditor.tag(doc)
+                        .setLanguage("en-US")
+                        .setTitle("Honest Title XYZ")
+                        .addHeading(0, Rect.of(72, 700, 468, 30), 1, "Introduction")
+                        .addFigure(0, Rect.of(72, 400, 200, 150), "Test figure")
+                        .apply();
+                doc.save(out);
+            }
+
+            String saved = new String(Files.readAllBytes(out), StandardCharsets.ISO_8859_1);
+            assertTrue(saved.contains("[STRUCT:H1]"), "marker annotation contents are written");
+            assertFalse(saved.contains("StructTreeRoot"), "no structure tree root is written");
+            assertFalse(saved.contains("/MarkInfo"), "no MarkInfo is written");
+            assertFalse(saved.contains("Honest Title XYZ"), "setTitle is not written to the file");
+            assertFalse(saved.contains("/Lang"), "setLanguage is not written to the catalog");
+
+            try (PdfDocument doc = PdfDocument.open(out); PdfPage page = doc.page(0)) {
+                assertTrue(PdfStructureTree.get(page.rawHandle()).isEmpty(),
+                        "no readable structure tree after apply()");
+                assertFalse(DocInfo.analyze(doc, 0).isTagged(), "document still reports untagged");
+            }
+        } finally {
+            Files.deleteIfExists(input);
+            Files.deleteIfExists(out);
         }
     }
 

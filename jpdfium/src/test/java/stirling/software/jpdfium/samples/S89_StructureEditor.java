@@ -16,13 +16,15 @@ import java.util.List;
 /**
  * SAMPLE 89 - Structure Tree Editor (Auto-Tagging &amp; Manual Tagging).
  *
- * <p>Demonstrates PDF/UA accessibility compliance by adding tagged structure
- * elements to documents. Shows both manual tagging with the builder API and
- * automatic structure inference from font sizes, tables, and images.
+ * <p>Records intended structure tags with the builder API and automatic inference
+ * from font sizes, tables, and images, and exports them to XML. Applying the tags
+ * writes invisible marker annotations only, no structure tree is created, so the
+ * output is not PDF/UA compliant. Part 3 reads a real structure tree when present.
  *
  * <p><strong>VM Options required in IntelliJ:</strong>
  * {@code --enable-native-access=ALL-UNNAMED}
  */
+@SuppressWarnings("deprecation") // demonstrates the deprecated marker-writing entry points deliberately
 public class S89_StructureEditor {
 
     public static void main(String[] args) throws Exception {
