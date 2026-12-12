@@ -4,6 +4,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.model.ColorSpaceType;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.ImageObjBindings;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 
@@ -117,6 +118,20 @@ public final class PdfImageExtractor {
             ColorSpaceType colorSpace = ColorSpaceType.UNKNOWN;
             byte[] decodedBytes = null;
             byte[] rawBytes = null;
+
+            // Declared-size gate first: FPDFImageObj_GetRenderedBitmap decodes at the image's declared dimensions, so a dimension lie (e.g. 200000x200000 with a tiny stream) allocates gigabytes before any Java check could run. Metadata is free to read. An image past the render ceiling is left out, as images with no valid dimensions already are below.
+            try {
+                MemorySegment metaSeg = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
+                int metaOk = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, metaSeg);
+                if (metaOk != 0) {
+                    int declaredW = metaSeg.get(ValueLayout.JAVA_INT, 0);
+                    int declaredH = metaSeg.get(ValueLayout.JAVA_INT, 4);
+                    long cap = JpdfiumLib.renderPixelCap();
+                    if (declaredW > 0 && declaredH > 0 && declaredW > cap / declaredH) {
+                        return null;
+                    }
+                }
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
             // Primary method: use FPDFImageObj_GetRenderedBitmap for reliable pixel extraction
             try {
