@@ -6,6 +6,13 @@ public class JPDFiumException extends RuntimeException {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    public static final int NOT_FOUND = -4;
+
+    /** True when the requested feature is not available in this native bridge build. */
+    public boolean isNotFound() {
+        return nativeCode == NOT_FOUND;
+    }
+
     /** Native code {@code JPDFIUM_ERR_REDACTED_SAVE} (-5). */
     public static final int REDACTED_SAVE = -5;
 
@@ -43,6 +50,11 @@ public class JPDFiumException extends RuntimeException {
 
     public JPDFiumException(String msg, int nativeCode) {
         super(msg);
+        this.nativeCode = nativeCode;
+    }
+
+    public JPDFiumException(String msg, Throwable cause, int nativeCode) {
+        super(msg, cause);
         this.nativeCode = nativeCode;
     }
 
