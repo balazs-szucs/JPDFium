@@ -137,7 +137,7 @@ public final class PdfFormReader {
 
                 Rect rect = getAnnotRect(annot);
                 fields.add(new FormField(pageIndex, name, fieldType, value, exportValue,
-                        checked, readOnly, required, tooltip, options, selectedIndices, rect));
+                        checked, readOnly, required, tooltip, options, selectedIndices, rect, flags));
             } finally {
                 try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
                 catch (Throwable t) { NativeRuntime.rethrowFatal(t); }

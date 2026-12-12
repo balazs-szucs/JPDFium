@@ -876,6 +876,12 @@ public final class QpdfLib {
         if (!isSupported() || inputs == null || inputs.isEmpty()) {
             return null;
         }
+        for (int i = 0; i < inputs.size(); i++) {
+            byte[] in = inputs.get(i);
+            if (in == null || in.length == 0) {
+                throw new IllegalArgumentException("merge input " + i + " is null or empty");
+            }
+        }
         Semaphore held = acquireSlotOrThrow("merge");
         try (QpdfCall call = new QpdfCall()) {
             int count = inputs.size();
@@ -885,8 +891,8 @@ public final class QpdfLib {
             for (int i = 0; i < count; i++) {
                 byte[] inputBytes = inputs.get(i);
                 if (inputBytes == null || inputBytes.length == 0) {
-                    inputsArraySeg.setAtIndex(ADDRESS, i, MemorySegment.NULL);
-                    lensArraySeg.setAtIndex(JAVA_LONG, i, 0L);
+                    throw new IllegalArgumentException(
+                            "merge input " + i + " is null or empty");
                 } else {
                     MemorySegment buf = call.copyBytes(inputBytes);
                     inputsArraySeg.setAtIndex(ADDRESS, i, buf);
@@ -1131,6 +1137,7 @@ public final class QpdfLib {
                 || pageIndices == null || pageIndices.length == 0) {
             return false;
         }
+        validatePageIndices(pageIndices);
         Semaphore held = null;
         try {
             held = acquireSlot();
@@ -1210,10 +1217,26 @@ public final class QpdfLib {
         }
     }
 
+    private static void validatePageIndices(int[] pageIndices) {
+        for (int idx : pageIndices) {
+            if (idx < 0) {
+                throw new IllegalArgumentException("page index must be >= 0: " + idx);
+            }
+        }
+    }
+
+    private static void validateKeyLength(int keyLength) {
+        if (keyLength != 128 && keyLength != 256) {
+            throw new IllegalArgumentException(
+                    "key length must be 128 or 256: " + keyLength);
+        }
+    }
+
     public static byte[] extractPages(byte[] input, int[] pageIndices) {
         if (!isSupported() || input == null || input.length == 0 || pageIndices == null || pageIndices.length == 0) {
             return null;
         }
+        validatePageIndices(pageIndices);
         Semaphore held = acquireSlotOrThrow("page extraction");
         try (QpdfCall call = new QpdfCall()) {
             MemorySegment inputSeg = call.copyBytes(input);
@@ -1248,6 +1271,7 @@ public final class QpdfLib {
         if (!isSupported() || input == null || input.length == 0) {
             return null;
         }
+        validateKeyLength(keyLength);
         Semaphore held = acquireSlotOrThrow("encryption");
         try (QpdfCall call = new QpdfCall()) {
             MemorySegment inputSeg = call.copyBytes(input);
@@ -1339,6 +1363,7 @@ public final class QpdfLib {
     /** File-backed encrypt; same staging contract as sanitize. */
     public static boolean encryptToFile(Path input, Path output, String userPassword,
             String ownerPassword, int permissions, int keyLength, long maxBytes) {
+        validateKeyLength(keyLength);
         if (ENCRYPT_FILE_HANDLE == null || input == null || output == null) return false;
         if (!Files.isReadable(input)) return false;
         Semaphore held = null;
