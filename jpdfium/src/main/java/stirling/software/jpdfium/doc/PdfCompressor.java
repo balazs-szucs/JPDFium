@@ -87,6 +87,7 @@ public final class PdfCompressor {
     // must not be able to exhaust the heap.
     private static final int MAX_XMP_BYTES = 4 << 20;
     private static final byte[] FILTER_KEY = "/Filter".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] LENGTH_KEY = "/Length".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] FLATE_FILTER = "/FlateDecode".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] STREAM_KEY = "stream".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] ENDSTREAM_KEY = "endstream".getBytes(StandardCharsets.US_ASCII);
@@ -656,7 +657,8 @@ public final class PdfCompressor {
             return null;
         }
         int q = skipWs(pdf, (int) b[1]);
-        if (q < pdf.length && pdf[q] == 'R') {
+        if (q < pdf.length && pdf[q] == 'R'
+                && a[0] <= Integer.MAX_VALUE && b[0] <= Integer.MAX_VALUE) {
             return new int[] {(int) a[0], (int) b[0]};
         }
         return null;
@@ -682,7 +684,18 @@ public final class PdfCompressor {
                             if (dataStart < pdf.length && pdf[dataStart] == '\n') {
                                 dataStart++;
                             }
-                            int end = indexOf(pdf, ENDSTREAM_KEY, dataStart);
+                            // Stream framing must honour a direct /Length: the
+                            // payload itself may contain the bytes "endstream"
+                            // (stored Flate blocks, uncompressed text), and the
+                            // first such occurrence is not the terminator. The
+                            // Length end is only trusted when it lands on the
+                            // endstream keyword (modulo the EOL the writer puts
+                            // before it); otherwise fall back to scanning, which
+                            // also covers indirect /Length references.
+                            int end = lengthDelimitedEnd(pdf, dictStart, dictEnd + 2, dataStart);
+                            if (end < 0) {
+                                end = indexOf(pdf, ENDSTREAM_KEY, dataStart);
+                            }
                             if (end < 0) {
                                 return null;
                             }
@@ -698,6 +711,44 @@ public final class PdfCompressor {
         return null;
     }
 
+    // End offset implied by a direct integer /Length in the stream dictionary
+    // at [dictStart, dictEnd), if that end lands on the endstream keyword;
+    // -1 when the dictionary has no usable direct /Length (absent, indirect
+    // reference, overflowing, out of file, or misaligned).
+    private static int lengthDelimitedEnd(byte[] pdf, int dictStart, int dictEnd, int dataStart) {
+        int at = indexOf(pdf, LENGTH_KEY, dictStart);
+        while (at >= 0 && at + LENGTH_KEY.length <= dictEnd) {
+            int after = at + LENGTH_KEY.length;
+            // "/Length1" and friends are different keys, not the stream length.
+            if (after < dictEnd && isNameChar(pdf[after])) {
+                at = indexOf(pdf, LENGTH_KEY, at + 1);
+                continue;
+            }
+            if (indirectRef(pdf, after) != null) {
+                return -1; // indirect /Length: caller falls back to scanning
+            }
+            long[] len = readInt(pdf, after);
+            if (len == null || len[0] > Integer.MAX_VALUE
+                    || len[0] > pdf.length - dataStart) {
+                return -1;
+            }
+            int end = dataStart + (int) len[0];
+            if (startsWith(pdf, end, ENDSTREAM_KEY)
+                    || (end < pdf.length && pdf[end] == '\n' && startsWith(pdf, end + 1, ENDSTREAM_KEY))
+                    || (end + 1 < pdf.length && pdf[end] == '\r' && pdf[end + 1] == '\n'
+                            && startsWith(pdf, end + 2, ENDSTREAM_KEY))
+                    || (end < pdf.length && pdf[end] == '\r' && startsWith(pdf, end + 1, ENDSTREAM_KEY))) {
+                return end;
+            }
+            return -1;
+        }
+        return -1;
+    }
+
+    private static boolean isNameChar(byte b) {
+        return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9');
+    }
+
     // Reads a non-negative integer starting at or after p; returns {value, next}.
     private static long[] readInt(byte[] pdf, int p) {
         int q = skipWs(pdf, p);
@@ -706,7 +757,13 @@ public final class PdfCompressor {
         }
         long v = 0;
         while (q < pdf.length && pdf[q] >= '0' && pdf[q] <= '9') {
-            v = v * 10 + (pdf[q] - '0');
+            int digit = pdf[q] - '0';
+            // An overflowing digit run (e.g. 99999999999999999999) must not
+            // wrap onto an unrelated object/length: reject the token instead.
+            if (v > (Long.MAX_VALUE - digit) / 10) {
+                return null;
+            }
+            v = v * 10 + digit;
             q++;
         }
         return new long[] {v, q};
