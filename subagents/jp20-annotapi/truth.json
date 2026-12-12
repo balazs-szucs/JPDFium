@@ -1,0 +1,785 @@
+[
+  {
+    "subtype": "Text",
+    "rect": [
+      36,
+      700,
+      86,
+      725
+    ],
+    "contents": "contents-Text",
+    "title": "author-Text",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.0,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Text",
+    "nm": "nm-Text",
+    "ap": true
+  },
+  {
+    "subtype": "Link",
+    "rect": [
+      176,
+      700,
+      226,
+      725
+    ],
+    "contents": "contents-Link",
+    "title": "author-Link",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.01,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Link",
+    "nm": "nm-Link",
+    "ap": false
+  },
+  {
+    "subtype": "FreeText",
+    "rect": [
+      316,
+      700,
+      366,
+      725
+    ],
+    "contents": "contents-FreeText",
+    "title": "author-FreeText",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.02,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-FreeText",
+    "nm": "nm-FreeText",
+    "ap": true
+  },
+  {
+    "subtype": "Line",
+    "rect": [
+      456,
+      700,
+      506,
+      725
+    ],
+    "contents": "contents-Line",
+    "title": "author-Line",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.03,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Line",
+    "nm": "nm-Line",
+    "ap": false
+  },
+  {
+    "subtype": "Square",
+    "rect": [
+      36,
+      610,
+      86,
+      635
+    ],
+    "contents": "contents-Square",
+    "title": "author-Square",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.04,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Square",
+    "nm": "nm-Square",
+    "ap": true
+  },
+  {
+    "subtype": "Circle",
+    "rect": [
+      176,
+      610,
+      226,
+      635
+    ],
+    "contents": "contents-Circle",
+    "title": "author-Circle",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.05,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Circle",
+    "nm": "nm-Circle",
+    "ap": true
+  },
+  {
+    "subtype": "Polygon",
+    "rect": [
+      316,
+      610,
+      366,
+      635
+    ],
+    "contents": "contents-Polygon",
+    "title": "author-Polygon",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.06,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Polygon",
+    "nm": "nm-Polygon",
+    "ap": false
+  },
+  {
+    "subtype": "PolyLine",
+    "rect": [
+      456,
+      610,
+      506,
+      635
+    ],
+    "contents": "contents-PolyLine",
+    "title": "author-PolyLine",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.07,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-PolyLine",
+    "nm": "nm-PolyLine",
+    "ap": false
+  },
+  {
+    "subtype": "Highlight",
+    "rect": [
+      36,
+      520,
+      86,
+      545
+    ],
+    "contents": "contents-Highlight",
+    "title": "author-Highlight",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.08,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Highlight",
+    "nm": "nm-Highlight",
+    "ap": false
+  },
+  {
+    "subtype": "Underline",
+    "rect": [
+      176,
+      520,
+      226,
+      545
+    ],
+    "contents": "contents-Underline",
+    "title": "author-Underline",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.09,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Underline",
+    "nm": "nm-Underline",
+    "ap": false
+  },
+  {
+    "subtype": "Squiggly",
+    "rect": [
+      316,
+      520,
+      366,
+      545
+    ],
+    "contents": "contents-Squiggly",
+    "title": "author-Squiggly",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.1,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Squiggly",
+    "nm": "nm-Squiggly",
+    "ap": false
+  },
+  {
+    "subtype": "StrikeOut",
+    "rect": [
+      456,
+      520,
+      506,
+      545
+    ],
+    "contents": "contents-StrikeOut",
+    "title": "author-StrikeOut",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.11,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-StrikeOut",
+    "nm": "nm-StrikeOut",
+    "ap": false
+  },
+  {
+    "subtype": "Stamp",
+    "rect": [
+      36,
+      430,
+      86,
+      455
+    ],
+    "contents": "contents-Stamp",
+    "title": "author-Stamp",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.12,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Stamp",
+    "nm": "nm-Stamp",
+    "ap": true
+  },
+  {
+    "subtype": "Caret",
+    "rect": [
+      176,
+      430,
+      226,
+      455
+    ],
+    "contents": "contents-Caret",
+    "title": "author-Caret",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.13,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Caret",
+    "nm": "nm-Caret",
+    "ap": false
+  },
+  {
+    "subtype": "Ink",
+    "rect": [
+      316,
+      430,
+      366,
+      455
+    ],
+    "contents": "contents-Ink",
+    "title": "author-Ink",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.14,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Ink",
+    "nm": "nm-Ink",
+    "ap": false
+  },
+  {
+    "subtype": "Popup",
+    "rect": [
+      456,
+      430,
+      506,
+      455
+    ],
+    "contents": "contents-Popup",
+    "title": "author-Popup",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.15,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Popup",
+    "nm": "nm-Popup",
+    "ap": false
+  },
+  {
+    "subtype": "FileAttachment",
+    "rect": [
+      36,
+      340,
+      86,
+      365
+    ],
+    "contents": "contents-FileAttachment",
+    "title": "author-FileAttachment",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.16,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-FileAttachment",
+    "nm": "nm-FileAttachment",
+    "ap": false
+  },
+  {
+    "subtype": "Sound",
+    "rect": [
+      176,
+      340,
+      226,
+      365
+    ],
+    "contents": "contents-Sound",
+    "title": "author-Sound",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.17,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Sound",
+    "nm": "nm-Sound",
+    "ap": false
+  },
+  {
+    "subtype": "Movie",
+    "rect": [
+      316,
+      340,
+      366,
+      365
+    ],
+    "contents": "contents-Movie",
+    "title": "author-Movie",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.18,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Movie",
+    "nm": "nm-Movie",
+    "ap": false
+  },
+  {
+    "subtype": "Widget",
+    "rect": [
+      456,
+      340,
+      506,
+      365
+    ],
+    "contents": "contents-Widget",
+    "title": "field1",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.19,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Widget",
+    "nm": "nm-Widget",
+    "ap": false
+  },
+  {
+    "subtype": "Screen",
+    "rect": [
+      36,
+      250,
+      86,
+      275
+    ],
+    "contents": "contents-Screen",
+    "title": "author-Screen",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.2,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Screen",
+    "nm": "nm-Screen",
+    "ap": true
+  },
+  {
+    "subtype": "PrinterMark",
+    "rect": [
+      176,
+      250,
+      226,
+      275
+    ],
+    "contents": "contents-PrinterMark",
+    "title": "author-PrinterMark",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.21,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-PrinterMark",
+    "nm": "nm-PrinterMark",
+    "ap": false
+  },
+  {
+    "subtype": "TrapNet",
+    "rect": [
+      316,
+      250,
+      366,
+      275
+    ],
+    "contents": "contents-TrapNet",
+    "title": "author-TrapNet",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.22,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-TrapNet",
+    "nm": "nm-TrapNet",
+    "ap": false
+  },
+  {
+    "subtype": "Watermark",
+    "rect": [
+      456,
+      250,
+      506,
+      275
+    ],
+    "contents": "contents-Watermark",
+    "title": "author-Watermark",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.23,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Watermark",
+    "nm": "nm-Watermark",
+    "ap": false
+  },
+  {
+    "subtype": "3D",
+    "rect": [
+      36,
+      160,
+      86,
+      185
+    ],
+    "contents": "contents-3D",
+    "title": "author-3D",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.24,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-3D",
+    "nm": "nm-3D",
+    "ap": false
+  },
+  {
+    "subtype": "Redact",
+    "rect": [
+      176,
+      160,
+      226,
+      185
+    ],
+    "contents": "contents-Redact",
+    "title": "author-Redact",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.25,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Redact",
+    "nm": "nm-Redact",
+    "ap": false
+  },
+  {
+    "subtype": "Projection",
+    "rect": [
+      316,
+      160,
+      366,
+      185
+    ],
+    "contents": "contents-Projection",
+    "title": "author-Projection",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.26,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-Projection",
+    "nm": "nm-Projection",
+    "ap": true
+  },
+  {
+    "subtype": "RichMedia",
+    "rect": [
+      456,
+      160,
+      506,
+      185
+    ],
+    "contents": "contents-RichMedia",
+    "title": "author-RichMedia",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.27,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-RichMedia",
+    "nm": "nm-RichMedia",
+    "ap": true
+  },
+  {
+    "subtype": "XFAWidget",
+    "rect": [
+      36,
+      700,
+      86,
+      725
+    ],
+    "contents": "contents-XFAWidget",
+    "title": "author-XFAWidget",
+    "date": "D:20260101120000Z",
+    "flags": 4,
+    "color": [
+      0.28,
+      0.5,
+      0.25
+    ],
+    "border": [
+      0,
+      0,
+      2
+    ],
+    "ca": 0.5,
+    "subj": "subj-XFAWidget",
+    "nm": "nm-XFAWidget",
+    "ap": false
+  }
+]

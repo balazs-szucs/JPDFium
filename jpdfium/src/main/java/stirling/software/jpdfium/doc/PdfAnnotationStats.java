@@ -94,16 +94,12 @@ public final class PdfAnnotationStats {
                         AnnotationType type = a.type();
                         pageTypes.add(type);
                         byType.merge(type, 1, Integer::sum);
+                        a.title().ifPresent(author -> byAuthor.merge(author, 1, Integer::sum));
 
                         // Calculate area
                         Rect r = a.rect();
                         if (r != null) {
                             totalArea += Math.abs(r.width() * r.height());
-                        }
-
-                        // Author extraction from string values
-                        if (a.contents().isPresent()) {
-                            // Contents don't contain author; we'd need T key for author
                         }
                     }
 

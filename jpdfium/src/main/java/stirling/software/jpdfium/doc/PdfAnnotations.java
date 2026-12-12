@@ -4,6 +4,7 @@ import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.EmbedPdfAnnotationBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.AnnotationBindings;
+import stirling.software.jpdfium.panama.NativeRuntime;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -31,6 +32,8 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * }</pre>
  */
 public final class PdfAnnotations {
+
+    private static final int[] EMPTY_OBJECT_NUMBERS = new int[0];
 
     private PdfAnnotations() {}
 
@@ -131,14 +134,36 @@ public final class PdfAnnotations {
      * @param content the text to set
      */
     public static void setContents(MemorySegment page, int index, String content) {
+        setStringValue(page, index, AnnotationKeys.CONTENTS, content);
+    }
+
+    public static Optional<String> getStringValue(MemorySegment page, int index, String key) {
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            return getAnnotStringValue(annot, key);
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
+    public static void setStringValue(MemorySegment page, int index, String key, String value) {
         MemorySegment annot = openAnnot(page, index);
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment key = arena.allocateFrom(AnnotationKeys.CONTENTS);
-            MemorySegment value = FfmHelper.toWideString(arena, content);
+            MemorySegment keySeg = arena.allocateFrom(key);
+            MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
             try {
-                int ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, key, value);
+                int ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keySeg, valueSeg);
                 if (ok == 0) throw new JPDFiumException("FPDFAnnot_SetStringValue failed");
             } catch (Throwable t) { throw new JPDFiumException(t); }
+        } finally {
+            closeAnnot(annot);
+        }
+    }
+
+    public static boolean hasAppearance(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            return hasAppearance(annot, arena.allocateFrom(AnnotationKeys.AP));
         } finally {
             closeAnnot(annot);
         }
@@ -212,7 +237,7 @@ public final class PdfAnnotations {
      */
     public static int[] clipToRect(MemorySegment page, Rect crop) {
         int n = count(page);
-        if (n <= 0) return new int[0];
+        if (n <= 0) return EMPTY_OBJECT_NUMBERS;
         List<Integer> removed = new ArrayList<>();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
@@ -302,8 +327,83 @@ public final class PdfAnnotations {
         } catch (Throwable t) { throw new JPDFiumException(t); }
 
         Optional<String> contents = getAnnotStringValue(annot, AnnotationKeys.CONTENTS);
+        Optional<String> title = bestEffort(() -> getAnnotStringValue(annot, AnnotationKeys.TITLE));
+        Optional<String> modDate = bestEffort(() -> getAnnotStringValue(annot, AnnotationKeys.M));
+        Optional<String> subject = bestEffort(() -> getAnnotStringValue(annot, AnnotationKeys.SUBJ));
+        Optional<String> name = bestEffort(() -> getAnnotStringValue(annot, AnnotationKeys.NM));
+        Optional<int[]> color = bestEffort(() -> readColor(annot));
+        Optional<float[]> border = bestEffort(() -> readBorder(annot));
+        Optional<Float> opacity = bestEffort(() -> readOpacity(annot));
+        boolean hasAp = false;
+        try (Arena arena = Arena.ofConfined()) {
+            hasAp = hasAppearance(annot, arena.allocateFrom(AnnotationKeys.AP));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+        }
 
-        return new Annotation(index, AnnotationType.fromCode(subtypeCode), rect, flags, contents);
+        return new Annotation(index, AnnotationType.fromCode(subtypeCode), rect, flags, contents,
+                title, modDate, subject, name, color, border, opacity, hasAp);
+    }
+
+    private interface AnnotRead<T> {
+        T read() throws Throwable;
+    }
+
+    private static <T> Optional<T> bestEffort(AnnotRead<Optional<T>> read) {
+        try {
+            Optional<T> result = read.read();
+            return result == null ? Optional.empty() : result;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<int[]> readColor(MemorySegment annot) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment r = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment g = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment b = arena.allocate(ValueLayout.JAVA_INT);
+            if (EmbedPdfAnnotationBindings.EPDFAnnot_GetColor != null) {
+                int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetColor.invokeExact(annot, 0, r, g, b);
+                if (ok != 0) return Optional.of(new int[] {
+                        r.get(ValueLayout.JAVA_INT, 0),
+                        g.get(ValueLayout.JAVA_INT, 0),
+                        b.get(ValueLayout.JAVA_INT, 0) });
+            }
+            MemorySegment a = arena.allocate(ValueLayout.JAVA_INT);
+            int ok = (int) AnnotationBindings.FPDFAnnot_GetColor.invokeExact(annot, 0, r, g, b, a);
+            if (ok == 0) return Optional.empty();
+            return Optional.of(new int[] {
+                    r.get(ValueLayout.JAVA_INT, 0),
+                    g.get(ValueLayout.JAVA_INT, 0),
+                    b.get(ValueLayout.JAVA_INT, 0) });
+        }
+    }
+
+    private static Optional<float[]> readBorder(MemorySegment annot) throws Throwable {
+        if (AnnotationBindings.FPDFAnnot_GetBorder == null) return Optional.empty();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment h = arena.allocate(ValueLayout.JAVA_FLOAT);
+            MemorySegment v = arena.allocate(ValueLayout.JAVA_FLOAT);
+            MemorySegment w = arena.allocate(ValueLayout.JAVA_FLOAT);
+            int ok = (int) AnnotationBindings.FPDFAnnot_GetBorder.invokeExact(annot, h, v, w);
+            if (ok == 0) return Optional.empty();
+            return Optional.of(new float[] {
+                    h.get(ValueLayout.JAVA_FLOAT, 0),
+                    v.get(ValueLayout.JAVA_FLOAT, 0),
+                    w.get(ValueLayout.JAVA_FLOAT, 0) });
+        }
+    }
+
+    private static Optional<Float> readOpacity(MemorySegment annot) throws Throwable {
+        if (EmbedPdfAnnotationBindings.EPDFAnnot_GetOpacity == null) return Optional.empty();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT);
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetOpacity.invokeExact(annot, buf);
+            if (ok == 0) return Optional.empty();
+            return Optional.of(buf.get(ValueLayout.JAVA_FLOAT, 0));
+        }
     }
 
     private static Rect getAnnotRect(MemorySegment annot) {

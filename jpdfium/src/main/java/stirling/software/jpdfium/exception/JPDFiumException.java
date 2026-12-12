@@ -6,6 +6,9 @@ public class JPDFiumException extends RuntimeException {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    /** Native code {@code JPDFIUM_ERR_NOT_FOUND} (-4): feature/symbol unavailable in this bridge build. */
+    public static final int NOT_FOUND = -4;
+
     /** Native code {@code JPDFIUM_ERR_REDACTED_SAVE} (-5). */
     public static final int REDACTED_SAVE = -5;
 
@@ -17,6 +20,12 @@ public class JPDFiumException extends RuntimeException {
 
     /** Native code {@code JPDFIUM_ERR_REDACT_UNVERIFIABLE} (-8). */
     public static final int REDACT_UNVERIFIABLE = -8;
+
+    /** Native code {@code JPDFIUM_ERR_CONTENT_MUTATED} (-10). */
+    public static final int CONTENT_MUTATED = -10;
+
+    /** Native code {@code JPDFIUM_ERR_ALLOC} (-12). */
+    public static final int ALLOC = -12;
 
     private final int nativeCode;
 
@@ -45,6 +54,11 @@ public class JPDFiumException extends RuntimeException {
         return nativeCode;
     }
 
+    /** True when the requested feature is not available in this native bridge build. */
+    public boolean isNotFound() {
+        return nativeCode == NOT_FOUND;
+    }
+
     /** True when an incremental save was refused after content redaction. */
     public boolean isRedactedSave() {
         return nativeCode == REDACTED_SAVE;
@@ -63,5 +77,10 @@ public class JPDFiumException extends RuntimeException {
     /** True when redaction could not run or could not be verified (no silent fallback). */
     public boolean isRedactUnverifiable() {
         return nativeCode == REDACT_UNVERIFIABLE;
+    }
+
+    /** True when the call modified native content before it failed. */
+    public boolean isContentMutated() {
+        return nativeCode == CONTENT_MUTATED;
     }
 }

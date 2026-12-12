@@ -36,8 +36,21 @@ public final class PdfAnnotationExporter {
             String type,
             float left, float bottom, float right, float top,
             String contents,
-            int r, int g, int b, int a
-    ) {}
+            int r, int g, int b, int a,
+            int flags,
+            String title,
+            String modDate
+    ) {
+        /** Backwards-compatible constructor without flags/title/date */
+        public AnnotationData(
+                int pageIndex,
+                String type,
+                float left, float bottom, float right, float top,
+                String contents,
+                int r, int g, int b, int a) {
+            this(pageIndex, type, left, bottom, right, top, contents, r, g, b, a, 0, null, null);
+        }
+    }
 
     /**
      * Export all annotations from a document as a list.
@@ -90,7 +103,10 @@ public final class PdfAnnotationExporter {
               .append(",").append(d.right()).append(",").append(d.top()).append("],");
             sb.append("\"contents\":\"").append(escapeJson(d.contents() != null ? d.contents() : "")).append("\",");
             sb.append("\"color\":[").append(d.r()).append(",").append(d.g())
-              .append(",").append(d.b()).append(",").append(d.a()).append("]");
+              .append(",").append(d.b()).append(",").append(d.a()).append("],");
+            sb.append("\"flags\":").append(d.flags()).append(",");
+            sb.append("\"title\":\"").append(escapeJson(d.title() != null ? d.title() : "")).append("\",");
+            sb.append("\"modDate\":\"").append(escapeJson(d.modDate() != null ? d.modDate() : "")).append("\"");
             sb.append("}");
             if (i < data.size() - 1) sb.append(",");
             sb.append("\n");
@@ -123,13 +139,12 @@ public final class PdfAnnotationExporter {
                 if (annot.equals(MemorySegment.NULL)) continue;
 
                 try {
-                    // Set rect
                     try (Arena arena = Arena.ofConfined()) {
                         MemorySegment rect = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
                         rect.set(ValueLayout.JAVA_FLOAT, 0, d.left());
-                        rect.set(ValueLayout.JAVA_FLOAT, 4, d.bottom());
+                        rect.set(ValueLayout.JAVA_FLOAT, 4, d.top());
                         rect.set(ValueLayout.JAVA_FLOAT, 8, d.right());
-                        rect.set(ValueLayout.JAVA_FLOAT, 12, d.top());
+                        rect.set(ValueLayout.JAVA_FLOAT, 12, d.bottom());
                         try {
                             int ok = (int) AnnotationBindings.FPDFAnnot_SetRect.invokeExact(annot, rect);
             if (ok == 0) {
@@ -146,6 +161,25 @@ public final class PdfAnnotationExporter {
                 throw new JPDFiumException("FPDFAnnot_SetColor failed");
             }
                     } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+
+                    try (Arena arena = Arena.ofConfined()) {
+                        if (d.contents() != null && !d.contents().isEmpty()) {
+                            setAnnotString(annot, arena, AnnotationKeys.CONTENTS, d.contents());
+                        }
+                        if (d.title() != null && !d.title().isEmpty()) {
+                            setAnnotString(annot, arena, AnnotationKeys.TITLE, d.title());
+                        }
+                        if (d.modDate() != null && !d.modDate().isEmpty()) {
+                            setAnnotString(annot, arena, AnnotationKeys.M, d.modDate());
+                        }
+                    } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+
+                    if (d.flags() != 0) {
+                        try {
+                            int ok = (int) AnnotationBindings.FPDFAnnot_SetFlags.invokeExact(annot, d.flags());
+                            if (ok == 0) throw new JPDFiumException("FPDFAnnot_SetFlags failed");
+                        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+                    }
 
                     created++;
                 } finally {
@@ -175,30 +209,57 @@ public final class PdfAnnotationExporter {
             } catch (Throwable t) { return null; }
 
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
-            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
+            float top = rect.get(ValueLayout.JAVA_FLOAT, 4);
             float right = rect.get(ValueLayout.JAVA_FLOAT, 8);
-            float top = rect.get(ValueLayout.JAVA_FLOAT, 12);
+            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 12);
 
-            // Get color
             MemorySegment r = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment g = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment b = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment a = arena.allocate(ValueLayout.JAVA_INT);
-            int ri = 0, gi = 0, bi = 0, ai = 255;
+            int ri = 0;
+            int gi = 0;
+            int bi = 0;
+            int ai = 255;
             try {
-                int ok = (int) AnnotationBindings.FPDFAnnot_GetColor.invokeExact(
+                boolean read = false;
+                if (stirling.software.jpdfium.panama.EmbedPdfAnnotationBindings.EPDFAnnot_GetColor != null) {
+                    int ok = (int) stirling.software.jpdfium.panama.EmbedPdfAnnotationBindings.EPDFAnnot_GetColor
+                            .invokeExact(annot, 0, r, g, b);
+                    read = ok != 0;
+                }
+                int okA = (int) AnnotationBindings.FPDFAnnot_GetColor.invokeExact(
                         annot, 0, r, g, b, a);
-                if (ok != 0) {
+                if (okA != 0) {
+                    ai = a.get(ValueLayout.JAVA_INT, 0);
+                    read = true;
+                }
+                if (read) {
                     ri = r.get(ValueLayout.JAVA_INT, 0);
                     gi = g.get(ValueLayout.JAVA_INT, 0);
                     bi = b.get(ValueLayout.JAVA_INT, 0);
-                    ai = a.get(ValueLayout.JAVA_INT, 0);
                 }
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
+            String contents = PdfAnnotations.getAnnotStringValue(annot, AnnotationKeys.CONTENTS).orElse(null);
+            String title = PdfAnnotations.getAnnotStringValue(annot, AnnotationKeys.TITLE).orElse(null);
+            String modDate = PdfAnnotations.getAnnotStringValue(annot, AnnotationKeys.M).orElse(null);
+            int flags = 0;
+            try {
+                flags = (int) AnnotationBindings.FPDFAnnot_GetFlags.invokeExact(annot);
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+
             return new AnnotationData(pageIndex, typeName, left, bottom, right, top,
-                    null, ri, gi, bi, ai);
+                    contents, ri, gi, bi, ai, flags, title, modDate);
         }
+    }
+
+    private static void setAnnotString(MemorySegment annot, Arena arena, String key, String value)
+            throws Throwable {
+        MemorySegment keySeg = arena.allocateFrom(key);
+        MemorySegment valueSeg = stirling.software.jpdfium.panama.FfmHelper.toWideString(arena, value);
+        int ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keySeg, valueSeg);
+        if (ok == 0) throw new JPDFiumException("FPDFAnnot_SetStringValue failed for " + key);
     }
 
     private static String escapeJson(String s) {
