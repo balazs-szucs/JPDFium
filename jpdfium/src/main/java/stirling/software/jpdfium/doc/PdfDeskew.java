@@ -78,7 +78,7 @@ public final class PdfDeskew {
             int bmpH = (int) (pageHeight * dpi / 72.0f);
             if (bmpW <= 10 || bmpH <= 10) return new DeskewResult(0, 0, false);
 
-            MemorySegment rawPage = page.rawHandle();
+            MemorySegment rawPage = page.rawHandleForRead();
             MemorySegment bitmap;
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
@@ -157,7 +157,14 @@ public final class PdfDeskew {
             return new DeskewResult(detection.angle(), detection.confidence(), false);
         }
 
-        applyRotation(doc, pageIndex, -detection.angle());
+        // Detection runs on the rendered bitmap (y grows downward), so its
+        // sign is opposite to PDF user space (y grows upward): a page the
+        // detector reports at -5 degrees is skewed +5 degrees in PDF terms
+        // and needs a -5 degree PDF rotation to straighten. Applying the
+        // negated angle here doubled the skew instead of cancelling it
+        // (verified synthetically: -3/+5 degree pages re-detected at
+        // +6/-8 degrees after correction).
+        applyRotation(doc, pageIndex, detection.angle());
         return new DeskewResult(detection.angle(), detection.confidence(), true);
     }
 
@@ -189,6 +196,20 @@ public final class PdfDeskew {
      */
     private static DeskewResult findSkewAngle(boolean[][] binary, int width, int height,
                                                 float maxAngle, float accuracy) {
+        // No ink (blank page) or all ink (solid page, e.g. a failed-scan black
+        // page) carries no orientation signal: every candidate angle scores
+        // the same, so the sweep tie-break would return an edge angle
+        // (~-/+maxAngle) at a bogus confidence. Report "no skew, no signal".
+        long ink = 0;
+        for (boolean[] row : binary) {
+            for (boolean pixel : row) {
+                if (pixel) ink++;
+            }
+        }
+        if (ink == 0 || ink == (long) width * height) {
+            return new DeskewResult(0, 0, false);
+        }
+
         // Coarse sweep
         float bestAngle = 0;
         double bestVariance = -1;
@@ -218,10 +239,16 @@ public final class PdfDeskew {
 
         bestAngle = (low + high) / 2f;
 
-        // Compute confidence as ratio of max variance to average variance
+        // Compute confidence as ratio of max variance to variance at 0 degrees.
+        // No variance anywhere means no orientation signal; confidence must be
+        // 0 (not 1.0) or deskew() would rotate blank/solid pages by the
+        // sweep tie-break angle.
         double finalVariance = projectionVariance(binary, width, height, bestAngle);
         double zeroVariance = projectionVariance(binary, width, height, 0);
-        float confidence = (zeroVariance > 0) ? (float) (finalVariance / zeroVariance) : 1.0f;
+        if (finalVariance <= 0 || zeroVariance <= 0) {
+            return new DeskewResult(0, 0, false);
+        }
+        float confidence = (float) (finalVariance / zeroVariance);
 
         return new DeskewResult(bestAngle, confidence, false);
     }
@@ -306,13 +333,18 @@ public final class PdfDeskew {
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
 
-            // Regenerate content
+            // Keep the failure check outside the try: rethrowFatal only rethrows
+            // Errors, so a throw inside would be swallowed and misreported.
+            int ok;
             try {
-                int ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage);
+                ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
+            }
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPage_GenerateContent failed");
             }
-            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
     }
 }
