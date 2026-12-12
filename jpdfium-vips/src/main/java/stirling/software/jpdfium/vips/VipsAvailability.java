@@ -1,7 +1,9 @@
 package stirling.software.jpdfium.vips;
 
+import app.photofox.vipsffm.VipsHelper;
 import stirling.software.jpdfium.panama.NativeLoader;
 
+import java.lang.foreign.Arena;
 import java.lang.reflect.InvocationTargetException;
 
 public final class VipsAvailability {
@@ -79,16 +81,17 @@ public final class VipsAvailability {
             vipsClass.getMethod("init").invoke(null);
             String version = "unknown";
             try {
-                Object v = vipsClass.getMethod("version").invoke(null);
-                if (v != null) version = v.toString();
-            } catch (Exception _) {
-                // Version method optional across libvips bindings
+                String v = VipsHelper.version_string();
+                if (v != null && !v.isBlank()) version = v;
+            } catch (Throwable _) {
             }
 
             // Save ops (encoding)
             boolean heifsave = probeOperation("heifsave");
             boolean jxlsave = probeOperation("jxlsave");
             boolean webpsave = probeOperation("webpsave");
+            boolean pngsave = probeOperation("pngsave");
+            boolean jpegsave = probeOperation("jpegsave");
             boolean tiffsave = probeOperation("tiffsave");
             boolean jp2ksave = probeOperation("jp2ksave");
 
@@ -102,7 +105,7 @@ public final class VipsAvailability {
             boolean jp2kload = probeOperation("jp2kload");
 
             return new State(true, platform, version,
-                    heifsave, jxlsave, webpsave, true, true, tiffsave, jp2ksave,
+                    heifsave, jxlsave, webpsave, pngsave, jpegsave, tiffsave, jp2ksave,
                     heifload, jxlload, webpload, pngload, jpegload, tiffload, jp2kload,
                     null);
         } catch (Throwable t) {
@@ -114,18 +117,10 @@ public final class VipsAvailability {
         }
     }
 
-    private static boolean probeOperation(String name) {
-        try {
-            Class<?> vipsClass = Class.forName("app.photofox.vipsffm.Vips");
-            try {
-                Object found = vipsClass.getMethod("typeFind", String.class, String.class)
-                        .invoke(null, "VipsOperation", name);
-                if (found instanceof Boolean b) return b;
-                if (found instanceof Long l) return l != 0;
-                return found != null;
-            } catch (NoSuchMethodException e) {
-                return true;
-            }
+    /** Whether libvips has an operation with this nickname */
+    static boolean probeOperation(String name) {
+        try (Arena arena = Arena.ofConfined()) {
+            return VipsHelper.type_find(arena, "VipsOperation", name) != 0;
         } catch (Throwable t) {
             return false;
         }
@@ -149,6 +144,7 @@ public final class VipsAvailability {
     static String installGuidance(String platform) {
         if (platform.contains("darwin")) return "brew install vips";
         if (platform.contains("linux")) return "apt install libvips-dev  or  dnf install vips-devel";
+        if (platform.contains("freebsd")) return "pkg install vips";
         if (platform.contains("windows")) return "download libvips Windows binaries from https://github.com/libvips/build-win64-mxe/releases";
         return "install libvips (https://www.libvips.org/install.html)";
     }
