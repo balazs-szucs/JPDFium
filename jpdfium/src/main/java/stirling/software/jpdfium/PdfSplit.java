@@ -260,6 +260,13 @@ public final class PdfSplit {
 
         List<Integer> sortedIndices = new ArrayList<>(indices);
         Collections.sort(sortedIndices);
+        int totalPages = doc.pageCount();
+        for (int index : sortedIndices) {
+            if (index < 0 || index >= totalPages) {
+                throw new IllegalArgumentException(
+                        "Invalid page index %d for document with %d pages".formatted(index, totalPages));
+            }
+        }
         int[] pageIndices = sortedIndices.stream().mapToInt(Integer::intValue).toArray();
 
         List<Bookmark> sourceBookmarks = doc.bookmarks();
@@ -516,6 +523,17 @@ public final class PdfSplit {
         if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isExtractRangesFilesSupported()) {
             written = Math.max(0, QpdfLib.extractRangesToFiles(
                     input, firstPages, lastPages, outputs, options.durable()));
+            if (written == ranges.size()) {
+                for (int i = 0; i < ranges.size() && written == ranges.size(); i++) {
+                    int[] indices = new int[lastPages[i] - firstPages[i] + 1];
+                    for (int p = 0; p < indices.length; p++) {
+                        indices[p] = firstPages[i] + p;
+                    }
+                    if (!PdfMerge.extractRendersMatch(input, indices, outputs.get(i))) {
+                        written = 0;
+                    }
+                }
+            }
         }
         for (int i = written; i < ranges.size(); i++) {
             extractPageRangeToFile(input, firstPages[i], lastPages[i], outputs.get(i), options);
@@ -567,10 +585,23 @@ public final class PdfSplit {
         } catch (IOException _) {
             return false;
         }
+        List<Path> cleanup = new ArrayList<>();
         try (tx) {
             Path staged = tx.staging();
-            if (!QpdfLib.extractPagesToFile(input, pageIndices, staged, false) || Files.size(staged) == 0) {
-                return false;
+            if (!QpdfLib.extractPagesToFile(input, pageIndices, staged, false) || Files.size(staged) == 0
+                    || !PdfMerge.extractRendersMatch(input, pageIndices, staged)) {
+                Path extractFrom;
+                try {
+                    extractFrom = PdfMerge.materializeForQpdf(input, options, cleanup);
+                } catch (IOException | RuntimeException _) {
+                    return false;
+                }
+                Files.deleteIfExists(staged);
+                if (!QpdfLib.extractPagesToFile(extractFrom, pageIndices, staged, false)
+                        || Files.size(staged) == 0
+                        || !PdfMerge.extractRendersMatch(input, pageIndices, staged)) {
+                    return false;
+                }
             }
             // The native extractor skips out-of-range indices; verify the
             // staged file really has every requested page.
@@ -582,6 +613,10 @@ public final class PdfSplit {
             }
             tx.publish(SaveOptions.ephemeral());
             return true;
+        } finally {
+            for (Path leftover : cleanup) {
+                deleteQuietly(leftover);
+            }
         }
     }
 

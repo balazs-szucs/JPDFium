@@ -876,6 +876,263 @@ void nullPagesOutsideTree(QPDF& qpdf) {
     }
 }
 
+
+void collectNameTree(QPDFObjectHandle const& node, std::map<std::string, QPDFObjectHandle>& out,
+                     int depth, std::set<QPDFObjGen>& seen) {
+    if (depth > 25 || !node.isDictionary()) return;
+    if (node.isIndirect() && !seen.insert(node.getObjGen()).second) return;
+    QPDFObjectHandle names = node.getKey("/Names");
+    if (names.isArray()) {
+        auto items = names.getArrayAsVector();
+        for (size_t i = 0; i + 1 < items.size(); i += 2) {
+            if (items[i].isString()) out.emplace(items[i].getStringValue(), items[i + 1]);
+        }
+    }
+    QPDFObjectHandle kids = node.getKey("/Kids");
+    if (kids.isArray()) {
+        for (auto const& kid : kids.getArrayAsVector()) collectNameTree(kid, out, depth + 1, seen);
+    }
+}
+
+std::map<std::string, QPDFObjectHandle> nameTreeEntries(QPDFObjectHandle const& tree) {
+    std::map<std::string, QPDFObjectHandle> out;
+    std::set<QPDFObjGen> seen;
+    collectNameTree(tree, out, 0, seen);
+    return out;
+}
+
+std::string stripNameSlash(std::string name) {
+    if (!name.empty() && name.front() == '/') name.erase(name.begin());
+    return name;
+}
+
+QPDFObjectHandle resolveDest(QPDFObjectHandle const& dest,
+                             std::map<std::string, QPDFObjectHandle> const& raw,
+                             std::set<std::string>& seenNames, QPDFObjectHandle& pageOut) {
+    pageOut = QPDFObjectHandle::newNull();
+    if (dest.isName() || dest.isString()) {
+        std::string key = dest.isName() ? stripNameSlash(dest.getName()) : dest.getStringValue();
+        if (!seenNames.insert(key).second) return QPDFObjectHandle::newNull();
+        auto found = raw.find(key);
+        if (found == raw.end()) return QPDFObjectHandle::newNull();
+        return resolveDest(found->second, raw, seenNames, pageOut);
+    }
+    QPDFObjectHandle array = dest.isDictionary() ? dest.getKey("/D") : dest;
+    if (array.isArray() && array.getArrayNItems() > 0 && array.getArrayItem(0).isIndirect()) {
+        pageOut = array.getArrayItem(0);
+        return dest;
+    }
+    return QPDFObjectHandle::newNull();
+}
+
+QPDFObjectHandle buildOutputDest(QPDFObjectHandle const& dest, QPDF& primary, QPDF& source,
+                                 QPDFObjectHandle const& outPage) {
+    bool wrapper = dest.isDictionary();
+    QPDFObjectHandle array = wrapper ? dest.getKey("/D") : dest;
+    if (!array.isArray() || array.getArrayNItems() == 0) return QPDFObjectHandle::newNull();
+    auto copyValue = [&](QPDFObjectHandle const& value) {
+        return value.isIndirect() && &source != &primary ? primary.copyForeignObject(value) : value;
+    };
+    std::vector<QPDFObjectHandle> elements;
+    elements.push_back(outPage);
+    for (int i = 1; i < array.getArrayNItems(); ++i) {
+        elements.push_back(copyValue(array.getArrayItem(i)));
+    }
+    QPDFObjectHandle newArray = QPDFObjectHandle::newArray(elements);
+    if (!wrapper) return newArray;
+    std::map<std::string, QPDFObjectHandle> items;
+    for (auto const& key : dest.getKeys()) {
+        if (key != "/D") items[key] = copyValue(dest.getKey(key));
+    }
+    items["/D"] = newArray;
+    return QPDFObjectHandle::newDictionary(items);
+}
+
+QPDFObjectHandle makeFlatNameTree(std::map<std::string, QPDFObjectHandle> const& entries) {
+    std::vector<QPDFObjectHandle> items;
+    items.reserve(entries.size() * 2);
+    for (auto const& [name, value] : entries) {
+        items.push_back(QPDFObjectHandle::newString(name));
+        items.push_back(value);
+    }
+    return QPDFObjectHandle::newDictionary({{"/Names", QPDFObjectHandle::newArray(items)}});
+}
+
+void pruneOpenAction(QPDF& qpdf, std::set<QPDFObjGen> const& placed,
+                     std::map<std::string, QPDFObjectHandle> const& dests) {
+    QPDFObjectHandle root = qpdf.getRoot();
+    QPDFObjectHandle action = root.getKey("/OpenAction");
+    if (action.isArray() && action.getArrayNItems() > 0) {
+        QPDFObjectHandle page = action.getArrayItem(0);
+        if (page.isIndirect() && !placed.count(page.getObjGen())) root.removeKey("/OpenAction");
+        return;
+    }
+    if (action.isDictionary() && action.getKey("/S").isNameAndEquals("/GoTo")) {
+        QPDFObjectHandle dest = action.getKey("/D");
+        std::set<std::string> seen;
+        QPDFObjectHandle page;
+        std::map<std::string, QPDFObjectHandle> raw;
+        resolveDest(dest, raw, seen, page);
+        bool namedGone =
+            (dest.isName() || dest.isString()) &&
+            !dests.count(dest.isName() ? stripNameSlash(dest.getName()) : dest.getStringValue());
+        if (namedGone || (!page.isNull() && !placed.count(page.getObjGen()))) {
+            root.removeKey("/OpenAction");
+        }
+    }
+}
+
+void mergeCatalogNameTrees(QPDF& primary, std::vector<PageSelection> const& selections,
+                           OutputPageMap const& outputPages) {
+    std::map<std::string, QPDFObjectHandle> dests;
+    std::map<std::string, QPDFObjectHandle> legacyDests;
+    bool anyLegacy = false;
+    bool anyDestsTree = false;
+    bool anyEmbeddedTree = false;
+    std::map<std::string, QPDFObjectHandle> embedded;
+    std::vector<QPDFObjectHandle> outPages = primary.getAllPages();
+    std::set<QPDFObjGen> placed;
+    for (auto const& page : outPages) placed.insert(page.getObjGen());
+
+    for (auto const& selection : selections) {
+        QPDF& source = *selection.source;
+        bool fromPrimary = &source == &primary;
+        auto pagesBySource = outputPages.find(&source);
+        QPDFObjectHandle srcNames = source.getRoot().getKey("/Names");
+        if (!srcNames.isDictionary()) srcNames = QPDFObjectHandle::newNull();
+
+        auto collectDests = [&](std::map<std::string, QPDFObjectHandle> const& raw,
+                                std::map<std::string, QPDFObjectHandle>& into) {
+            for (auto const& [name, rawDest] : raw) {
+                if (into.count(name) || pagesBySource == outputPages.end()) continue;
+                std::set<std::string> seen;
+                QPDFObjectHandle page;
+                QPDFObjectHandle resolved = resolveDest(rawDest, raw, seen, page);
+                if (resolved.isNull()) continue;
+                auto found = pagesBySource->second.find(page.getObjGen());
+                if (found == pagesBySource->second.end()) continue;
+                QPDFObjectHandle built = buildOutputDest(
+                    resolved, primary, source, outPages[static_cast<size_t>(found->second)]);
+                if (!built.isNull()) into.emplace(name, built);
+            }
+        };
+
+        if (!srcNames.isNull() && srcNames.hasKey("/Dests")) anyDestsTree = true;
+        collectDests(nameTreeEntries(srcNames.isNull() ? QPDFObjectHandle::newNull()
+                                                       : srcNames.getKey("/Dests")),
+                     dests);
+
+        QPDFObjectHandle legacy = source.getRoot().getKey("/Dests");
+        if (legacy.isDictionary()) {
+            anyLegacy = true;
+            std::map<std::string, QPDFObjectHandle> rawLegacy;
+            for (auto const& key : legacy.getKeys()) {
+                rawLegacy.emplace(stripNameSlash(key), legacy.getKey(key));
+            }
+            collectDests(rawLegacy, legacyDests);
+        }
+
+        if (!srcNames.isNull()) {
+            if (srcNames.hasKey("/EmbeddedFiles")) anyEmbeddedTree = true;
+            for (auto const& [name, value] : nameTreeEntries(srcNames.getKey("/EmbeddedFiles"))) {
+                std::string key = name;
+                for (int suffix = 1; embedded.count(key); ++suffix) {
+                    key = name + "+" + std::to_string(suffix);
+                }
+                embedded.emplace(
+                    key, fromPrimary
+                             ? value
+                             : (value.isIndirect()
+                                    ? primary.copyForeignObject(value)
+                                    : primary.copyForeignObject(source.makeIndirectObject(value))));
+            }
+        }
+    }
+
+    QPDFObjectHandle root = primary.getRoot();
+    QPDFObjectHandle names = root.getKey("/Names");
+    std::map<std::string, QPDFObjectHandle> nameItems;
+    if (names.isDictionary()) {
+        for (auto const& key : names.getKeys()) {
+            if (key != "/Dests" && key != "/EmbeddedFiles") nameItems[key] = names.getKey(key);
+        }
+    }
+    if (!dests.empty() || anyDestsTree) nameItems["/Dests"] = makeFlatNameTree(dests);
+    if (!embedded.empty() || anyEmbeddedTree) {
+        nameItems["/EmbeddedFiles"] = makeFlatNameTree(embedded);
+    }
+    if (nameItems.empty()) {
+        root.removeKey("/Names");
+    } else {
+        root.replaceKey("/Names", QPDFObjectHandle::newDictionary(nameItems));
+    }
+
+    if (anyLegacy) {
+        if (legacyDests.empty()) {
+            root.removeKey("/Dests");
+        } else {
+            std::map<std::string, QPDFObjectHandle> items;
+            for (auto const& [name, value] : legacyDests) items["/" + name] = value;
+            root.replaceKey("/Dests", QPDFObjectHandle::newDictionary(items));
+        }
+    }
+
+    pruneOpenAction(primary, placed, dests);
+}
+
+void pruneCopiedNameTrees(QPDF& dest) {
+    std::set<QPDFObjGen> placed;
+    for (auto const& page : dest.getAllPages()) placed.insert(page.getObjGen());
+    QPDFObjectHandle root = dest.getRoot();
+    QPDFObjectHandle names = root.getKey("/Names");
+    std::map<std::string, QPDFObjectHandle> keptDests;
+    if (names.isDictionary()) {
+        auto raw = nameTreeEntries(names.getKey("/Dests"));
+        for (auto const& [name, rawDest] : raw) {
+            std::set<std::string> seen;
+            QPDFObjectHandle page;
+            if (!resolveDest(rawDest, raw, seen, page).isNull() && placed.count(page.getObjGen()) &&
+                page.isDictionary()) {
+                keptDests.emplace(name, rawDest);
+            }
+        }
+        std::map<std::string, QPDFObjectHandle> nameItems;
+        for (auto const& key : names.getKeys()) {
+            if (key != "/Dests") nameItems[key] = names.getKey(key);
+        }
+        if (!keptDests.empty() || names.hasKey("/Dests")) {
+            nameItems["/Dests"] = makeFlatNameTree(keptDests);
+        }
+        if (nameItems.empty()) {
+            root.removeKey("/Names");
+        } else {
+            root.replaceKey("/Names", QPDFObjectHandle::newDictionary(nameItems));
+        }
+    }
+    QPDFObjectHandle legacy = root.getKey("/Dests");
+    if (legacy.isDictionary()) {
+        std::map<std::string, QPDFObjectHandle> rawLegacy;
+        for (auto const& key : legacy.getKeys()) {
+            rawLegacy.emplace(stripNameSlash(key), legacy.getKey(key));
+        }
+        std::map<std::string, QPDFObjectHandle> items;
+        for (auto const& [name, rawDest] : rawLegacy) {
+            std::set<std::string> seen;
+            QPDFObjectHandle page;
+            if (!resolveDest(rawDest, rawLegacy, seen, page).isNull() &&
+                placed.count(page.getObjGen()) && page.isDictionary()) {
+                items["/" + name] = rawDest;
+            }
+        }
+        if (items.empty()) {
+            root.removeKey("/Dests");
+        } else {
+            root.replaceKey("/Dests", QPDFObjectHandle::newDictionary(items));
+        }
+    }
+    pruneOpenAction(dest, placed, keptDests);
+}
+
 void keepOnlyFields(QPDF& qpdf, std::set<QPDFObjGen> const& keptFields) {
     QPDFObjectHandle root = qpdf.getRoot();
     QPDFObjectHandle acroForm = root.getKey("/AcroForm");
@@ -899,9 +1156,7 @@ void keepOnlyFields(QPDF& qpdf, std::set<QPDFObjGen> const& keptFields) {
 }
 
 // Lays the selected pages out in `primary` the way `qpdf <primary> --pages ... --` does, so the
-// primary keeps its document-level data (named destinations, viewer preferences, XMP, language,
 // optional content, document info) instead of ending up with a bare catalog. Form fields from
-// every input survive, page labels are rebuilt for the new page order, and every page object
 // left outside the output's page tree is nulled, so a destination or annotation still pointing
 // at one cannot pull it, and everything it draws, back into the file.
 //
@@ -955,12 +1210,8 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
             }
             primary.addPage(page.getObjectHandle(), false);
             QPDFObjectHandle added = primary.getAllPages().back();
-            if (preserveOutlines) {
-                // First occurrence wins: an outline that points at a repeated page navigates to
-                // the copy that appears first in the output.
-                outputPages[&source].emplace(sourcePages[static_cast<size_t>(index)].getObjGen(),
-                                             static_cast<int32_t>(outputIndex));
-            }
+            outputPages[&source].emplace(sourcePages[static_cast<size_t>(index)].getObjGen(),
+                                         static_cast<int32_t>(outputIndex));
             // A repeated page would otherwise share its widgets with the first copy.
             if (repeat || (!fromPrimary && sourceForms.hasAcroForm())) {
                 try {
@@ -996,6 +1247,12 @@ void assemblePages(QPDF& primary, std::vector<PageSelection> const& selections,
     nullPagesOutsideTree(primary);
 
     keepOnlyFields(primary, keptFields);
+
+    try {
+        mergeCatalogNameTrees(primary, selections, outputPages);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "jpdfium qpdf: catalog name trees lost: %s\n", e.what());
+    }
 
     for (char const* key :
          {"/Outlines", "/StructTreeRoot", "/MarkInfo", "/NeedsRendering", "/Perms"}) {
@@ -1135,6 +1392,7 @@ int writeRange(RangeSource& source, int32_t first, int32_t last, const char* out
     }
     copyFieldsForPages(*dest, source.pdf, pageFields);
     nullPagesOutsideTree(*dest);
+    pruneCopiedNameTrees(*dest);
 
     FILE* out = createOutputFile(out_path);
     if (!out) {
