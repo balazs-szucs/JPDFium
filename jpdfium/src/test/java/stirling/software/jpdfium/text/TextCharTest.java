@@ -14,6 +14,12 @@ class TextCharTest {
     }
 
     @Test
+    void boundsIsCharBoxAsRect() {
+        var tc = new TextChar(3, 'A', 10, 20, 5, 12, "Helvetica", 12);
+        assertEquals(stirling.software.jpdfium.model.Rect.of(10, 20, 5, 12), tc.bounds());
+    }
+
+    @Test
     void toCharBasicAscii() {
         assertEquals('A', of('A').toChar());
     }

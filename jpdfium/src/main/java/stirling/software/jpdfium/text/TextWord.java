@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.text;
 
+import stirling.software.jpdfium.model.Rect;
+
 import java.util.Collections;
 import java.util.List;
 
@@ -22,6 +24,11 @@ public record TextWord(
 ) {
     public TextWord {
         chars = Collections.unmodifiableList(chars);
+    }
+
+    /** Word box as a {@link Rect} (same values as {@code x}/{@code y}/{@code width}/{@code height}). */
+    public Rect bounds() {
+        return Rect.of(x, y, width, height);
     }
 
     /** Returns the word text as a String. */

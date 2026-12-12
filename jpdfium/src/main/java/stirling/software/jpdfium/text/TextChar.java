@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.text;
 
+import stirling.software.jpdfium.model.Rect;
+
 /**
  * Represents a single character extracted from a PDF page with full positional
  * and typographic metadata.
@@ -23,6 +25,11 @@ public record TextChar(
         String fontName,
         float fontSize
 ) {
+    /** Character box as a {@link Rect} (same values as {@code x}/{@code y}/{@code width}/{@code height}). */
+    public Rect bounds() {
+        return Rect.of(x, y, width, height);
+    }
+
     /** Return the character as a Java char (may lose data for supplementary codepoints). */
     public char toChar() {
         return (char) unicode;
