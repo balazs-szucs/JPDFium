@@ -1011,17 +1011,40 @@ public final class PdfDocument implements AutoCloseable {
         flattenPage(pageIndex, mode, DEFAULT_FLATTEN_DPI);
     }
 
+    /** Fail closed when the document carries a signed signature field */
+    void ensureNotSignedForFlatten() {
+        int count = signatureCount();
+        for (int i = 0; i < count; i++) {
+            boolean signed;
+            try {
+                signed = signatureDetails(i).signed();
+            } catch (RuntimeException e) {
+                signed = true;
+            }
+            if (signed) {
+                throw new JPDFiumException(
+                        "refusing to flatten a signed document: flattening would "
+                                + "invalidate the signature(s); remove signatures first");
+            }
+        }
+    }
+
+    void rebuildCleanDocument() {
+        JpdfiumLib.docRebuildClean(handle);
+    }
+
     /**
      * Flatten a specific page using the specified mode.
      */
     public void flattenPage(int pageIndex, FlattenMode mode, int dpi) {
         ensureOpen();
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
+        ensureNotSignedForFlatten();
         switch (mode) {
             case ANNOTATIONS -> {
                 long pageHandle = JpdfiumLib.pageOpen(handle, pageIndex);
                 try {
-                    JpdfiumLib.pageFlatten(pageHandle);
+                    JpdfiumLib.pageFlattenDisplay(pageHandle);
                 } finally {
                     JpdfiumLib.pageClose(pageHandle);
                 }
@@ -1059,6 +1082,11 @@ public final class PdfDocument implements AutoCloseable {
      * duration, so other operations wait for it to finish; use
      * {@link #flattenPage(int, int)} for interactive work.
      *
+     * <p>Refuses (throws {@link JPDFiumException}) when the document carries a
+     * signed signature field: flattening would bake the signature widget and
+     * drop the signature silently. Unsigned signature fields do not block
+     * flattening; they are removed like other fields.</p>
+     *
      * @param mode what to flatten (see {@link FlattenMode})
      * @param dpi  render resolution for {@link FlattenMode#FULL} (ignored for other modes)
      */
@@ -1079,6 +1107,7 @@ public final class PdfDocument implements AutoCloseable {
     public void flatten(FlattenMode mode, int dpi, boolean includeNonPrintableAnnotations) {
         ensureOpen();
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
+        ensureNotSignedForFlatten();
         switch (mode) {
             case ANNOTATIONS -> {
                 // Flatten rewrites page content in place and keeps every open page
@@ -1482,6 +1511,7 @@ public final class PdfDocument implements AutoCloseable {
     public void convertPageToImage(int pageIndex, int dpi) {
         ensureOpen();
         if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+        ensureNotSignedForFlatten();
         // Page rasterization has no form environment; bake widget appearances
         // into the page before rasterizing so field values are not dropped.
         // The bake follows the on-screen view, so no-view markup stays out.

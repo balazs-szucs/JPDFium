@@ -1187,7 +1187,8 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten() {
         ensureOpen();
-        JpdfiumLib.pageFlatten(handle);
+        ownerDoc.ensureNotSignedForFlatten();
+        JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
     }
 
@@ -1227,12 +1228,21 @@ public final class PdfPage implements AutoCloseable {
             case ANNOTATIONS -> flatten();
             case FULL -> {
                 if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
+                ownerDoc.ensureNotSignedForFlatten();
                 var sz = size();
                 float wPt = sz.width();
                 float hPt = sz.height();
-                byte[] jpegBytes = PdfDocument.encodeJpeg(renderAt(dpi).toBufferedImage(), 0.85f);
+                flattenForDisplay();
                 close();
+                byte[] jpegBytes;
+                try (PdfPage fresh = ownerDoc.page(pageIndex)) {
+                    jpegBytes =
+                            PdfDocument.encodeJpeg(fresh.renderAt(dpi).toBufferedImage(), 0.85f);
+                }
                 ownerDoc.replacePageWithJpeg(pageIndex, jpegBytes, wPt, hPt);
+                if (ownerDoc.pageCount() == 1) {
+                    ownerDoc.rebuildCleanDocument();
+                }
                 ownerDoc.invalidateOpenPages();
                 ownerDoc.markContentModified();
             }
