@@ -92,6 +92,9 @@ public final class AnnotationBindings {
     public static final MethodHandle FPDFAnnot_GetColor = downcall("FPDFAnnot_GetColor",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
 
+    public static final MethodHandle FPDFAnnot_GetBorder = downcallOptional("FPDFAnnot_GetBorder",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+
     public static final MethodHandle FPDFAnnot_GetFlags = downcallCritical("FPDFAnnot_GetFlags",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 

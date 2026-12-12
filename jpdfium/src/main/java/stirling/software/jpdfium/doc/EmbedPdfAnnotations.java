@@ -551,6 +551,133 @@ public final class EmbedPdfAnnotations {
         finally { closeAnnot(annot); }
     }
 
+    /** Get the annotation border style and width */
+    public static Optional<int[]> getBorderStyle(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment widthBuf = arena.allocate(ValueLayout.JAVA_FLOAT);
+            int style = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderStyle.invokeExact(annot, widthBuf);
+            return Optional.of(new int[] {style, Float.floatToRawIntBits(widthBuf.get(ValueLayout.JAVA_FLOAT, 0))});
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    public static float[] getBorderDashPattern(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            long count = (long) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderDashPatternCount.invokeExact(annot);
+            if (count <= 0) return new float[0];
+            MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT, count);
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderDashPattern.invokeExact(annot, buf, count);
+            if (ok == 0) return new float[0];
+            float[] out = new float[(int) count];
+            for (int i = 0; i < out.length; i++) out[i] = buf.get(ValueLayout.JAVA_FLOAT, (long) i * 4);
+            return out;
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /** Get the cloudy border effect intensity (0 when none) */
+    public static float getBorderEffect(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT);
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderEffect.invokeExact(annot, buf);
+            return ok == 0 ? 0f : buf.get(ValueLayout.JAVA_FLOAT, 0);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    public static Optional<String> getIntent(MemorySegment page, int index) {
+        return readWideString(page, index, (annot, buf, len) ->
+                (long) EmbedPdfAnnotationBindings.EPDFAnnot_GetIntent.invokeExact(annot, buf, len));
+    }
+
+    public static Optional<String> getRichContent(MemorySegment page, int index) {
+        return readWideString(page, index, (annot, buf, len) ->
+                (long) EmbedPdfAnnotationBindings.EPDFAnnot_GetRichContent.invokeExact(annot, buf, len));
+    }
+
+    public static Optional<String> getName(MemorySegment page, int index) {
+        java.lang.invoke.MethodHandle getName = EmbedPdfAnnotationBindings.EPDFAnnot_GetName;
+        if (getName == null) return Optional.empty();
+        return readWideString(page, index, (annot, buf, len) ->
+                (long) getName.invokeExact(annot, buf, len));
+    }
+
+    public static int[] getLineEndings(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment startBuf = arena.allocate(JAVA_INT);
+            MemorySegment endBuf = arena.allocate(JAVA_INT);
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetLineEndings.invokeExact(annot, startBuf, endBuf);
+            if (ok == 0) return new int[0];
+            return new int[] {startBuf.get(JAVA_INT, 0), endBuf.get(JAVA_INT, 0)};
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /** Get the FreeText alignment (0=left, 1=center, 2=right) */
+    public static int getTextAlignment(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            return (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetTextAlignment.invokeExact(annot);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /** Get the effective blend mode code of the annotation appearance */
+    public static int getBlendMode(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            return (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetBlendMode.invokeExact(annot);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /** Get the bitmask of appearance modes present (N=1, R=2, D=4) */
+    public static int getAvailableAppearanceModes(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            return (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetAvailableAppearanceModes.invokeExact(annot);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    public static Optional<float[]> getRectangleDifferences(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment l = arena.allocate(ValueLayout.JAVA_FLOAT);
+            MemorySegment b = arena.allocate(ValueLayout.JAVA_FLOAT);
+            MemorySegment r = arena.allocate(ValueLayout.JAVA_FLOAT);
+            MemorySegment t = arena.allocate(ValueLayout.JAVA_FLOAT);
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetRectangleDifferences.invokeExact(annot, l, b, r, t);
+            if (ok == 0) return Optional.empty();
+            return Optional.of(new float[] {
+                    l.get(ValueLayout.JAVA_FLOAT, 0), b.get(ValueLayout.JAVA_FLOAT, 0),
+                    r.get(ValueLayout.JAVA_FLOAT, 0), t.get(ValueLayout.JAVA_FLOAT, 0) });
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    private interface WideStringReader {
+        long read(MemorySegment annot, MemorySegment buf, long len) throws Throwable;
+    }
+
+    private static Optional<String> readWideString(MemorySegment page, int index, WideStringReader reader) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            long needed = reader.read(annot, MemorySegment.NULL, 0L);
+            if (needed <= 2) return Optional.empty();
+            MemorySegment buf = arena.allocate(needed);
+            long written = reader.read(annot, buf, needed);
+            if (written <= 2) return Optional.empty();
+            String value = FfmHelper.fromWideString(buf, written);
+            return value.isEmpty() ? Optional.empty() : Optional.of(value);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
     /**
      * Remove an arbitrary key from an annotation's dictionary.
      *

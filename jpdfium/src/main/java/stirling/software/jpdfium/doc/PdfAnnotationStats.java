@@ -94,6 +94,7 @@ public final class PdfAnnotationStats {
                         AnnotationType type = a.type();
                         pageTypes.add(type);
                         byType.merge(type, 1, Integer::sum);
+                        a.title().ifPresent(author -> byAuthor.merge(author, 1, Integer::sum));
 
                         // Calculate area
                         Rect r = a.rect();

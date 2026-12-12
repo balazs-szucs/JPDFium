@@ -26,6 +26,7 @@ public final class AnnotationKeys {
     public static final String NAME = "Name";
     public static final String M = "M";
     public static final String POPUP = "Popup";
+    public static final String NM = "NM";
     public static final String SUBTYPE = "Subtype";
     public static final String F = "F";
     public static final String BS = "BS";

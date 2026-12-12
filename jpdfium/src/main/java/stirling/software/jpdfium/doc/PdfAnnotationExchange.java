@@ -383,9 +383,9 @@ public final class PdfAnnotationExchange {
             } catch (Throwable t) { return; }
 
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
-            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
+            float top = rect.get(ValueLayout.JAVA_FLOAT, 4);
             float right = rect.get(ValueLayout.JAVA_FLOAT, 8);
-            float top = rect.get(ValueLayout.JAVA_FLOAT, 12);
+            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 12);
 
             // Get color
             MemorySegment r = arena.allocate(ValueLayout.JAVA_INT);
@@ -448,9 +448,9 @@ public final class PdfAnnotationExchange {
             } catch (Throwable t) { return; }
 
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
-            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
+            float top = rect.get(ValueLayout.JAVA_FLOAT, 4);
             float right = rect.get(ValueLayout.JAVA_FLOAT, 8);
-            float top = rect.get(ValueLayout.JAVA_FLOAT, 12);
+            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 12);
 
             sb.append("  << /Type /Annot /Subtype /").append(subtypeName);
             sb.append(" /Page ").append(pageIndex);
