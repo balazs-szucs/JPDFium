@@ -167,7 +167,13 @@ public final class PdfXConverter {
     private static boolean isSigned(PdfDocument doc) {
         int count = PdfSignatures.count(doc.rawHandleForRead());
         for (int i = 0; i < count; i++) {
-            if (PdfSignatures.details(doc.nativeHandle(), i).byteRange() != null) return true;
+            SignatureDetails details = PdfSignatures.details(doc.nativeHandle(), i);
+            // A signed field counts even when its /ByteRange is garbled
+            // (negative, real, truncated): byteRange() is null for those,
+            // and treating them as unsigned would silently rewrite a
+            // signed document. signed() (a /V with /Contents) is the
+            // field-level fact that survives /ByteRange damage.
+            if (details.signed() || details.byteRange() != null) return true;
         }
         return false;
     }
@@ -191,22 +197,35 @@ public final class PdfXConverter {
         }
     }
 
-    /** A signature /ByteRange is a direct array of four non-negative integers. */
+    /**
+     * A signature /ByteRange is a direct array of up to four numbers.
+     * Damaged ranges (negative, real, truncated, or wider than an int)
+     * must still be recognized here: they announce a signature dictionary
+     * just as a well-formed range does, and missing them would let the
+     * rewrite proceed as if the document were unsigned.
+     */
     private static boolean byteRangeArrayAt(byte[] input, int pos) {
         pos = skipPdfSpace(input, pos);
         if (pos >= input.length || input[pos] != '[') return false;
         pos++;
-        for (int i = 0; i < 4; i++) {
+        int count = 0;
+        for (;;) {
             pos = skipPdfSpace(input, pos);
-            if (pos >= input.length || input[pos] < '0' || input[pos] > '9') return false;
-            long value = 0;
-            while (pos < input.length && input[pos] >= '0' && input[pos] <= '9') {
-                value = value * 10 + (input[pos++] - '0');
-                if (value > Integer.MAX_VALUE) return false;
+            if (pos >= input.length) return false;
+            if (input[pos] == ']') return count >= 1;
+            if (count >= 4) return false;
+            if (input[pos] == '-') pos++;
+            int digitsStart = pos;
+            while (pos < input.length && input[pos] >= '0' && input[pos] <= '9') pos++;
+            if (pos == digitsStart) return false;
+            if (pos < input.length && input[pos] == '.') {
+                pos++;
+                int fractionStart = pos;
+                while (pos < input.length && input[pos] >= '0' && input[pos] <= '9') pos++;
+                if (pos == fractionStart) return false;
             }
+            count++;
         }
-        pos = skipPdfSpace(input, pos);
-        return pos < input.length && input[pos] == ']';
     }
 
     private static int skipPdfSpace(byte[] input, int pos) {
