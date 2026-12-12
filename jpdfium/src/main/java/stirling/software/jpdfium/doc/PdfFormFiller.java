@@ -481,6 +481,15 @@ public final class PdfFormFiller {
 
     private boolean fillRadioGroup(MemorySegment formHandle, String selectedExportValue,
                                     List<RadioMember> members, Set<Integer> pagesToFlatten) {
+        // Validate before mutating any kid: an export no member carries (or null)
+        // must be skipped untouched. Deselecting every kid on the way to a target
+        // that does not exist would leave the parent /V naming a kid that no
+        // longer shows as checked. Mirrors the list handler, which resolves all
+        // indices before deselecting anything.
+        if (selectedExportValue == null
+                || members.stream().noneMatch(m -> selectedExportValue.equals(m.exportValue()))) {
+            return false;
+        }
         Map<Integer, List<RadioMember>> byPage = new LinkedHashMap<>();
         for (RadioMember m : members) {
             byPage.computeIfAbsent(m.pageIdx(), k -> new ArrayList<>()).add(m);
