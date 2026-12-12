@@ -29,7 +29,7 @@ set -euo pipefail
 KNOWN_PLATFORMS="linux-musl-x64 linux-musl-arm64 vips-linux-x64 vips-linux-arm64
 vips-darwin-x64 vips-darwin-arm64 vips-windows-x64 vips-windows-arm64
 vips-freebsd-x64
-linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64 windows-arm64"
+linux-x64 linux-arm64 darwin-x64 darwin-arm64 windows-x64 windows-arm64 freebsd-x64"
 # The awk below matches a native library name (.so, .dylib or .dll, optionally
 # versioned) with a regex literal, because passing the pattern through `-v`
 # would turn `\.` into a wildcard and count a name like libfooXso as a library.
@@ -41,6 +41,7 @@ bridge_for() {
   case "$1" in
     darwin-*) printf '%s\n' 'libjpdfium.dylib' ;;
     windows-*) printf '%s\n' 'jpdfium.dll' ;;
+    freebsd-*) printf '%s\n' 'libjpdfium.so' ;;
     linux-*) printf '%s\n' 'libjpdfium.so' ;;
     *) printf '\n' ;;
   esac
