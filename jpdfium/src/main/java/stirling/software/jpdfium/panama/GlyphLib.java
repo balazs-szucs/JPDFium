@@ -25,6 +25,7 @@ public final class GlyphLib {
 
     public static GlyphRedactResult redactGlyphAware(long page, String[] words,
                                                       int argb, float padding, int flags) {
+        try {
         return PdfiumRuntime.execute(() -> {
             if (words == null || words.length == 0) return new GlyphRedactResult(0, "[]");
             try (Arena a = Arena.ofConfined()) {
@@ -38,10 +39,15 @@ public final class GlyphLib {
                         argb, padding, flags, countSeg, jsonSeg), "redactGlyphAware");
                 int count = countSeg.get(JAVA_INT, 0);
                 MemorySegment strPtr = jsonSeg.get(ADDRESS, 0);
-                String json = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
+                String json;
+                try { json = FfmHelper.readNativeString(strPtr); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
                 return new GlyphRedactResult(count, json);
             }
         });
+        } catch (stirling.software.jpdfium.exception.JPDFiumException e) {
+            // Unimplemented stub (ERR_NOT_FOUND). Degrade to zero matches so the main redaction path is unaffected.
+            if (e.isNotFound()) return new GlyphRedactResult(0, "[]");
+            throw e;
+        }
     }
 }
