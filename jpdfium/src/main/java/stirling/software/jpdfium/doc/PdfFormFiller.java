@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -73,7 +74,7 @@ public final class PdfFormFiller {
     // Smart-map fill: type is detected at apply() time
     private final Map<String, String> mapValues = new LinkedHashMap<>();
 
-    private boolean flattenAfterFill = false;
+    private boolean flattenAfterFill;
 
     private PdfFormFiller(PdfDocument document) {
         this.document = document;
@@ -219,10 +220,11 @@ public final class PdfFormFiller {
         Set<Integer> pagesToFlatten = new LinkedHashSet<>();
 
         FormEnv formEnv = initFormEnvironment(rawDoc);
-        try {
+        try {  // NOPMD - form environment needs ordered native teardown
             Map<String, List<RadioMember>> radioGroupMembers = new LinkedHashMap<>();
+            Set<String> handledFields = new LinkedHashSet<>();
 
-            processStandardFields(formEnv, pageCount, filledList, skippedList, pagesToFlatten, radioGroupMembers);
+            processStandardFields(formEnv, pageCount, filledList, pagesToFlatten, radioGroupMembers, handledFields);
             processRadioGroups(formEnv.formHandle, radioGroupMembers, filledList, pagesToFlatten);
             collectSkipped(filledList, skippedList);
 
@@ -260,9 +262,10 @@ public final class PdfFormFiller {
     }
 
     private void processStandardFields(FormEnv formEnv, int pageCount,
-                                        List<String> filledList, List<String> skippedList,
+                                        List<String> filledList,
                                         Set<Integer> pagesToFlatten,
-                                        Map<String, List<RadioMember>> radioGroupMembers) {
+                                        Map<String, List<RadioMember>> radioGroupMembers,
+                                        Set<String> handledFields) {
         for (int pageIdx = 0; pageIdx < pageCount; pageIdx++) {
             boolean[] pageModified = {false};
             PdfPage pdfPage = document.page(pageIdx);
@@ -276,14 +279,14 @@ public final class PdfFormFiller {
                     if (MemorySegment.NULL.equals(annot)) continue;
                     try {
                         processAnnotation(formEnv.formHandle, rawPage, annot, annotIdx, pageIdx,
-                                filledList, pageModified, radioGroupMembers);
+                                filledList, pageModified, radioGroupMembers, handledFields);
                     } finally {
                         safeSilent0(AnnotationBindings.FPDFPage_CloseAnnot, annot);
                     }
                 }
 
                 if (pageModified[0]) {
-                    safeSilent0(FormFillBindings.FORM_ForceToKillFocus, formEnv.formHandle);
+                    safeInt0(FormFillBindings.FORM_ForceToKillFocus, formEnv.formHandle);
                 }
                 if (flattenAfterFill && pageModified[0]) {
                     pagesToFlatten.add(pageIdx);
@@ -323,7 +326,8 @@ public final class PdfFormFiller {
     private void processAnnotation(MemorySegment formHandle, MemorySegment rawPage,
                                     MemorySegment annot, int annotIdx, int pageIdx,
                                     List<String> filledList, boolean[] pageModified,
-                                    Map<String, List<RadioMember>> radioGroupMembers) throws Throwable {
+                                    Map<String, List<RadioMember>> radioGroupMembers,
+                                    Set<String> handledFields) throws Throwable {
         int subtype = safeInt0(AnnotationBindings.FPDFAnnot_GetSubtype, annot);
         if (subtype != 20) return; // 20 = FPDF_ANNOT_WIDGET
 
@@ -334,9 +338,10 @@ public final class PdfFormFiller {
         int typeCode = safeInt0b(AnnotationBindings.FPDFAnnot_GetFormFieldType, formHandle, annot);
         FormFieldType ft = FormFieldType.fromCode(typeCode);
 
+        boolean alreadyHandled = !fieldName.isEmpty() && !handledFields.add(fieldName);
         boolean filled = switch (ft) {
-            case TEXT -> handleTextField(formHandle, rawPage, annot, fieldName);
-            case CHECKBOX -> handleCheckbox(formHandle, rawPage, annot, fieldName);
+            case TEXT -> alreadyHandled ? false : handleTextField(formHandle, rawPage, annot, fieldName);
+            case CHECKBOX -> alreadyHandled ? false : handleCheckbox(formHandle, rawPage, annot, fieldName);
             case RADIO -> {
                 if (hasRadioOp(fieldName)) {
                     String exportVal = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
@@ -345,8 +350,8 @@ public final class PdfFormFiller {
                 }
                 yield false; // handled in phase 2
             }
-            case COMBOBOX -> handleCombo(formHandle, rawPage, annot, fieldName, flags);
-            case LISTBOX -> handleList(formHandle, rawPage, annot, fieldName);
+            case COMBOBOX -> alreadyHandled ? false : handleCombo(formHandle, rawPage, annot, fieldName, flags);
+            case LISTBOX -> alreadyHandled ? false : handleList(formHandle, rawPage, annot, fieldName);
             default -> false;
         };
 
@@ -373,12 +378,14 @@ public final class PdfFormFiller {
                 setAnnotString(arena, annot, AnnotationKeys.V, value);
                 return true;
             }
-            // Select all existing text
-            safeSilent0b(FormFillBindings.FORM_SelectAllText, formHandle, rawPage);
+            int selected = safeInt0b(FormFillBindings.FORM_SelectAllText, formHandle, rawPage);
+            if (selected == 0) return false;
             // Replace with new text (updates /V + appearance stream)
             MemorySegment wideText = FfmHelper.toWideString(arena, value);
             FormFillBindings.FORM_ReplaceSelection.invokeExact(formHandle, rawPage, wideText);
-            return true;
+            safeInt0(FormFillBindings.FORM_ForceToKillFocus, formHandle);
+            String after = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
+            return value.equals(after);
         } catch (Throwable t) {
             return false;
         }
@@ -390,8 +397,9 @@ public final class PdfFormFiller {
      */
     private boolean handleCheckbox(MemorySegment formHandle, MemorySegment rawPage,
                                     MemorySegment annot, String fieldName) {
-        Boolean wantChecked = resolveCheckboxValue(fieldName);
-        if (wantChecked == null) return false;
+        Optional<Boolean> wanted = resolveCheckboxValue(fieldName);
+        if (wanted.isEmpty()) return false;
+        boolean wantChecked = wanted.get();
         try {
             // Read the export value for this checkbox (the "on" value)
             String exportValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
@@ -400,7 +408,7 @@ public final class PdfFormFiller {
             // Read current value
             String currentValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
             boolean currentlyChecked = !currentValue.isEmpty()
-                    && !currentValue.equalsIgnoreCase("Off");
+                    && !"Off".equalsIgnoreCase(currentValue);
             if (currentlyChecked == wantChecked) return true; // already correct
 
             // Attempt 1: simulated mouse click at annotation centre
@@ -408,11 +416,12 @@ public final class PdfFormFiller {
             if (centre != null) {
                 FormFillBindings.FORM_OnLButtonDown.invokeExact(formHandle, rawPage, 0, centre[0], centre[1]);
                 FormFillBindings.FORM_OnLButtonUp.invokeExact(formHandle, rawPage, 0, centre[0], centre[1]);
+                safeInt0(FormFillBindings.FORM_ForceToKillFocus, formHandle);
 
                 // Verify click took effect
                 String afterValue = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
                 boolean nowChecked = !afterValue.isEmpty()
-                        && !afterValue.equalsIgnoreCase("Off");
+                        && !"Off".equalsIgnoreCase(afterValue);
                 if (nowChecked == wantChecked) return true;
             }
 
@@ -423,7 +432,10 @@ public final class PdfFormFiller {
                 setAnnotString(arena, annot, AnnotationKeys.AS, targetValue);
                 return true;
             }
-        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return false; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
     }
 
     private boolean handleCombo(MemorySegment formHandle, MemorySegment rawPage, MemorySegment annot,
@@ -444,32 +456,33 @@ public final class PdfFormFiller {
         List<Integer> indices = resolveListIndices(formHandle, annot, fieldName);
         if (indices == null || indices.isEmpty()) return false;
 
-        // FORM_SetIndexSelected operates on the FOCUSED annotation - focus it first
-        safeInt0b(FormFillBindings.FORM_SetFocusedAnnot, formHandle, annot);
+        if (safeInt0b(FormFillBindings.FORM_SetFocusedAnnot, formHandle, annot) == 0) return false;
 
         int optCount = safeInt0b(AnnotationBindings.FPDFAnnot_GetOptionCount, formHandle, annot);
-        // Deselect all existing selections
         for (int i = 0; i < optCount; i++) {
-            safeSilentInt4(FormFillBindings.FORM_SetIndexSelected, formHandle, rawPage, i, 0);
+            safeInt4(FormFillBindings.FORM_SetIndexSelected, formHandle, rawPage, i, 0);
         }
-        // Select desired indices and collect labels for /V fallback
         boolean any = false;
-        List<String> selectedLabels = new ArrayList<>();
         for (int idx : indices) {
             if (idx >= 0 && idx < optCount) {
-                int ok = safeInt4(FormFillBindings.FORM_SetIndexSelected, formHandle, rawPage, idx, 1);
-                if (ok != 0) {
+                if (safeInt4(FormFillBindings.FORM_SetIndexSelected, formHandle, rawPage, idx, 1) != 0) {
                     any = true;
-                    String label = readOptionLabel(formHandle, annot, idx);
-                    if (!label.isEmpty()) selectedLabels.add(label);
                 }
             }
         }
-        // Fallback: explicitly set /V for the first selected label so value readback works
-        if (any && !selectedLabels.isEmpty()) {
-            try (Arena arena = Arena.ofConfined()) {
-                setAnnotString(arena, annot, AnnotationKeys.V, selectedLabels.getFirst());
+        if (any) {
+            safeInt0(FormFillBindings.FORM_ForceToKillFocus, formHandle);
+            Set<Integer> wanted = new LinkedHashSet<>();
+            for (int idx : indices) if (idx >= 0 && idx < optCount) wanted.add(idx);
+            Set<Integer> committed = new LinkedHashSet<>();
+            for (int i = 0; i < optCount; i++) {
+                try {
+                    if ((int) AnnotationBindings.FPDFAnnot_IsOptionSelected.invokeExact(formHandle, annot, i) != 0) {
+                        committed.add(i);
+                    }
+                } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
+            return wanted.equals(committed);
         }
         return any;
     }
@@ -528,7 +541,7 @@ public final class PdfFormFiller {
                         safeSilent0(AnnotationBindings.FPDFPage_CloseAnnot, annot);
                     }
                 }
-                if (pageModified) safeSilent0(FormFillBindings.FORM_ForceToKillFocus, formHandle);
+                if (pageModified) safeInt0(FormFillBindings.FORM_ForceToKillFocus, formHandle);
                 if (flattenAfterFill && pageModified) {
                     pagesToFlatten.add(pageIdx);
                 }
@@ -546,12 +559,14 @@ public final class PdfFormFiller {
         return null;
     }
 
-    private Boolean resolveCheckboxValue(String fieldName) {
-        if (checkboxValues.containsKey(fieldName)) return checkboxValues.get(fieldName);
-        if (mapValues.containsKey(fieldName)) {
-            return BooleanString.parse(mapValues.get(fieldName));
+    private Optional<Boolean> resolveCheckboxValue(String fieldName) {
+        if (checkboxValues.containsKey(fieldName)) {
+            return Optional.of(checkboxValues.get(fieldName));
         }
-        return null;
+        if (mapValues.containsKey(fieldName)) {
+            return Optional.ofNullable(BooleanString.parse(mapValues.get(fieldName)));
+        }
+        return Optional.empty();
     }
 
     private boolean hasRadioOp(String fieldName) {
@@ -626,9 +641,9 @@ public final class PdfFormFiller {
             long needed = (long) mh.invokeExact(arg1, arg2, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
-            @SuppressWarnings("unused")
             long written = (long) mh.invokeExact(arg1, arg2, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
+            if (written <= 2) return "";
+            return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return "";
@@ -641,12 +656,19 @@ public final class PdfFormFiller {
                     .invokeExact(formHandle, annot, index, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
-            @SuppressWarnings("unused")
             long written = (long) AnnotationBindings.FPDFAnnot_GetOptionLabel.invokeExact(formHandle, annot, index, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
+            if (written <= 2) return "";
+            return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return "";
+        }
+    }
+
+    /** Keeps the exact int return type that invokeExact requires. */
+    private static void consume(int value) {
+        if (value == Integer.MIN_VALUE) {
+            throw new IllegalStateException("unexpected native return value");
         }
     }
 
@@ -657,8 +679,8 @@ public final class PdfFormFiller {
             MemorySegment.copy(keyBytes, 0, keyBuf, ValueLayout.JAVA_BYTE, 0, keyBytes.length);
             keyBuf.set(ValueLayout.JAVA_BYTE, keyBytes.length, (byte) 0);
             MemorySegment valueSeg = FfmHelper.toWideString(arena, value);
-            @SuppressWarnings("unused")
-            int ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg);
+            // A rejected key leaves the field as it was; apply() must still finish.
+            consume((int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(annot, keyBuf, valueSeg));
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
         }
@@ -675,14 +697,6 @@ public final class PdfFormFiller {
     /** Invoke void(ADDRESS) silently. */
     private static void safeSilent0(MethodHandle mh, MemorySegment a) {
         try { mh.invokeExact(a); } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-        }
-    }
-
-    /** Invoke void(ADDRESS, ADDRESS) silently. */
-    @SuppressWarnings("unused")
-    private static void safeSilent0b(MethodHandle mh, MemorySegment a, MemorySegment b) {
-        try { mh.invokeExact(a, b); } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
         }
     }
@@ -779,13 +793,6 @@ public final class PdfFormFiller {
         try { return (int) mh.invokeExact(a, b, c, d); } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return 0;
-        }
-    }
-
-    /** Invoke void(ADDRESS, ADDRESS, int, int) silently. */
-    private static void safeSilentInt4(MethodHandle mh, MemorySegment a, MemorySegment b, int c, int d) {
-        try { mh.invokeExact(a, b, c, d); } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
         }
     }
 

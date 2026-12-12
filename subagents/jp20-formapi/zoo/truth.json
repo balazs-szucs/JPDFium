@@ -1,0 +1,187 @@
+[
+ {
+  "name": "txSimple",
+  "type": "Tx",
+  "V": "HelloTx",
+  "DV": "DefTx",
+  "Ff": 0,
+  "widgets": 1,
+  "page": 0,
+  "note": "merged field+widget"
+ },
+ {
+  "name": "inherit",
+  "type": "Tx",
+  "V": "InheritV",
+  "DV": "InheritDV",
+  "Ff": 2,
+  "widgets": 1,
+  "page": 1,
+  "note": "parent FT/V/DV/Ff(required=2), bare kid on p2"
+ },
+ {
+  "name": "person.name",
+  "type": "Tx",
+  "V": "NestedVal",
+  "DV": "NestedDV",
+  "Ff": 0,
+  "widgets": 1,
+  "page": 0,
+  "note": "nested gp T+FT, parent T+V, bare kid"
+ },
+ {
+  "name": "calcTotal",
+  "type": "Tx",
+  "V": "42",
+  "DV": "0",
+  "Ff": 1,
+  "widgets": 1,
+  "page": 0,
+  "note": "readonly Ff=1, AA/C JS calc"
+ },
+ {
+  "name": "passwd",
+  "type": "Tx",
+  "V": "secret123",
+  "DV": "",
+  "Ff": 8192,
+  "widgets": 1,
+  "page": 0,
+  "note": "Ff password bit14=8192"
+ },
+ {
+  "name": "dupTx",
+  "type": "Tx",
+  "V": "DupVal",
+  "DV": "DupDef",
+  "Ff": 0,
+  "widgets": 2,
+  "page": 0,
+  "note": "two kids same terminal"
+ },
+ {
+  "name": "orphanTx",
+  "type": "Tx",
+  "V": "OrphanVal",
+  "DV": "OrphanDV",
+  "Ff": 0,
+  "widgets": 0,
+  "page": 0,
+  "note": "terminal in Fields, NO widget/kids"
+ },
+ {
+  "name": "hiddenTx",
+  "type": "Tx",
+  "V": "HiddenVal",
+  "DV": "",
+  "Ff": 0,
+  "widgets": 1,
+  "page": 0,
+  "note": "widget F=6 hidden"
+ },
+ {
+  "name": "combo",
+  "type": "Ch",
+  "V": "EXP-B",
+  "DV": "EXP-A",
+  "Ff": 131072,
+  "widgets": 1,
+  "page": 0,
+  "note": "Ff combo=1<<17, Opt pairs export!=label, I=[1], AP=Label B"
+ },
+ {
+  "name": "comboEdit",
+  "type": "Ch",
+  "V": "FreeText42",
+  "DV": "Apple",
+  "Ff": 393216,
+  "widgets": 1,
+  "page": 0,
+  "note": "Ff combo|edit=131072|262144"
+ },
+ {
+  "name": "listMulti",
+  "type": "Ch",
+  "V": [
+   "Red",
+   "Blue"
+  ],
+  "DV": [
+   "Red"
+  ],
+  "Ff": 2097152,
+  "widgets": 1,
+  "page": 0,
+  "note": "Ff multiSelect=1<<21 (PDFium/pdf.js convention; 1<<20 treated single), V/I arrays"
+ },
+ {
+  "name": "inheritedChoice",
+  "type": "Ch",
+  "V": "Two",
+  "DV": "One",
+  "Ff": 0,
+  "widgets": 1,
+  "page": 0,
+  "note": "parent FT/Opt/V/I, bare kid"
+ },
+ {
+  "name": "agreeMerged",
+  "type": "Btn",
+  "V": "Yes",
+  "DV": "Off",
+  "Ff": 0,
+  "widgets": 1,
+  "page": 0,
+  "note": "merged, V/AS=/Yes"
+ },
+ {
+  "name": "agreeSep",
+  "type": "Btn",
+  "V": "OnState",
+  "DV": "Off",
+  "Ff": 0,
+  "widgets": 1,
+  "page": 0,
+  "note": "separate parent V, kid AS=/OnState"
+ },
+ {
+  "name": "agreeMulti",
+  "type": "Btn",
+  "V": "Off",
+  "DV": "Off",
+  "Ff": 0,
+  "widgets": 2,
+  "page": 0,
+  "note": "2 kids same checkbox, both Off"
+ },
+ {
+  "name": "gender",
+  "type": "Btn",
+  "V": "Choice2",
+  "DV": "Off",
+  "Ff": 32768,
+  "widgets": 3,
+  "page": 0,
+  "note": "radio Ff=1<<15, kids export Choice1/2/3"
+ },
+ {
+  "name": "pushBtn",
+  "type": "Btn",
+  "V": "",
+  "DV": "",
+  "Ff": 65536,
+  "widgets": 1,
+  "page": 0,
+  "note": "pushbutton Ff=1<<16, no V"
+ },
+ {
+  "name": "signature1",
+  "type": "Sig",
+  "V": "",
+  "DV": "",
+  "Ff": 0,
+  "widgets": 1,
+  "page": 0,
+  "note": "empty Sig, no V/AP"
+ }
+]
