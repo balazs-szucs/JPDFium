@@ -12,6 +12,8 @@ import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
 import stirling.software.jpdfium.doc.PdfPageImporter;
+import stirling.software.jpdfium.doc.PdfSalvage;
+import stirling.software.jpdfium.exception.PdfCorruptException;
 import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
@@ -198,9 +200,124 @@ public final class PdfDocument implements AutoCloseable {
     public static PdfDocument open(Path path) {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         Path abs = path.toAbsolutePath();
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
+        try {
+            PdfDocument doc = new PdfDocument(JpdfiumLib.docOpen(abs.toString()));
+            doc.sourcePath = abs;
+            PdfDocument result = maybeSalvageBrokenOpen(doc, () -> readForSalvage(abs), null);
+            if (result != doc) {
+                result.sourcePath = abs;
+            }
+            return result;
+        } catch (PdfCorruptException corrupt) {
+            return salvageFromPath(abs, null, corrupt);
+        }
+    }
+
+    /**
+     * Best-effort structural salvage, tried only after a normal open failed with
+     * {@link PdfCorruptException}: the bytes are rebuilt by {@link PdfSalvage}
+     * (fresh xref/trailer, object streams unpacked) and opened directly. When the
+     * rebuilt bytes do not open either, the original failure is rethrown, so
+     * salvage can never turn a readable document into a different one.
+     */
+    private static PdfDocument trySalvage(byte[] data, String password, PdfCorruptException original) {
+        byte[] rebuilt;
+        try {
+            rebuilt = PdfSalvage.rebuild(data);
+        } catch (RuntimeException _) {
+            throw original;
+        }
+        if (rebuilt == null) {
+            throw original;
+        }
+        try {
+            PdfDocument doc = (password == null || password.isEmpty())
+                    ? new PdfDocument(JpdfiumLib.docOpenBytes(rebuilt))
+                    : new PdfDocument(JpdfiumLib.docOpenBytesProtected(rebuilt, password));
+            doc.sourceBytes = rebuilt;
+            return doc;
+        } catch (RuntimeException salvageFailure) {
+            original.addSuppressed(salvageFailure);
+            throw original;
+        }
+    }
+
+    private static PdfDocument salvageFromPath(Path abs, String password, PdfCorruptException original) {
+        byte[] data = readForSalvage(abs);
+        if (data == null) {
+            throw original;
+        }
+        PdfDocument doc = trySalvage(data, password, original);
         doc.sourcePath = abs;
         return doc;
+    }
+
+    private static byte[] readForSalvage(Path path) {
+        try {
+            if (Files.size(path) > PdfSalvage.MAX_SALVAGE_BYTES) {
+                return null;
+            }
+            return Files.readAllBytes(path);
+        } catch (IOException _) {
+            return null;
+        }
+    }
+
+    /**
+     * Some corrupt files open with a page count but fail when the first page is
+     * actually loaded (for example a page or font object trapped in an object
+     * stream the native parser cannot decode, or behind a lying {@code /First}).
+     * Probe-load page 0 after a successful open; when that fails, swap in the
+     * salvaged rebuild if one loads. When no rebuild loads, the originally
+     * opened document is returned unchanged.
+     */
+    private static PdfDocument maybeSalvageBrokenOpen(PdfDocument doc,
+            java.util.function.Supplier<byte[]> dataSupplier, String password) {
+        if (firstPageLoads(doc)) {
+            return doc;
+        }
+        byte[] data = dataSupplier.get();
+        if (data == null) {
+            return doc;
+        }
+        PdfDocument salvaged;
+        try {
+            salvaged = trySalvage(data, password,
+                    new PdfCorruptException("first page failed to load on open"));
+        } catch (PdfCorruptException _) {
+            return doc;
+        }
+        if (!firstPageLoads(salvaged)) {
+            // The rebuild opens but is no better page-wise (e.g. members of an
+            // object stream this build cannot decode were dropped): keep the
+            // originally opened document rather than swapping in an equal dud.
+            try {
+                salvaged.close();
+            } catch (RuntimeException _) {
+                // Best effort: returning the original document is the priority.
+            }
+            return doc;
+        }
+        try {
+            doc.close();
+        } catch (RuntimeException _) {
+            // The salvaged document is still returned; a close failure on the
+            // broken original must not mask it.
+        }
+        return salvaged;
+    }
+
+    private static boolean firstPageLoads(PdfDocument doc) {
+        try {
+            if (doc.pageCount() == 0) {
+                return true;
+            }
+            try (PdfPage page = doc.page(0)) {
+                return page != null;
+            }
+        } catch (RuntimeException _) {
+            return false;
+        }
     }
 
     /**
@@ -214,13 +331,22 @@ public final class PdfDocument implements AutoCloseable {
     public static PdfDocument open(byte[] data) {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
-        PdfDocument doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        PdfDocument doc;
+        try {
+            doc = new PdfDocument(JpdfiumLib.docOpenBytes(data));
+        } catch (PdfCorruptException corrupt) {
+            return trySalvage(data, null, corrupt);
+        }
+        PdfDocument opened = maybeSalvageBrokenOpen(doc, () -> data, null);
         // Retained by reference (not copied): an eager whole-document copy cost
         // more than the open itself on hot paths and regressed the byte-open
         // benchmark, so the snapshot contract moves to the caller: do not mutate
         // the array until the document is closed. sourceBytes() still clones.
-        doc.sourceBytes = data;
-        return doc;
+        // A salvaged swap already retains the rebuilt bytes.
+        if (opened == doc) {
+            doc.sourceBytes = data;
+        }
+        return opened;
     }
 
     /**
@@ -233,11 +359,19 @@ public final class PdfDocument implements AutoCloseable {
         if (data == null) throw new IllegalArgumentException("data must not be null");
         if (data.length == 0) throw new IllegalArgumentException("data must not be empty");
         if (password == null) throw new IllegalArgumentException("password must not be null");
-        PdfDocument doc = password.isEmpty()
-                ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
-                : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
-        doc.sourceBytes = data;
-        return doc;
+        PdfDocument doc;
+        try {
+            doc = password.isEmpty()
+                    ? new PdfDocument(JpdfiumLib.docOpenBytes(data))
+                    : new PdfDocument(JpdfiumLib.docOpenBytesProtected(data, password));
+        } catch (PdfCorruptException corrupt) {
+            return trySalvage(data, password, corrupt);
+        }
+        PdfDocument opened = maybeSalvageBrokenOpen(doc, () -> data, password);
+        if (opened == doc) {
+            doc.sourceBytes = data;
+        }
+        return opened;
     }
 
     /**
@@ -317,7 +451,14 @@ public final class PdfDocument implements AutoCloseable {
                     : JpdfiumLib.docOpenProtected(spooled.toAbsolutePath().toString(), password);
             PdfDocument doc = new PdfDocument(handle, spooled);
             ok = true;
-            return doc;
+            return maybeSalvageBrokenOpen(doc, () -> readForSalvage(spooled), password);
+        } catch (PdfCorruptException corrupt) {
+            // Salvage opens from heap bytes; the finally block removes the spool.
+            byte[] data = readForSalvage(spooled);
+            if (data == null) {
+                throw corrupt;
+            }
+            return trySalvage(data, password, corrupt);
         } finally {
             if (!ok) {
                 // The constructor can still throw (for example while resolving the
@@ -413,7 +554,14 @@ public final class PdfDocument implements AutoCloseable {
             // Heap buffers still copy once via docOpenBytes (jextract downcalls reject them).
             int remaining = buffer.remaining();
             MemorySegment seg = MemorySegment.ofBuffer(buffer.duplicate());
-            long handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            long handle;
+            try {
+                handle = JpdfiumLib.docOpenSegment(seg, seg.byteSize());
+            } catch (PdfCorruptException corrupt) {
+                byte[] bytes = new byte[remaining];
+                buffer.duplicate().get(bytes);
+                return trySalvage(bytes, null, corrupt);
+            }
             // Advance position to match the heap path (buffer.get(bytes) does the same).
             buffer.position(buffer.position() + remaining);
             return new PdfDocument(handle);
@@ -454,10 +602,19 @@ public final class PdfDocument implements AutoCloseable {
         if (path == null) throw new IllegalArgumentException("path must not be null");
         if (password == null) throw new IllegalArgumentException("password must not be null");
         if (password.isEmpty()) return open(path);
-        PdfDocument doc =
-                new PdfDocument(JpdfiumLib.docOpenProtected(path.toAbsolutePath().toString(), password));
-        doc.sourcePath = path.toAbsolutePath();
-        return doc;
+        Path abs = path.toAbsolutePath();
+        try {
+            PdfDocument doc =
+                    new PdfDocument(JpdfiumLib.docOpenProtected(abs.toString(), password));
+            doc.sourcePath = abs;
+            PdfDocument result = maybeSalvageBrokenOpen(doc, () -> readForSalvage(abs), password);
+            if (result != doc) {
+                result.sourcePath = abs;
+            }
+            return result;
+        } catch (PdfCorruptException corrupt) {
+            return salvageFromPath(abs, password, corrupt);
+        }
     }
 
     /** Original open path, or null when not file-backed. Never deleted here. */

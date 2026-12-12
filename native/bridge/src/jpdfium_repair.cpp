@@ -517,11 +517,14 @@ extern "C" {
 JPDFIUM_EXPORT int32_t jpdfium_repair_pdf(const uint8_t* input, int64_t inputLen, uint8_t** output,
                                           int64_t* outputLen, int32_t) {
     if (!input || inputLen <= 0 || !output || !outputLen) return JPDFIUM_REPAIR_FAILED;
-    // Without qpdf, just pass through the bytes unchanged
-    *outputLen = inputLen;
-    *output = (uint8_t*)malloc(static_cast<size_t>(inputLen));
-    memcpy(*output, input, static_cast<size_t>(inputLen));
-    return JPDFIUM_REPAIR_CLEAN;
+    // Without qpdf there is no repair engine. Do not copy a damaged PDF through
+    // and report it as clean: signal that repair is unavailable instead,
+    // matching the file-backed entry point below.
+    (void)input;
+    (void)inputLen;
+    *output = nullptr;
+    *outputLen = 0;
+    return JPDFIUM_REPAIR_FAILED;
 }
 
 JPDFIUM_EXPORT int32_t jpdfium_repair_pdf_file(const char* inputPath, const char* outputPath,
