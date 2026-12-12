@@ -63,6 +63,7 @@ public final class PdfMerge {
      * page targets remapped to the merged page order.
      */
     public static PdfDocument merge(List<PdfDocument> documents, StorageOptions options) {
+        if (documents == null) throw new IllegalArgumentException("documents must not be null");
         if (documents.isEmpty()) throw new IllegalArgumentException("At least one document is required");
         if (documents.size() == 1) return reopenViaBytes(documents.getFirst());
 

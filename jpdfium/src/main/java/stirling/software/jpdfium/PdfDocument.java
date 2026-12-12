@@ -539,6 +539,7 @@ public final class PdfDocument implements AutoCloseable {
      * Create a PDF document containing a single BufferedImage.
      */
     public static PdfDocument fromImage(BufferedImage image) {
+        if (image == null) throw new IllegalArgumentException("image must not be null");
         return fromImages(List.of(image));
     }
 
@@ -546,6 +547,7 @@ public final class PdfDocument implements AutoCloseable {
      * Create a PDF document containing a single BufferedImage with custom options.
      */
     public static PdfDocument fromImage(BufferedImage image, ImageToPdfOptions options) {
+        if (image == null) throw new IllegalArgumentException("image must not be null");
         return fromImages(List.of(image), options);
     }
 
@@ -774,10 +776,21 @@ public final class PdfDocument implements AutoCloseable {
      *
      * @param index zero-based page index
      * @return open page handle
+     * @throws IndexOutOfBoundsException if {@code index} is negative or not less than {@link #pageCount()}
      */
     public PdfPage page(int index) {
         ensureOpen();
+        int count = pageCount();
+        if (index < 0 || index >= count) {
+            throw new IndexOutOfBoundsException(
+                    "page index " + index + " out of bounds for document with " + count + " pages");
+        }
         return PdfPage.open(this, handle, index);
+    }
+
+    /** True once {@link #close()} has run; mirrors {@link PdfPage#isClosed()}. */
+    public boolean isClosed() {
+        return closed.get();
     }
 
     /**
