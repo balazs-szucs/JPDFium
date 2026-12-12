@@ -115,7 +115,13 @@ public final class PdfVersionConverter {
      * handled by the writer rather than a header-only edit.
      */
     public static boolean forceVersion(Path input, Path output, PdfVersion version) {
-        return version != null && QpdfLib.forceVersionToFile(input, output, version.toString());
+        if (version == null) return false;
+        try {
+            PdfSignatures.assertNotSigned(input, "version rewrite");
+        } catch (IOException e) {
+            throw new JPDFiumException("version rewrite failed", e);
+        }
+        return QpdfLib.forceVersionToFile(input, output, version.toString());
     }
 
     /**
@@ -123,6 +129,7 @@ public final class PdfVersionConverter {
      */
     public static byte[] forceVersion(byte[] input, PdfVersion version) {
         if (input == null || version == null) return null;
+        PdfSignatures.assertNotSigned(input, "version rewrite");
         if (!QpdfLib.isForceVersionSupported()) {
             throw new JPDFiumException("forceVersion requires native QPDF version rewrite support");
         }
@@ -139,6 +146,7 @@ public final class PdfVersionConverter {
      */
     public static void saveWithVersionToStream(MemorySegment rawDoc, PdfVersion version,
             OutputStream out) throws IOException {
+        PdfSignatures.assertNotSigned(rawDoc, "version save");
         FileWriteSink.begin(out);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment fileWrite = FileWriteSink.allocateStruct(arena);

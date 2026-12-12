@@ -663,6 +663,33 @@ public final class JpdfiumLib {
         }
     }
 
+    public static Path saveBytesToTempFile(byte[] bytes, SaveOptions options) {
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        Path tmp;
+        try {
+            try {
+                tmp = Files.createTempFile("jpdfium-save-", ".pdf",
+                        PosixFilePermissions.asFileAttribute(
+                                PosixFilePermissions.fromString("rw-------")));
+            } catch (UnsupportedOperationException e) {
+                tmp = Files.createTempFile("jpdfium-save-", ".pdf");
+            }
+        } catch (IOException e) {
+            throw new JPDFiumException("save temp creation failed", e);
+        }
+        try {
+            Files.write(tmp, bytes);
+            OutputTransaction.validateStaged(tmp, opts);
+            return tmp;
+        } catch (Throwable t) {
+            OutputTransaction.deleteQuietly(tmp);
+            if (t instanceof JPDFiumException jex) throw jex;
+            if (t instanceof IOException ioe) throw new JPDFiumException("save failed", ioe);
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("save failed", t);
+        }
+    }
+
     public static byte[] docSaveBytes(long doc) {
         Lock saveLock = QpdfLib.acquireSaveReadLock();
         try {

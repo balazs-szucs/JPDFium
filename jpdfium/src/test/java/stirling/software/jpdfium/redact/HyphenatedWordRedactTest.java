@@ -22,7 +22,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 class HyphenatedWordRedactTest {
 
     private static final String TRACEMONKEY = "/pdfs/general/mozilla_tracemonkey.pdf";
-    private static final String W2 = "/pdfs/general/irs_w2.pdf";
+    private static final String W2 = "/pdfs/general/basic-text.pdf";
 
     @Test
     void wordsHyphenatedAcrossLinesAreRedacted() throws Exception {

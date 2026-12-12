@@ -28,6 +28,7 @@ import stirling.software.jpdfium.panama.EmbedPdfTextBindings;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
 
@@ -116,6 +117,8 @@ public final class PdfDocument implements AutoCloseable {
      */
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
+    private volatile boolean sanitizeOnSave;
+    private volatile Boolean signedForSaveCache;
 
     PdfDocument(long handle) {
         this(handle, null);
@@ -1203,6 +1206,22 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         if (destination == null) throw new IllegalArgumentException("destination must not be null");
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            Path source = sourcePath;
+            if (source != null
+                    && source.toAbsolutePath().equals(destination.toAbsolutePath())) {
+                throw new JPDFiumException(
+                        "refusing to save a signed document over its own source file");
+            }
+            try (OutputTransaction tx = OutputTransaction.begin(destination, opts.durable())) {
+                Files.write(tx.staging(), verbatim);
+                tx.publish(opts);
+            } catch (IOException e) {
+                throw new JPDFiumException("docSaveToFile failed", e);
+            }
+            return;
+        }
         // Staging, reopen validation, and publish all live in docSaveToFile
         // (via OutputTransaction.publish); duplicating the probe here would
         // let the two paths drift.
@@ -1245,7 +1264,17 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void saveTo(WritableByteChannel channel, SaveOptions options) throws IOException {
         ensureOpen();
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            checkVerbatimCap(verbatim, opts.maxOutputBytes());
+            ByteBuffer buf = ByteBuffer.wrap(verbatim);
+            while (buf.hasRemaining()) {
+                channel.write(buf);
+            }
+            return;
+        }
+        JpdfiumLib.docSaveTo(handle, channel, opts);
     }
 
     /**
@@ -1302,17 +1331,168 @@ public final class PdfDocument implements AutoCloseable {
      */
     public Path saveToTempFile(SaveOptions options) {
         ensureOpen();
-        return JpdfiumLib.docSaveToTempFile(handle, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            return JpdfiumLib.saveBytesToTempFile(verbatim, opts);
+        }
+        return JpdfiumLib.docSaveToTempFile(handle, opts);
+    }
+
+    /** Full-save signature guard */
+    private byte[] verbatimSignedSourceOrNull() {
+        if (!signedForSave()) return null;
+        if (isContentModified() || sanitizeOnSave) throw signedFullSaveRefusal();
+        byte[] source = sourceBytes;
+        if (source == null && sourcePath != null) {
+            try {
+                source = Files.readAllBytes(sourcePath);
+            } catch (IOException e) {
+                throw new JPDFiumException("failed to read signed source bytes", e);
+            }
+        }
+        if (source == null) return null;
+        if (isEncryptedForVerbatim()) return source.clone();
+        byte[] live = JpdfiumLib.docSaveBytes(handle);
+        byte[] pristineBytes;
+        try (PdfDocument pristine = PdfDocument.open(source.clone())) {
+            pristineBytes = JpdfiumLib.docSaveBytes(pristine.handle);
+        } catch (RuntimeException e) {
+            throw signedFullSaveRefusal();
+        }
+        if (!java.util.Arrays.equals(
+                normalizeDocumentId(pristineBytes), normalizeDocumentId(live))) {
+            throw signedFullSaveRefusal();
+        }
+        return source.clone();
+    }
+
+    private boolean isEncryptedForVerbatim() {
+        try {
+            return stirling.software.jpdfium.doc.PdfEncryption.isEncrypted(rawDocSegment);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static JPDFiumException signedFullSaveRefusal() {
+        return new JPDFiumException("full save refuses a signed document: rewriting "
+                + PdfSignatures.REFUSAL_MARKER + ". Use saveBytesIncremental() to append "
+                + "a revision instead, or remove the signature first.");
+    }
+
+    private boolean signedForSave() {
+        Boolean cached = signedForSaveCache;
+        if (cached != null) return cached;
+        boolean signed = detectSignedForSave();
+        signedForSaveCache = signed;
+        return signed;
+    }
+
+    private boolean detectSignedForSave() {
+        try {
+            if (signatureCount() > 0) return true;
+        } catch (RuntimeException ignored) {
+        }
+        byte[] retained = sourceBytes;
+        if (retained != null) return PdfSignatures.hasEmbeddedSignature(retained);
+        Path path = sourcePath;
+        if (path != null) {
+            try {
+                return PdfSignatures.hasEmbeddedSignature(path);
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static void checkVerbatimCap(byte[] bytes, long capOption) {
+        long cap = capOption > 0 ? capOption : JpdfiumLib.maxSaveResultBytes();
+        if (cap > 0 && bytes.length > cap) {
+            throw new JPDFiumException("save output " + bytes.length
+                    + " bytes exceeds limit " + cap);
+        }
     }
 
     /**
      * Serialise the document to a byte array.
      *
+     * <p>A signed, unedited document returns its open-time bytes verbatim so
+     * the signature stays valid; a signed, edited document is refused (use
+     * {@link #saveBytesIncremental()}).
+     *
      * @return PDF bytes
      */
     public byte[] saveBytes() {
         ensureOpen();
-        return JpdfiumLib.docSaveBytes(handle);
+        byte[] verbatim = verbatimSignedSourceOrNull();
+        if (verbatim != null) {
+            checkVerbatimCap(verbatim, 0);
+            return verbatim;
+        }
+        return normalizeDocumentId(JpdfiumLib.docSaveBytes(handle));
+    }
+
+     /**
+      * PDFium regenerates the second /ID element on every save (per-revision
+      * identifier), so repeat saves of unchanged content differ in those bytes.
+      * saveBytes() rewrites the second element to match the first, keeping the
+      * length unchanged. File and incremental saves are not normalized.
+      */
+    private static byte[] normalizeDocumentId(byte[] bytes) {
+        if (bytes == null || bytes.length < 76) return bytes;
+        byte[] needle = {'/', 'I', 'D', '[', '<'};
+        int pairStart = -1;
+        int pairFirst = -1;
+        int pairSecond = -1;
+        for (int i = bytes.length - needle.length - 68; i >= 0; i--) {
+            boolean match = true;
+            for (int k = 0; k < needle.length; k++) {
+                if (bytes[i + k] != needle[k]) { match = false; break; }
+            }
+            if (!match) continue;
+            int first = i + needle.length;
+            int sep = first + 32;
+            int second = sep + 2;
+            if (second + 32 <= bytes.length
+                    && bytes[sep] == '>' && bytes[sep + 1] == '<'
+                    && bytes[second + 32] == '>'
+                    && isHex(bytes, first, 32) && isHex(bytes, second, 32)) {
+                pairStart = i;
+                pairFirst = first;
+                pairSecond = second;
+                break;
+            }
+        }
+        if (pairStart < 0) return bytes;
+        byte[] firstHex = java.util.Arrays.copyOfRange(bytes, pairFirst, pairFirst + 32);
+        // Rewrite every occurrence of this exact pair (linearized files carry
+        // the same /ID in two trailers).
+        for (int i = 0; i + needle.length + 68 <= bytes.length; i++) {
+            if (bytes[i] != '/' || bytes[i + 1] != 'I' || bytes[i + 2] != 'D'
+                    || bytes[i + 3] != '[' || bytes[i + 4] != '<') {
+                continue;
+            }
+            int first = i + needle.length;
+            int second = first + 34;
+            if (bytes[first + 32] == '>' && bytes[first + 33] == '<'
+                    && bytes[second + 32] == '>' && bytes[second + 33] == ']'
+                    && java.util.Arrays.equals(bytes, first, first + 32, firstHex, 0, 32)
+                    && isHex(bytes, second, 32)) {
+                System.arraycopy(firstHex, 0, bytes, second, 32);
+            }
+        }
+        return bytes;
+    }
+
+    private static boolean isHex(byte[] b, int off, int len) {
+        for (int i = off; i < off + len; i++) {
+            byte c = b[i];
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     /**
@@ -1461,6 +1641,12 @@ public final class PdfDocument implements AutoCloseable {
      * <p>This is the recommended save mode during annotation-based redaction
      * workflows where the document stays open between mark/commit cycles.
      *
+     * <p>For a signed document this is the only save that preserves the
+     * signature: the sealed revision stays byte-identical and the changes
+     * arrive as a later revision. Whether post-signing revisions are
+     * permitted is governed by the signature's DocMDP/UR3 permissions; the
+     * caller must enforce them.
+     *
      * @return byte array containing the incrementally-saved PDF
      */
     public byte[] saveBytesIncremental() {
@@ -1513,6 +1699,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void setSanitizeOnSave(boolean enable) {
         ensureOpen();
+        this.sanitizeOnSave = enable;
         JpdfiumLib.docSetSanitizeOnSave(handle, enable);
     }
 

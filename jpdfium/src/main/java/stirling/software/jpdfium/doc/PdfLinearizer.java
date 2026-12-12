@@ -27,12 +27,15 @@ public final class PdfLinearizer {
      */
     public static void linearize(Path input, Path output) {
         try {
+            PdfSignatures.assertNotSigned(input, "linearization");
             PdfOptimizer.optimize(input, output,
                     PdfOptimizer.LINEARIZE,
                     PdfOptimizer.DEFAULT,
                     PdfOptimizer.OBJECT_STREAMS_GENERATE,
                     PdfOptimizer.DEFAULT,
                     PdfOptimizer.DEFAULT);
+        } catch (JPDFiumException e) {
+            throw e;
         } catch (IOException e) {
             throw new JPDFiumException("qpdf linearization failed", e);
         }
