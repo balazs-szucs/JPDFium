@@ -1,0 +1,626 @@
+[
+ {
+  "id": "A01-noargs",
+  "note": "",
+  "argv": [],
+  "rc": 2,
+  "duration_s": 0.15,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium - PDF processing CLI (GraalVM native)\n\nUsage: jpdfium <operation> <args...>\n\nOperations:\n\n  info <input.pdf>                             Print page count, page sizes and metadata\n  text <input.pdf> <output.txt>                Extract text to a plain-text file\n  render <input.pdf> <output-dir> [--dpi N]    Render every page to a PNG\n  merge <output.pdf> <input1.pdf> <input2.pdf> ... Merge multiple PDFs into one\n  split <input.pdf> <output-dir> [--pages-per N] Split a PDF into N-page parts\n  redact-region <in.pdf> <out.pdf> --rect x,y,w,h [--color AARRGGBB] [--remove] [--page N] Redact a rectangular region on every page\n  redact-words <in.pdf> <out.pdf> --words a,b,c [--color AARRGGBB] [--remove] [--page N] Redact matching words on every page\n  redact-pattern <in.pdf> <out.pdf> --pattern REGEX [--color AARRGGBB] [--remove] [--page N] Redact text matching a regex on every page\n  flatten <in.pdf> <out.pdf>                   Flatten all annotations into page content\n  compress <in.pdf> <out.pdf> [--preset WEB|SCREEN|PRINT|LOSSLESS|MAXIMUM] Compress a PDF\n  auto-crop <in.pdf> <out.pdf> [--margin F]    Trim page margins to content bounds\n  watermark <in.pdf> <out.pdf> --text TEXT [--opacity F] [--color AARRGGBB] [--size F] [--rotation F] Stamp a diagonal text watermark\n  header-footer <in.pdf> <out.pdf> [--header TEXT] [--footer TEXT] [--size F] Add a header and/or footer to every page\n  bates <in.pdf> <out.pdf> [--prefix P] [--start N] [--digits N] Add Bates numbering to every page\n  repair <in.pdf> <out.pdf>                    Rebuild a damaged PDF\n  rotate <in.pdf> <out.pdf> [--degrees 90|180|270] Rotate every page\n  mirror-h <in.pdf> <out.pdf>                  Mirror every page horizontally\n  mirror-v <in.pdf> <out.pdf>                  Mirror every page vertically\n  grayscale <in.pdf> <out.pdf>                 Convert every page to grayscale\n  background <in.pdf> <out.pdf> --color RRGGBB Add a solid background color to every page\n  deskew <in.pdf> <out.pdf> [--max-angle F] [--accuracy F] Correct page skew\n  scale <in.pdf> <out.pdf> [--paper A4|A3|LETTER] [--fit WIDTH|HEIGHT|PAGE] Resize every page to a paper size\n  pages <in.pdf> <out.pdf> --range 1-3,5,7-9   Extract the given page range\n  reverse <in.pdf> <out.pdf>                   Reverse page order\n  nup <in.pdf> <out.pdf> [--cols N] [--rows N] Lay pages out N-up on larger sheets\n  sanitize <in.pdf> <out.pdf>                  Strip hidden content and metadata\n  toc <in.pdf> <out.pdf>                       Generate a table of contents from headings\n  version                                      Print JPDFium version, binary size, platform and runtime details\n  bench <input.pdf> [--dpi N] [--iterations N] Benchmark PDF parsing, rendering, text extraction and memory throughput\n\nCommon flags:\n  --force      overwrite an existing output file\n  --quiet      suppress success messages\n  --verbose    print stack traces on failure\n  --perf       print execution latency and heap memory stats\n  --time       alias of --perf for transform operations\n  --password PWD  open an encrypted input PDF (never printed;\n                  not accepted by merge or repair)\n\nExit codes: 0 success, 1 processing failure, 2 usage error, 70 fatal.\n\n",
+  "stderr_clean": "jpdfium - PDF processing CLI (GraalVM native)\n\nUsage: jpdfium <operation> <args...>\n\nOperations:\n\n  info <input.pdf>                             Print page count, page sizes and metadata\n  text <input.pdf> <output.txt>                Extract text to a plain-text file\n  render <input.pdf> <output-dir> [--dpi N]    Render every page to a PNG\n  merge <output.pdf> <input1.pdf> <input2.pdf> ... Merge multiple PDFs into one\n  split <input.pdf> <output-dir> [--pages-per N] Split a PDF into N-page parts\n  redact-region <in.pdf> <out.pdf> --rect x,y,w,h [--color AARRGGBB] [--remove] [--page N] Redact a rectangular region on every page\n  redact-words <in.pdf> <out.pdf> --words a,b,c [--color AARRGGBB] [--remove] [--page N] Redact matching words on every page\n  redact-pattern <in.pdf> <out.pdf> --pattern REGEX [--color AARRGGBB] [--remove] [--page N] Redact text matching a regex on every page\n  flatten <in.pdf> <out.pdf>                   Flatten all annotations into page content\n  compress <in.pdf> <out.pdf> [--preset WEB|SCREEN|PRINT|LOSSLESS|MAXIMUM] Compress a PDF\n  auto-crop <in.pdf> <out.pdf> [--margin F]    Trim page margins to content bounds\n  watermark <in.pdf> <out.pdf> --text TEXT [--opacity F] [--color AARRGGBB] [--size F] [--rotation F] Stamp a diagonal text watermark\n  header-footer <in.pdf> <out.pdf> [--header TEXT] [--footer TEXT] [--size F] Add a header and/or footer to every page\n  bates <in.pdf> <out.pdf> [--prefix P] [--start N] [--digits N] Add Bates numbering to every page\n  repair <in.pdf> <out.pdf>                    Rebuild a damaged PDF\n  rotate <in.pdf> <out.pdf> [--degrees 90|180|270] Rotate every page\n  mirror-h <in.pdf> <out.pdf>                  Mirror every page horizontally\n  mirror-v <in.pdf> <out.pdf>                  Mirror every page vertically\n  grayscale <in.pdf> <out.pdf>                 Convert every page to grayscale\n  background <in.pdf> <out.pdf> --color RRGGBB Add a solid background color to every page\n  deskew <in.pdf> <out.pdf> [--max-angle F] [--accuracy F] Correct page skew\n  scale <in.pdf> <out.pdf> [--paper A4|A3|LETTER] [--fit WIDTH|HEIGHT|PAGE] Resize every page to a paper size\n  pages <in.pdf> <out.pdf> --range 1-3,5,7-9   Extract the given page range\n  reverse <in.pdf> <out.pdf>                   Reverse page order\n  nup <in.pdf> <out.pdf> [--cols N] [--rows N] Lay pages out N-up on larger sheets\n  sanitize <in.pdf> <out.pdf>                  Strip hidden content and metadata\n  toc <in.pdf> <out.pdf>                       Generate a table of contents from headings\n  version                                      Print JPDFium version, binary size, platform and runtime details\n  bench <input.pdf> [--dpi N] [--iterations N] Benchmark PDF parsing, rendering, text extraction and memory throughput\n\nCommon flags:\n  --force      overwrite an existing output file\n  --quiet      suppress success messages\n  --verbose    print stack traces on failure\n  --perf       print execution latency and heap memory stats\n  --time       alias of --perf for transform operations\n  --password PWD  open an encrypted input PDF (never printed;\n                  not accepted by merge or repair)\n\nExit codes: 0 success, 1 processing failure, 2 usage error, 70 fatal.\n",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium - PDF processing CLI (GraalVM native)\\n\\nUsage: jpdfium <operation> <args...>\\n\\nOperations:\\n\\n  info <input.pdf>                             Print page count, page sizes and metadata\\n  text <input.pdf> <output.txt>                Extract text to a plain-text file\\n  render <input.pdf> <output-dir"
+ },
+ {
+  "id": "A06-unknown-op",
+  "note": "",
+  "argv": [
+   "does-not-exist"
+  ],
+  "rc": 2,
+  "duration_s": 0.16,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: unknown operation 'does-not-exist'\njpdfium - PDF processing CLI (GraalVM native)\n\nUsage: jpdfium <operation> <args...>\n\nOperations:\n\n  info <input.pdf>                             Print page count, page sizes and metadata\n  text <input.pdf> <output.txt>                Extract text to a plain-text file\n  render <input.pdf> <output-dir> [--dpi N]    Render every page to a PNG\n  merge <output.pdf> <input1.pdf> <input2.pdf> ... Merge multiple PDFs into one\n  split <input.pdf> <output-dir> [--pages-per N] Split a PDF into N-page parts\n  redact-region <in.pdf> <out.pdf> --rect x,y,w,h [--color AARRGGBB] [--remove] [--page N] Redact a rectangular region on every page\n  redact-words <in.pdf> <out.pdf> --words a,b,c [--color AARRGGBB] [--remove] [--page N] Redact matching words on every page\n  redact-pattern <in.pdf> <out.pdf> --pattern REGEX [--color AARRGGBB] [--remove] [--page N] Redact text matching a regex on every page\n  flatten <in.pdf> <out.pdf>                   Flatten all annotations into page content\n  compress <in.pdf> <out.pdf> [--preset WEB|SCREEN|PRINT|LOSSLESS|MAXIMUM] Compress a PDF\n  auto-crop <in.pdf> <out.pdf> [--margin F]    Trim page margins to content bounds\n  watermark <in.pdf> <out.pdf> --text TEXT [--opacity F] [--color AARRGGBB] [--size F] [--rotation F] Stamp a diagonal text watermark\n  header-footer <in.pdf> <out.pdf> [--header TEXT] [--footer TEXT] [--size F] Add a header and/or footer to every page\n  bates <in.pdf> <out.pdf> [--prefix P] [--start N] [--digits N] Add Bates numbering to every page\n  repair <in.pdf> <out.pdf>                    Rebuild a damaged PDF\n  rotate <in.pdf> <out.pdf> [--degrees 90|180|270] Rotate every page\n  mirror-h <in.pdf> <out.pdf>                  Mirror every page horizontally\n  mirror-v <in.pdf> <out.pdf>                  Mirror every page vertically\n  grayscale <in.pdf> <out.pdf>                 Convert every page to grayscale\n  background <in.pdf> <out.pdf> --color RRGGBB Add a solid background color to every page\n  deskew <in.pdf> <out.pdf> [--max-angle F] [--accuracy F] Correct page skew\n  scale <in.pdf> <out.pdf> [--paper A4|A3|LETTER] [--fit WIDTH|HEIGHT|PAGE] Resize every page to a paper size\n  pages <in.pdf> <out.pdf> --range 1-3,5,7-9   Extract the given page range\n  reverse <in.pdf> <out.pdf>                   Reverse page order\n  nup <in.pdf> <out.pdf> [--cols N] [--rows N] Lay pages out N-up on larger sheets\n  sanitize <in.pdf> <out.pdf>                  Strip hidden content and metadata\n  toc <in.pdf> <out.pdf>                       Generate a table of contents from headings\n  version                                      Print JPDFium version, binary size, platform and runtime details\n  bench <input.pdf> [--dpi N] [--iterations N] Benchmark PDF parsing, rendering, text extraction and memory throughput\n\nCommon flags:\n  --force      overwrite an existing output file\n  --quiet      suppress success messages\n  --verbose    print stack traces on failure\n  --perf       print execution latency and heap memory stats\n  --time       alias of --perf for transform operations\n  --password PWD  open an encrypted input PDF (never printed;\n                  not accepted by merge or repair)\n\nExit codes: 0 success, 1 processing failure, 2 usage error, 70 fatal.\n\n",
+  "stderr_clean": "jpdfium: unknown operation 'does-not-exist'\njpdfium - PDF processing CLI (GraalVM native)\n\nUsage: jpdfium <operation> <args...>\n\nOperations:\n\n  info <input.pdf>                             Print page count, page sizes and metadata\n  text <input.pdf> <output.txt>                Extract text to a plain-text file\n  render <input.pdf> <output-dir> [--dpi N]    Render every page to a PNG\n  merge <output.pdf> <input1.pdf> <input2.pdf> ... Merge multiple PDFs into one\n  split <input.pdf> <output-dir> [--pages-per N] Split a PDF into N-page parts\n  redact-region <in.pdf> <out.pdf> --rect x,y,w,h [--color AARRGGBB] [--remove] [--page N] Redact a rectangular region on every page\n  redact-words <in.pdf> <out.pdf> --words a,b,c [--color AARRGGBB] [--remove] [--page N] Redact matching words on every page\n  redact-pattern <in.pdf> <out.pdf> --pattern REGEX [--color AARRGGBB] [--remove] [--page N] Redact text matching a regex on every page\n  flatten <in.pdf> <out.pdf>                   Flatten all annotations into page content\n  compress <in.pdf> <out.pdf> [--preset WEB|SCREEN|PRINT|LOSSLESS|MAXIMUM] Compress a PDF\n  auto-crop <in.pdf> <out.pdf> [--margin F]    Trim page margins to content bounds\n  watermark <in.pdf> <out.pdf> --text TEXT [--opacity F] [--color AARRGGBB] [--size F] [--rotation F] Stamp a diagonal text watermark\n  header-footer <in.pdf> <out.pdf> [--header TEXT] [--footer TEXT] [--size F] Add a header and/or footer to every page\n  bates <in.pdf> <out.pdf> [--prefix P] [--start N] [--digits N] Add Bates numbering to every page\n  repair <in.pdf> <out.pdf>                    Rebuild a damaged PDF\n  rotate <in.pdf> <out.pdf> [--degrees 90|180|270] Rotate every page\n  mirror-h <in.pdf> <out.pdf>                  Mirror every page horizontally\n  mirror-v <in.pdf> <out.pdf>                  Mirror every page vertically\n  grayscale <in.pdf> <out.pdf>                 Convert every page to grayscale\n  background <in.pdf> <out.pdf> --color RRGGBB Add a solid background color to every page\n  deskew <in.pdf> <out.pdf> [--max-angle F] [--accuracy F] Correct page skew\n  scale <in.pdf> <out.pdf> [--paper A4|A3|LETTER] [--fit WIDTH|HEIGHT|PAGE] Resize every page to a paper size\n  pages <in.pdf> <out.pdf> --range 1-3,5,7-9   Extract the given page range\n  reverse <in.pdf> <out.pdf>                   Reverse page order\n  nup <in.pdf> <out.pdf> [--cols N] [--rows N] Lay pages out N-up on larger sheets\n  sanitize <in.pdf> <out.pdf>                  Strip hidden content and metadata\n  toc <in.pdf> <out.pdf>                       Generate a table of contents from headings\n  version                                      Print JPDFium version, binary size, platform and runtime details\n  bench <input.pdf> [--dpi N] [--iterations N] Benchmark PDF parsing, rendering, text extraction and memory throughput\n\nCommon flags:\n  --force      overwrite an existing output file\n  --quiet      suppress success messages\n  --verbose    print stack traces on failure\n  --perf       print execution latency and heap memory stats\n  --time       alias of --perf for transform operations\n  --password PWD  open an encrypted input PDF (never printed;\n                  not accepted by merge or repair)\n\nExit codes: 0 success, 1 processing failure, 2 usage error, 70 fatal.\n",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: unknown operation 'does-not-exist'\\njpdfium - PDF processing CLI (GraalVM native)\\n\\nUsage: jpdfium <operation> <args...>\\n\\nOperations:\\n\\n  info <input.pdf>                             Print page count, page sizes and metadata\\n  text <input.pdf> <output.txt>                Extract text to a plai"
+ },
+ {
+  "id": "A08-version",
+  "note": "",
+  "argv": [
+   "version"
+  ],
+  "rc": 0,
+  "duration_s": 2.38,
+  "stdout": "JPDFium CLI\nVersion:       1.3.4-SNAPSHOT\nRuntime:       JVM (OpenJDK 64-Bit Server VM 25.0.4.1)\nPlatform:      darwin-arm64\nBinary Path:   /Users/brios/Library/Java/JavaVirtualMachines/temurin-25.0.4.1/Contents/Home/bin/java\nBinary Size:   68.78 KB (70432 bytes)\nFeatures:\n  - PDFium:    available (core rendering, layout & editing)\n  - QPDF:      available (lossless merge, optimization, sanitization)\n  - PCRE2:     available (JIT regex search/redact)\n  - Rust:      available (lopdf repair, zopfli DEFLATE)\nSystem:\n  - OS:        Mac OS X (aarch64, 27.0.1)\n  - CPUs:      18 available cores\n  - Heap:      29.0 MB used / 12.00 GB max\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "JPDFium CLI\\nVersion:       1.3.4-SNAPSHOT\\nRuntime:       JVM (OpenJDK 64-Bit Server VM 25.0.4.1)\\nPlatform:      darwin-arm64\\nBinary Path:   /Users/brios/Library/Java/JavaVirtualMachines/temurin-25.0.4.1/Contents/Home/bin/java\\nBinary Size:   68.78 KB (70432 bytes)\\nFeatures:\\n  - PDFium:    available (",
+  "stderr_head": ""
+ },
+ {
+  "id": "A11-version-extra",
+  "note": "",
+  "argv": [
+   "version",
+   "junk"
+  ],
+  "rc": 2,
+  "duration_s": 0.29,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: version: expected 0 positional argument(s), got 1\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: version: expected 0 positional argument(s), got 1\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: version: expected 0 positional argument(s), got 1\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B01-extra-positional-flatten",
+  "note": "",
+  "argv": [
+   "flatten",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "extra"
+  ],
+  "rc": 2,
+  "duration_s": 0.51,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: flatten: expected 2 positional argument(s), got 3\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: flatten: expected 2 positional argument(s), got 3\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: flatten: expected 2 positional argument(s), got 3\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B05-foreign-flag-dpi-on-flatten",
+  "note": "",
+  "argv": [
+   "flatten",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "--dpi",
+   "72"
+  ],
+  "rc": 2,
+  "duration_s": 0.66,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: flatten: unrecognized flag --dpi\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: flatten: unrecognized flag --dpi\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: flatten: unrecognized flag --dpi\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B07-bool-force-eq-false",
+  "note": "",
+  "argv": [
+   "flatten",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "--force=false"
+  ],
+  "rc": 2,
+  "duration_s": 0.62,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: flatten: --force does not take a value\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: flatten: --force does not take a value\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: flatten: --force does not take a value\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B10-value-looks-like-flag",
+  "note": "",
+  "argv": [
+   "redact-words",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "--words",
+   "--quiet"
+  ],
+  "rc": 2,
+  "duration_s": 0.33,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: redact-words: missing value for --words\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: redact-words: missing value for --words\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: redact-words: missing value for --words\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B38-pages-range-huge-dos",
+  "note": "",
+  "argv": [
+   "pages",
+   "$DIR/three.pdf",
+   "$DIR/out.pdf",
+   "--range",
+   "1-2147483647"
+  ],
+  "rc": 2,
+  "duration_s": 1.54,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: pages: --range references page 2147483647 but the document has only 3 pages\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: pages: --range references page 2147483647 but the document has only 3 pages\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "three.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: pages: --range references page 2147483647 but the document has only 3 pages\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B42-rect-negative-wh",
+  "note": "",
+  "argv": [
+   "redact-region",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "--rect",
+   "0,0,-5,10"
+  ],
+  "rc": 2,
+  "duration_s": 1.98,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: invalid rect: '0,0,-5,10' (width and height must be > 0)\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: invalid rect: '0,0,-5,10' (width and height must be > 0)\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: invalid rect: '0,0,-5,10' (width and height must be > 0)\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B50-watermark-nan-opacity",
+  "note": "",
+  "argv": [
+   "watermark",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "--text",
+   "X",
+   "--opacity",
+   "NaN"
+  ],
+  "rc": 2,
+  "duration_s": 1.24,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: watermark: invalid value for --opacity: 'NaN'\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: watermark: invalid value for --opacity: 'NaN'\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: watermark: invalid value for --opacity: 'NaN'\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "B54-bates-digits0",
+  "note": "",
+  "argv": [
+   "bates",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "--digits",
+   "0"
+  ],
+  "rc": 2,
+  "duration_s": 0.87,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: --digits must be >= 1 (got 0)\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: --digits must be >= 1 (got 0)\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: --digits must be >= 1 (got 0)\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "C04-flatten",
+  "note": "",
+  "argv": [
+   "flatten",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf"
+  ],
+  "rc": 0,
+  "duration_s": 1.53,
+  "stdout": "flattened /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.5ql7qnr6/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.5ql7qnr6/out.pdf (0.94 s)\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [
+   "out.pdf"
+  ],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf",
+   "out.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "flattened /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.5ql7qnr6/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.5ql7qnr6/out.pdf (0.94 s)\\n",
+  "stderr_head": ""
+ },
+ {
+  "id": "C26-merge",
+  "note": "",
+  "argv": [
+   "merge",
+   "$DIR/out.pdf",
+   "$DIR/a.pdf",
+   "$DIR/b.pdf"
+  ],
+  "rc": 0,
+  "duration_s": 2.0,
+  "stdout": "merged 2 files -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.y0k8sq1h/out.pdf\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [
+   "out.pdf"
+  ],
+  "changed_files": [],
+  "post_files": [
+   "a.pdf",
+   "b.pdf",
+   "out.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "merged 2 files -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.y0k8sq1h/out.pdf\\n",
+  "stderr_head": ""
+ },
+ {
+  "id": "D09-render-garbage",
+  "note": "",
+  "argv": [
+   "render",
+   "$DIR/garbage.pdf",
+   "$DIR/r"
+  ],
+  "rc": 1,
+  "duration_s": 1.5,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.784g1_z5/garbage.pdf\n",
+  "stderr_clean": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.784g1_z5/garbage.pdf",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "garbage.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.784g1_z5/garbage.pdf"
+ },
+ {
+  "id": "D11-split-garbage",
+  "note": "",
+  "argv": [
+   "split",
+   "$DIR/garbage.pdf",
+   "$DIR/s"
+  ],
+  "rc": 1,
+  "duration_s": 2.08,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.wfe6bhu8/garbage.pdf\n",
+  "stderr_clean": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.wfe6bhu8/garbage.pdf",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "garbage.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.wfe6bhu8/garbage.pdf"
+ },
+ {
+  "id": "D18-bench-garbage",
+  "note": "",
+  "argv": [
+   "bench",
+   "$DIR/garbage.pdf"
+  ],
+  "rc": 1,
+  "duration_s": 1.78,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.p8c_v_b3/garbage.pdf\n",
+  "stderr_clean": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.p8c_v_b3/garbage.pdf",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "garbage.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.p8c_v_b3/garbage.pdf"
+ },
+ {
+  "id": "E03-split-existing-part-noforce",
+  "note": "",
+  "argv": [
+   "split",
+   "$DIR/in.pdf",
+   "$DIR/s"
+  ],
+  "rc": 2,
+  "duration_s": 2.18,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: output already exists: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.6yhd2ao2/s/part-001.pdf (pass --force to overwrite)\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: output already exists: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.6yhd2ao2/s/part-001.pdf (pass --force to overwrite)\nRun 'jpdfium help' for usage.",
+  "post_dirs": [
+   "s"
+  ],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "in.pdf",
+   "s/part-001.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: output already exists: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.6yhd2ao2/s/part-001.pdf (pass --force to overwrite)\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "E05-render-existing-png-noforce",
+  "note": "",
+  "argv": [
+   "render",
+   "$DIR/in.pdf",
+   "$DIR/r"
+  ],
+  "rc": 2,
+  "duration_s": 2.26,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: output already exists: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.w5y_sgyc/r/page-001.png (pass --force to overwrite)\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: output already exists: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.w5y_sgyc/r/page-001.png (pass --force to overwrite)\nRun 'jpdfium help' for usage.",
+  "post_dirs": [
+   "r"
+  ],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "in.pdf",
+   "r/page-001.png"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: output already exists: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.w5y_sgyc/r/page-001.png (pass --force to overwrite)\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "E06-merge-out-eq-input1-force",
+  "note": "",
+  "argv": [
+   "merge",
+   "$DIR/a.pdf",
+   "$DIR/a.pdf",
+   "$DIR/b.pdf",
+   "--force"
+  ],
+  "rc": 2,
+  "duration_s": 0.98,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: input and output must be different files: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.oj1azc0b/a.pdf\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: input and output must be different files: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.oj1azc0b/a.pdf\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "a.pdf",
+   "b.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: input and output must be different files: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.oj1azc0b/a.pdf\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "E09-flatten-symlink-alias-samefile",
+  "note": "",
+  "argv": [
+   "flatten",
+   "$DIR/link.pdf",
+   "$DIR/real.pdf",
+   "--force"
+  ],
+  "rc": 2,
+  "duration_s": 0.67,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: input and output must be different files: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.dsq2u3bp/link.pdf\nRun 'jpdfium help' for usage.\n",
+  "stderr_clean": "jpdfium: input and output must be different files: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.dsq2u3bp/link.pdf\nRun 'jpdfium help' for usage.",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "link.pdf",
+   "real.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: input and output must be different files: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.dsq2u3bp/link.pdf\\nRun 'jpdfium help' for usage."
+ },
+ {
+  "id": "F02-info-encrypted-correctpw",
+  "note": "",
+  "argv": [
+   "info",
+   "$DIR/enc.pdf",
+   "--password",
+   "s3cretPW!"
+  ],
+  "rc": 0,
+  "duration_s": 2.55,
+  "stdout": "File: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.ujhc1__n/enc.pdf\nSize: 76.77 KB (78609 bytes)\nPages: 1\nTitle: Sample Document for PDF Testing\nCreator: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\nProducer: Skia/PDF m126\nCreationDate: D:20240709133141+00'00'\nModDate: D:20240709133141+00'00'\nPage 1: 595.0 x 841.9 pt\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "enc.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "File: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.ujhc1__n/enc.pdf\\nSize: 76.77 KB (78609 bytes)\\nPages: 1\\nTitle: Sample Document for PDF Testing\\nCreator: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\\nProd",
+  "stderr_head": ""
+ },
+ {
+  "id": "F03-text-encrypted-correctpw",
+  "note": "",
+  "argv": [
+   "text",
+   "$DIR/enc.pdf",
+   "$DIR/out.txt",
+   "--password",
+   "s3cretPW!"
+  ],
+  "rc": 0,
+  "duration_s": 2.04,
+  "stdout": "extracted text from /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.hqg40pl1/enc.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.hqg40pl1/out.txt\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [
+   "out.txt"
+  ],
+  "changed_files": [],
+  "post_files": [
+   "enc.pdf",
+   "out.txt"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "extracted text from /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.hqg40pl1/enc.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.hqg40pl1/out.txt\\n",
+  "stderr_head": ""
+ },
+ {
+  "id": "F04-text-encrypted-wrongpw",
+  "note": "",
+  "argv": [
+   "text",
+   "$DIR/enc.pdf",
+   "$DIR/out.txt",
+   "--password",
+   "wr0ngPW!"
+  ],
+  "rc": 1,
+  "duration_s": 2.08,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: Password required/incorrect - docOpenProtected: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.5cw5ymo0/enc.pdf\n",
+  "stderr_clean": "jpdfium: Password required/incorrect - docOpenProtected: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.5cw5ymo0/enc.pdf",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "enc.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: Password required/incorrect - docOpenProtected: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.5cw5ymo0/enc.pdf"
+ },
+ {
+  "id": "G09-info-locale-de",
+  "note": "",
+  "argv": [
+   "info",
+   "$DIR/basic.pdf"
+  ],
+  "rc": 0,
+  "duration_s": 1.86,
+  "stdout": "File: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.rxqytnq9/basic.pdf\nSize: 72.91 KB (74656 bytes)\nPages: 1\nTitle: Sample Document for PDF Testing\nCreator: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\nProducer: Skia/PDF m126\nCreationDate: D:20240709133141+00'00'\nModDate: D:20240709133141+00'00'\nPage 1: 595.0 x 841.9 pt\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "File: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.rxqytnq9/basic.pdf\\nSize: 72.91 KB (74656 bytes)\\nPages: 1\\nTitle: Sample Document for PDF Testing\\nCreator: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36\\nPr",
+  "stderr_head": ""
+ }
+]

@@ -1,0 +1,5 @@
+splitAndRenderRefuseOverwriteAndLeaveNothingOnFailure() :: org.opentest4j.AssertionFailedError: expected usage error (exit 2) for: split /var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/junit-13526322412386999418/three-page.pdf /var/folder
+encryptedInputHonoursPasswordFlag() :: org.opentest4j.AssertionFailedError: expected success for: info /var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/junit-4377711474493429879/encrypted.pdf --password user123 ==> expe
+symlinkSameFileAndMergeSameFileRejected() :: org.opentest4j.AssertionFailedError: expected usage error (exit 2) for: flatten /var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/junit-7930949086771878268/link.pdf /var/folders/10/
+strictUsageValidation() :: org.opentest4j.AssertionFailedError: expected usage error (exit 2) for: flatten /var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/junit-17446326447869679299/basic-text.pdf /var/fold
+versionPrintsLibraryVersionAndInfoUsesDotDecimals() :: org.opentest4j.AssertionFailedError: version output must carry a version line: JPDFium CLI Runtime:       JVM (OpenJDK 64-Bit Server VM 25.0.4.1) Platform:      darwin-arm64 Binary

@@ -1,0 +1,55 @@
+[
+ {
+  "id": "F05-flatten-encrypted-correctpw",
+  "note": "native pageFlatten rejects encrypted docs even with correct user/owner pw (verified manually); clean rc1 residual",
+  "argv": [
+   "flatten",
+   "$DIR/enc.pdf",
+   "$DIR/out.pdf",
+   "--password",
+   "s3cretPW!"
+  ],
+  "rc": 1,
+  "duration_s": 1.81,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: Native error -99 - pageFlatten\n",
+  "stderr_clean": "jpdfium: Native error -99 - pageFlatten",
+  "post_dirs": [],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "enc.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: Native error -99 - pageFlatten"
+ },
+ {
+  "id": "G08-stdout-dash-not-claimed",
+  "note": "FACT: '-' is a literal relative filename, not stdout (path placed in case dir for determinism)",
+  "argv": [
+   "text",
+   "$DIR/basic.pdf",
+   "$DIR/-"
+  ],
+  "rc": 0,
+  "duration_s": 1.53,
+  "stdout": "extracted text from /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.kutj52s9/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.kutj52s9/-\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [
+   "-"
+  ],
+  "changed_files": [],
+  "post_files": [
+   "-",
+   "basic.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "extracted text from /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.kutj52s9/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.kutj52s9/-\\n",
+  "stderr_head": ""
+ }
+]

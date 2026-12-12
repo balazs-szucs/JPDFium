@@ -36,6 +36,8 @@ import stirling.software.jpdfium.transform.PdfPageGeometry;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -48,6 +50,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
@@ -58,7 +61,7 @@ import java.util.zip.Deflater;
  * Command-line interface for JPDFium, also compiled as a standalone GraalVM
  * native binary ({@code jpdfium <operation> <args...>}).
  *
- * <p>Operations are registered in {@link #OPS} and {@link #printHelp()} is
+ * <p>Operations are registered in {@link #OPS} and {@link #printHelp(java.io.PrintStream)} is
  * generated from the same table, so help can never drift from the dispatch.
  *
  * <p>Exit codes: 0 success, 1 processing failure, 2 usage error, 70 fatal VM
@@ -161,7 +164,11 @@ public final class JpdfiumCli {
                 return def;
             }
             try {
-                return Float.parseFloat(raw);
+                float v = Float.parseFloat(raw);
+                if (!Float.isFinite(v)) {
+                    throw new UsageError(opName + ": invalid value for --" + name + ": '" + raw + "'");
+                }
+                return v;
             } catch (NumberFormatException e) {
                 throw new UsageError(opName + ": invalid value for --" + name + ": '" + raw + "'");
             }
@@ -258,31 +265,43 @@ public final class JpdfiumCli {
                 "Print JPDFium version, binary size, platform and runtime details", JpdfiumCli::opVersion));
         ops.put("bench", new Operation("bench <input.pdf> [--dpi N] [--iterations N]",
                 "Benchmark PDF parsing, rendering, text extraction and memory throughput", JpdfiumCli::opBench));
-        return Map.copyOf(ops);
+        return Collections.unmodifiableMap(new LinkedHashMap<>(ops));
     }
 
     static int run(String[] args) throws Exception {
         if (args.length == 0) {
-            printHelp();
+            printHelp(System.err);
             return 2;
         }
         String opName = args[0];
-        if (opName.equals("help") || opName.equals("--help") || opName.equals("-h")) {
-            printHelp();
+        if ("help".equals(opName) || "--help".equals(opName) || "-h".equals(opName)) {
+            if (args.length > 1) {
+                System.err.println("jpdfium: help takes no arguments");
+                System.err.println("Run 'jpdfium help' for usage.");
+                return 2;
+            }
+            printHelp(System.out);
             return 0;
         }
-        if (opName.equals("version") || opName.equals("--version") || opName.equals("-v")) {
-            return opVersion(new Args(List.of(), Map.of(), "version"));
+        if ("version".equals(opName) || "--version".equals(opName) || "-v".equals(opName)) {
+            try {
+                Args a = parseArgs(Arrays.copyOfRange(args, 1, args.length), "version");
+                return opVersion(a);
+            } catch (UsageError e) {
+                System.err.println("jpdfium: " + e.getMessage());
+                System.err.println("Run 'jpdfium help' for usage.");
+                return 2;
+            }
         }
         Operation op = OPS.get(opName);
         if (op == null) {
             System.err.println("jpdfium: unknown operation '" + opName + "'");
-            printHelp();
+            printHelp(System.err);
             return 2;
         }
-        NativeLoader.ensureLoaded();
         try {
             Args a = parseArgs(Arrays.copyOfRange(args, 1, args.length), opName);
+            NativeLoader.ensureLoaded();
             return op.handler().run(a);
         } catch (UsageError e) {
             System.err.println("jpdfium: " + e.getMessage());
@@ -305,11 +324,14 @@ public final class JpdfiumCli {
             if (eq >= 0) {
                 String key = name.substring(0, eq);
                 requireKnownFlag(key, opName);
+                if (BOOLEAN_FLAGS.contains(key)) {
+                    throw new UsageError(opName + ": --" + key + " does not take a value");
+                }
                 flags.put(key, name.substring(eq + 1));
                 continue;
             }
             if (VALUE_FLAGS.contains(name)) {
-                if (i + 1 >= args.length) {
+                if (i + 1 >= args.length || args[i + 1].startsWith("--")) {
                     throw new UsageError(opName + ": missing value for --" + name);
                 }
                 ++i;
@@ -320,6 +342,7 @@ public final class JpdfiumCli {
                 throw new UsageError(opName + ": unrecognized flag --" + name);
             }
         }
+        validateForOp(opName, positional, flags);
         return new Args(positional, flags, opName);
     }
 
@@ -329,16 +352,91 @@ public final class JpdfiumCli {
         }
     }
 
+    private static final Map<String, Set<String>> OP_FLAGS = buildOpFlags();
+
+    private static Map<String, Set<String>> buildOpFlags() {
+        Set<String> common = Set.of("force", "quiet", "verbose", "perf", "time", "password");
+        Set<String> commonNoPassword = Set.of("force", "quiet", "verbose", "perf", "time");
+        Map<String, Set<String>> m = new LinkedHashMap<>();
+        m.put("info", common);
+        m.put("text", common);
+        m.put("render", plus(common, "dpi"));
+        m.put("merge", commonNoPassword);
+        m.put("split", plus(common, "pages-per"));
+        m.put("redact-region", plus(common, "rect", "color", "remove", "page"));
+        m.put("redact-words", plus(common, "words", "color", "padding", "remove", "page"));
+        m.put("redact-pattern", plus(common, "pattern", "color", "remove", "page"));
+        m.put("flatten", plus(common, "page"));
+        m.put("compress", plus(common, "preset"));
+        m.put("auto-crop", plus(common, "margin"));
+        m.put("watermark", plus(common, "text", "opacity", "color", "size", "rotation"));
+        m.put("header-footer", plus(common, "header", "footer", "size"));
+        m.put("bates", plus(common, "prefix", "start", "digits"));
+        m.put("repair", commonNoPassword);
+        m.put("rotate", plus(common, "degrees"));
+        m.put("mirror-h", common);
+        m.put("mirror-v", common);
+        m.put("grayscale", common);
+        m.put("background", plus(common, "color"));
+        m.put("deskew", plus(common, "max-angle", "accuracy", "min-confidence"));
+        m.put("scale", plus(common, "paper", "fit"));
+        m.put("pages", plus(common, "range"));
+        m.put("reverse", common);
+        m.put("nup", plus(common, "cols", "rows"));
+        m.put("sanitize", common);
+        m.put("toc", common);
+        m.put("bench", plus(common, "dpi", "iterations"));
+        m.put("version", Set.of("verbose", "quiet", "perf", "time"));
+        return Map.copyOf(m);
+    }
+
+    private static Set<String> plus(Set<String> base, String... extra) {
+        Set<String> s = new java.util.HashSet<>(base);
+        Collections.addAll(s, extra);
+        return Set.copyOf(s);
+    }
+
+    private static int[] arityFor(String opName) {
+        return switch (opName) {
+            case "info", "bench" -> new int[] {1, 1};
+            case "merge" -> new int[] {3, -1};
+            case "version" -> new int[] {0, 0};
+            default -> new int[] {2, 2};
+        };
+    }
+
+    private static void validateForOp(String opName, List<String> positional, Map<String, String> flags) {
+        Set<String> allowed = OP_FLAGS.get(opName);
+        if (allowed != null) {
+            for (String key : flags.keySet()) {
+                if (!allowed.contains(key)) {
+                    throw new UsageError(opName + ": unrecognized flag --" + key);
+                }
+            }
+        }
+        int[] arity = arityFor(opName);
+        if (positional.size() < arity[0] || (arity[1] >= 0 && positional.size() > arity[1])) {
+            String expected = arity[1] < 0 ? "at least " + arity[0] : String.valueOf(arity[0]);
+            throw new UsageError(opName + ": expected " + expected + " positional argument(s), got "
+                    + positional.size());
+        }
+    }
+
     /** Flags that require a value; everything else must be a boolean switch. */
     private static final Set<String> VALUE_FLAGS = Set.of(
             "rect", "color", "words", "padding", "pattern", "preset", "margin", "text",
             "opacity", "size", "rotation", "header", "footer", "prefix", "start", "digits",
             "degrees", "max-angle", "accuracy", "min-confidence", "paper", "fit", "range",
-            "cols", "rows", "pages-per", "dpi", "page", "iterations");
+            "cols", "rows", "pages-per", "dpi", "page", "iterations", "password");
 
     private static final Set<String> BOOLEAN_FLAGS = Set.of(
             "remove", "force", "quiet", "verbose", "perf", "time");
 
+
+    private static PdfDocument openInput(Path in, Args a) {
+        String password = a.flags().get("password");
+        return password == null ? PdfDocument.open(in) : PdfDocument.open(in, password);
+    }
 
     private static int transform(Args a, String verb, DocOp op) throws Exception {
         Path in = Path.of(a.positional(0));
@@ -347,7 +445,7 @@ public final class JpdfiumCli {
         rejectOverwriteUnlessForced(out, a);
         long t0 = System.nanoTime();
         long mem0 = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
-        try (PdfDocument doc = PdfDocument.open(in)) {
+        try (PdfDocument doc = openInput(in, a)) {
             op.apply(doc);
             saveAtomically(doc, out);
         }
@@ -355,16 +453,18 @@ public final class JpdfiumCli {
             double elapsedSec = (System.nanoTime() - t0) / 1e9;
             if (a.has("perf") || a.has("time")) {
                 long mem1 = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
-                System.out.printf("%s %s -> %s (%.2f s, heap %s)%n", verb, in, out, elapsedSec, formatMemorySize(Math.max(0, mem1 - mem0)));
+                System.out.printf(Locale.US, "%s %s -> %s (%.2f s, heap %s)%n", verb, in, out, elapsedSec, formatMemorySize(Math.max(0, mem1 - mem0)));
             } else {
-                System.out.printf("%s %s -> %s (%.2f s)%n", verb, in, out, elapsedSec);
+                System.out.printf(Locale.US, "%s %s -> %s (%.2f s)%n", verb, in, out, elapsedSec);
             }
         }
         return 0;
     }
 
-    private static void rejectSameFile(Path in, Path out) {
-        if (in.toAbsolutePath().normalize().equals(out.toAbsolutePath().normalize())) {
+    private static void rejectSameFile(Path in, Path out) throws IOException {
+        boolean same = in.toAbsolutePath().normalize().equals(out.toAbsolutePath().normalize())
+                || (Files.exists(in) && Files.exists(out) && Files.isSameFile(in, out));
+        if (same) {
             throw new UsageError("input and output must be different files: " + in);
         }
     }
@@ -404,6 +504,50 @@ public final class JpdfiumCli {
         }
     }
 
+    private static Path createStagingDir(Path outDir) throws IOException {
+        Path parent = outDir.toAbsolutePath().getParent();
+        Files.createDirectories(parent);
+        return Files.createTempDirectory(parent, ".jpdfium-staging-");
+    }
+
+    private static void rejectExistingOutputs(Path outDir, List<String> names, Args a) {
+        if (a.has("force")) {
+            return;
+        }
+        for (String name : names) {
+            Path target = outDir.resolve(name);
+            if (Files.exists(target)) {
+                throw new UsageError("output already exists: " + target + " (pass --force to overwrite)");
+            }
+        }
+    }
+
+    private static void commitStaging(Path staging, Path outDir) throws Exception {
+        Files.createDirectories(outDir);
+        List<Path> files = new ArrayList<>();
+        try (var stream = Files.list(staging)) {
+            stream.forEach(files::add);
+        }
+        for (Path f : files) {
+            moveSafely(f, outDir.resolve(f.getFileName().toString()));
+        }
+    }
+
+    private static void deleteTreeQuietly(Path dir) {
+        if (dir == null) {
+            return;
+        }
+        try (var stream = Files.walk(dir)) {
+            stream.sorted((x, y) -> y.compareTo(x)).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException _) {
+                }
+            });
+        } catch (IOException _) {
+        }
+    }
+
     private static void forEachPage(PdfDocument doc, Args a, PageOp pageOp) throws Exception {
         if (a.has("page")) {
             int index = a.intFlag("page", 1) - 1;
@@ -422,13 +566,6 @@ public final class JpdfiumCli {
             }
         }
     }
-
-    private static void rejectOutOfRange(String flag, int value, int max, Args a) {
-        if (value < 1 || value > max) {
-            throw new UsageError(a.opName() + ": " + flag + " " + value + " is out of range (1.." + max + ")");
-        }
-    }
-
 
     private static int opRedactRegion(Args a) throws Exception {
         Rect rect = parseRect(a.require("rect"));
@@ -466,7 +603,7 @@ public final class JpdfiumCli {
         CompressPreset preset = a.enumFlag("preset", CompressPreset.WEB, CompressPreset::valueOf);
         CompressOptions options = CompressOptions.builder().preset(preset).build();
         byte[] bytes;
-        try (PdfDocument doc = PdfDocument.open(in)) {
+        try (PdfDocument doc = openInput(in, a)) {
             CompressResultWithBytes result = PdfCompressor.compress(doc, options);
             bytes = result.bytes();
         }
@@ -479,15 +616,26 @@ public final class JpdfiumCli {
 
     private static int opAutoCrop(Args a) throws Exception {
         float margin = a.floatFlag("margin", 0f);
+        if (margin < 0) {
+            throw new UsageError("--margin must be >= 0 (got " + margin + ")");
+        }
         return transform(a, "auto-cropped", doc -> PdfAutoCrop.cropAll(doc, margin));
     }
 
     private static int opWatermark(Args a) throws Exception {
         String text = a.require("text");
+        float wmSize = a.floatFlag("size", 72f);
+        if (wmSize <= 0) {
+            throw new UsageError("--size must be > 0 (got " + wmSize + ")");
+        }
+        float wmOpacity = a.floatFlag("opacity", 0.25f);
+        if (wmOpacity < 0 || wmOpacity > 1) {
+            throw new UsageError("--opacity must be between 0 and 1 (got " + wmOpacity + ")");
+        }
         Watermark watermark = Watermark.text(text)
-                .size(a.floatFlag("size", 72f))
+                .size(wmSize)
                 .color(a.colorFlag("color", 0x40FF0000))
-                .opacity(a.floatFlag("opacity", 0.25f))
+                .opacity(wmOpacity)
                 .rotation(a.floatFlag("rotation", 45f))
                 .build();
         return transform(a, "watermarked", doc -> WatermarkApplier.apply(doc, watermark));
@@ -497,7 +645,11 @@ public final class JpdfiumCli {
         if (!a.has("header") && !a.has("footer")) {
             throw new UsageError("header-footer requires --header and/or --footer");
         }
-        HeaderFooter.Builder builder = HeaderFooter.builder().size(a.floatFlag("size", 9f));
+        float hfSize = a.floatFlag("size", 9f);
+        if (hfSize <= 0) {
+            throw new UsageError("--size must be > 0 (got " + hfSize + ")");
+        }
+        HeaderFooter.Builder builder = HeaderFooter.builder().size(hfSize);
         if (a.has("header")) {
             builder.header(a.str("header", ""));
         }
@@ -512,6 +664,12 @@ public final class JpdfiumCli {
         String prefix = a.str("prefix", "");
         int start = a.intFlag("start", 1);
         int digits = a.intFlag("digits", 6);
+        if (digits < 1) {
+            throw new UsageError("--digits must be >= 1 (got " + digits + ")");
+        }
+        if (start < 0) {
+            throw new UsageError("--start must be >= 0 (got " + start + ")");
+        }
         return transform(a, "bates-numbered", doc -> HeaderFooterApplier.applyBatesNumbering(doc, prefix, start, digits));
     }
 
@@ -579,13 +737,10 @@ public final class JpdfiumCli {
         Path out = Path.of(a.positional(1));
         rejectSameFile(in, out);
         rejectOverwriteUnlessForced(out, a);
-        Set<Integer> pages = parsePageSet(a.require("range"), a);
-        try (PdfDocument doc = PdfDocument.open(in)) {
-            int count = doc.pageCount();
-            if (Collections.max(pages) >= count) {
-                throw new UsageError(a.opName() + ": --range references page " + (Collections.max(pages) + 1)
-                        + " but the document has only " + count + " pages");
-            }            try (PdfDocument extracted = PdfSplit.extractPages(doc, pages)) {
+        Set<Integer> pages;
+        try (PdfDocument doc = openInput(in, a)) {
+            pages = parsePageSet(a.require("range"), a, doc.pageCount());
+            try (PdfDocument extracted = PdfSplit.extractPages(doc, pages)) {
                 saveAtomically(extracted, out);
             }
         }
@@ -610,7 +765,7 @@ public final class JpdfiumCli {
             throw new UsageError("--cols and --rows must be >= 1");
         }
         byte[] bytes;
-        try (PdfDocument doc = PdfDocument.open(in)) {
+        try (PdfDocument doc = openInput(in, a)) {
             bytes = NUpLayout.from(doc).grid(cols, rows).a4Landscape().build().toBytes();
         }
         writeBytesAtomically(bytes, out, a);
@@ -635,13 +790,22 @@ public final class JpdfiumCli {
         }
         Path out = Path.of(a.positional(0));
         List<Path> inputs = a.positional().subList(1, a.positional().size()).stream().map(Path::of).toList();
+        for (Path input : inputs) {
+            rejectSameFile(input, out);
+        }
         rejectOverwriteUnlessForced(out, a);
-        if (PdfMerger.isSupported()) {
-            PdfMerger.merge(inputs, out);
-        } else {
-            try (PdfDocument merged = PdfMerge.mergeFiles(inputs)) {
-                saveAtomically(merged, out);
+        Path tmp = out.resolveSibling(out.getFileName() + ".tmp");
+        try {
+            if (PdfMerger.isSupported()) {
+                PdfMerger.merge(inputs, tmp);
+            } else {
+                try (PdfDocument merged = PdfMerge.mergeFiles(inputs)) {
+                    merged.save(tmp);
+                }
             }
+            moveSafely(tmp, out);
+        } finally {
+            Files.deleteIfExists(tmp);
         }
         if (!a.has("quiet")) {
             System.out.println("merged " + inputs.size() + " files -> " + out);
@@ -656,18 +820,26 @@ public final class JpdfiumCli {
         if (per < 1) {
             throw new UsageError("--pages-per must be >= 1");
         }
-        Files.createDirectories(outDir);
         int parts;
-        try (PdfDocument doc = PdfDocument.open(in)) {
+        Path staging = null;
+        try (PdfDocument doc = openInput(in, a)) {
             List<int[]> ranges = PdfSplit.SplitStrategy.everyNPages(per).computeRanges(doc);
             parts = ranges.size();
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i < ranges.size(); i++) {
+                names.add(String.format("part-%03d.pdf", i + 1));
+            }
+            rejectExistingOutputs(outDir, names, a);
+            staging = createStagingDir(outDir);
             for (int i = 0; i < ranges.size(); i++) {
                 int[] range = ranges.get(i);
                 try (PdfDocument part = PdfSplit.extractPageRange(doc, range[0], range[1])) {
-                    Path partPath = outDir.resolve(String.format("part-%03d.pdf", i + 1));
-                    part.save(partPath);
+                    part.save(staging.resolve(names.get(i)));
                 }
             }
+            commitStaging(staging, outDir);
+        } finally {
+            deleteTreeQuietly(staging);
         }
         if (!a.has("quiet")) {
             System.out.println("split " + in + " into " + parts + " parts in " + outDir);
@@ -680,7 +852,7 @@ public final class JpdfiumCli {
         Path out = Path.of(a.positional(1));
         rejectSameFile(in, out);
         StringBuilder sb = new StringBuilder();
-        try (PdfDocument doc = PdfDocument.open(in)) {
+        try (PdfDocument doc = openInput(in, a)) {
             for (PageText page : PdfTextExtractor.extractAll(doc)) {
                 sb.append("----- Page ").append(page.pageIndex() + 1).append(" -----\n");
                 sb.append(page.plainText()).append('\n');
@@ -700,18 +872,27 @@ public final class JpdfiumCli {
         if (dpi < 1) {
             throw new UsageError("--dpi must be >= 1");
         }
-        Files.createDirectories(outDir);
         int pages;
-        try (PdfDocument doc = PdfDocument.open(in)) {
+        Path staging = null;
+        try (PdfDocument doc = openInput(in, a)) {
             pages = doc.pageCount();
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i < pages; i++) {
+                names.add(String.format("page-%03d.png", i + 1));
+            }
+            rejectExistingOutputs(outDir, names, a);
+            staging = createStagingDir(outDir);
             for (int i = 0; i < pages; i++) {
                 RenderResult result;
                 try (PdfPage page = doc.page(i)) {
                     result = page.renderAt(dpi);
                 }
                 byte[] png = PngEncoder.encodeRgba(result.rgba(), result.width(), result.height());
-                Files.write(outDir.resolve(String.format("page-%03d.png", i + 1)), png);
+                Files.write(staging.resolve(names.get(i)), png);
             }
+            commitStaging(staging, outDir);
+        } finally {
+            deleteTreeQuietly(staging);
         }
         if (!a.has("quiet")) {
             System.out.println("rendered " + pages + " pages -> " + outDir);
@@ -723,7 +904,7 @@ public final class JpdfiumCli {
         Path in = Path.of(a.positional(0));
         long t0 = System.nanoTime();
         long fileSize = Files.exists(in) ? Files.size(in) : -1;
-        try (PdfDocument doc = PdfDocument.open(in)) {
+        try (PdfDocument doc = openInput(in, a)) {
             long tLoad = System.nanoTime() - t0;
             System.out.println("File: " + in);
             if (fileSize >= 0) {
@@ -736,11 +917,11 @@ public final class JpdfiumCli {
             for (int i = 0; i < doc.pageCount(); i++) {
                 try (PdfPage page = doc.page(i)) {
                     PageSize size = page.size();
-                    System.out.printf("Page %d: %.1f x %.1f pt%n", i + 1, size.width(), size.height());
+                    System.out.printf(Locale.US, "Page %d: %.1f x %.1f pt%n", i + 1, size.width(), size.height());
                 }
             }
             if (a.has("perf") || a.has("time")) {
-                System.out.printf("Performance: load time %.2f ms, heap used %s%n",
+                System.out.printf(Locale.US, "Performance: load time %.2f ms, heap used %s%n",
                         tLoad / 1e6,
                         formatMemorySize(Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()));
             }
@@ -763,6 +944,7 @@ public final class JpdfiumCli {
         }
 
         System.out.println("JPDFium CLI");
+        System.out.println("Version:       " + libraryVersion());
         System.out.println("Runtime:       " + runtimeType);
         System.out.println("Platform:      " + platform);
         if (binPath != null) {
@@ -789,6 +971,22 @@ public final class JpdfiumCli {
         return 0;
     }
 
+    private static String libraryVersion() {
+        try (InputStream is = JpdfiumCli.class.getResourceAsStream(
+                "/stirling/software/jpdfium/panama/jpdfium-version.properties")) {
+            if (is != null) {
+                Properties p = new Properties();
+                p.load(is);
+                String v = p.getProperty("version");
+                if (v != null && !v.isBlank()) {
+                    return v.trim();
+                }
+            }
+        } catch (IOException _) {
+        }
+        return "unknown";
+    }
+
     private static int opBench(Args a) throws Exception {
         Path in = Path.of(a.positional(0));
         int dpi = a.intFlag("dpi", 150);
@@ -796,6 +994,9 @@ public final class JpdfiumCli {
         if (dpi < 1) throw new UsageError("--dpi must be >= 1");
         if (iterations < 1) throw new UsageError("--iterations must be >= 1");
 
+        try (PdfDocument probe = openInput(in, a)) {
+            probe.pageCount();
+        }
         long fileSize = Files.size(in);
         System.out.println("================================================================================");
         System.out.println("JPDFium Performance Benchmark");
@@ -819,7 +1020,7 @@ public final class JpdfiumCli {
 
         for (int iter = 0; iter < iterations; iter++) {
             long t0 = System.nanoTime();
-            try (PdfDocument doc = PdfDocument.open(in)) {
+            try (PdfDocument doc = openInput(in, a)) {
                 long t1 = System.nanoTime();
                 tOpenTotal += (t1 - t0);
                 pageCount = doc.pageCount();
@@ -848,7 +1049,7 @@ public final class JpdfiumCli {
 
                 // 3. Serialization
                 long tSave0 = System.nanoTime();
-                byte[] saved = doc.saveBytes();
+                doc.saveBytes();
                 long tSave1 = System.nanoTime();
                 tSaveTotal += (tSave1 - tSave0);
             }
@@ -870,12 +1071,12 @@ public final class JpdfiumCli {
         double saveThroughputMBs = (fileSize / (1024.0 * 1024.0)) / Math.max(0.0001, (avgSaveMs / 1000.0));
 
         System.out.printf("Document Pages:   %d pages%n", pageCount);
-        System.out.printf("%-24s %12s %20s%n", "Benchmark Stage", "Avg Time", "Throughput");
-        System.out.printf("%-24s %10.2f ms %20s%n", "Doc Open & Parse", avgOpenMs, String.format(Locale.US, "%.1f docs/s", 1000.0 / Math.max(0.001, avgOpenMs)));
-        System.out.printf("%-24s %10.2f ms %20s%n", "Text Extraction", avgTextMs, String.format(Locale.US, "%.1f p/s (%.0f c/s)", textPagesSec, textThroughputCharsSec));
-        System.out.printf("%-24s %10.2f ms %20s%n", "Page Render (" + dpi + " DPI)", avgRenderMs, String.format(Locale.US, "%.1f p/s (%.2f MP/s)", renderPagesSec, renderMegapixelsSec));
-        System.out.printf("%-24s %10.2f ms %20s%n", "Doc Serialization", avgSaveMs, String.format(Locale.US, "%.1f MB/s", saveThroughputMBs));
-        System.out.printf("%-24s %10.2f ms%n", "Total Pipeline Time", totalTimeMs);
+        System.out.printf(Locale.US, "%-24s %12s %20s%n", "Benchmark Stage", "Avg Time", "Throughput");
+        System.out.printf(Locale.US, "%-24s %10.2f ms %20s%n", "Doc Open & Parse", avgOpenMs, String.format(Locale.US, "%.1f docs/s", 1000.0 / Math.max(0.001, avgOpenMs)));
+        System.out.printf(Locale.US, "%-24s %10.2f ms %20s%n", "Text Extraction", avgTextMs, String.format(Locale.US, "%.1f p/s (%.0f c/s)", textPagesSec, textThroughputCharsSec));
+        System.out.printf(Locale.US, "%-24s %10.2f ms %20s%n", "Page Render (" + dpi + " DPI)", avgRenderMs, String.format(Locale.US, "%.1f p/s (%.2f MP/s)", renderPagesSec, renderMegapixelsSec));
+        System.out.printf(Locale.US, "%-24s %10.2f ms %20s%n", "Doc Serialization", avgSaveMs, String.format(Locale.US, "%.1f MB/s", saveThroughputMBs));
+        System.out.printf(Locale.US, "%-24s %10.2f ms%n", "Total Pipeline Time", totalTimeMs);
         System.out.printf("Heap Memory Delta:       %s%n", formatMemorySize(memDelta));
         return 0;
     }
@@ -923,14 +1124,23 @@ public final class JpdfiumCli {
             throw new UsageError("rect must be x,y,w,h (got '" + s + "')");
         }
         try {
-            return Rect.of(Float.parseFloat(parts[0].trim()), Float.parseFloat(parts[1].trim()),
-                    Float.parseFloat(parts[2].trim()), Float.parseFloat(parts[3].trim()));
+            float x = Float.parseFloat(parts[0].trim());
+            float y = Float.parseFloat(parts[1].trim());
+            float w = Float.parseFloat(parts[2].trim());
+            float h = Float.parseFloat(parts[3].trim());
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(w) || !Float.isFinite(h)) {
+                throw new UsageError("invalid rect: '" + s + "' (expected finite x,y,w,h)");
+            }
+            if (w <= 0 || h <= 0) {
+                throw new UsageError("invalid rect: '" + s + "' (width and height must be > 0)");
+            }
+            return Rect.of(x, y, w, h);
         } catch (NumberFormatException e) {
             throw new UsageError("invalid rect: '" + s + "' (expected x,y,w,h)");
         }
     }
 
-    private static Set<Integer> parsePageSet(String range, Args a) {
+    private static Set<Integer> parsePageSet(String range, Args a, int pageCount) {
         TreeSet<Integer> pages = new TreeSet<>();
         for (String token : range.split(",")) {
             token = token.trim();
@@ -948,13 +1158,24 @@ public final class JpdfiumCli {
                     if (from > to) {
                         throw new UsageError(a.opName() + ": inverted range '" + token + "'");
                     }
-                    for (int p = from; p <= to; p++) {
+                    if (to > pageCount) {
+                        throw new UsageError(a.opName() + ": --range references page " + to
+                                + " but the document has only " + pageCount + " pages");
+                    }
+                    for (int p = from; ; p++) {
                         pages.add(p - 1);
+                        if (p == to) {
+                            break;
+                        }
                     }
                 } else {
                     int page = Integer.parseInt(token);
                     if (page < 1) {
                         throw new UsageError(a.opName() + ": page numbers must be >= 1 (got '" + token + "')");
+                    }
+                    if (page > pageCount) {
+                        throw new UsageError(a.opName() + ": --range references page " + page
+                                + " but the document has only " + pageCount + " pages");
                     }
                     pages.add(page - 1);
                 }
@@ -997,22 +1218,25 @@ public final class JpdfiumCli {
         }
     }
 
-    private static void printHelp() {
-        System.out.println("""
+    private static void printHelp(PrintStream out) {
+        out.println("""
                 jpdfium - PDF processing CLI (GraalVM native)
 
                 Usage: jpdfium <operation> <args...>
 
                 Operations:
                 """);
-        OPS.forEach((name, op) -> System.out.printf("  %-44s %s%n", op.usage(), op.blurb()));
-        System.out.println("""
+        OPS.forEach((name, op) -> out.printf("  %-44s %s%n", op.usage(), op.blurb()));
+        out.println("""
 
                 Common flags:
                   --force      overwrite an existing output file
                   --quiet      suppress success messages
                   --verbose    print stack traces on failure
                   --perf       print execution latency and heap memory stats
+                  --time       alias of --perf for transform operations
+                  --password PWD  open an encrypted input PDF (never printed;
+                                  not accepted by merge or repair)
 
                 Exit codes: 0 success, 1 processing failure, 2 usage error, 70 fatal.
                 """);

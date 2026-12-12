@@ -1,0 +1,207 @@
+[
+ {
+  "id": "B67-opacity-over1",
+  "note": "expectation set after BEFORE run showed rc0 acceptance",
+  "argv": [
+   "watermark",
+   "$DIR/basic.pdf",
+   "$DIR/out.pdf",
+   "--text",
+   "X",
+   "--opacity",
+   "10"
+  ],
+  "rc": 0,
+  "duration_s": 2.88,
+  "stdout": "watermarked /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.cwcemiuq/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.cwcemiuq/out.pdf (1,69 s)\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [
+   "out.pdf"
+  ],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf",
+   "out.pdf"
+  ],
+  "verdict": "FAIL",
+  "fails": [
+   "rc=0 want [2]",
+   "absent out.pdf present"
+  ],
+  "stdout_head": "watermarked /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.cwcemiuq/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.cwcemiuq/out.pdf (1,69 s)\\n",
+  "stderr_head": ""
+ },
+ {
+  "id": "C26-merge",
+  "note": "",
+  "argv": [
+   "merge",
+   "$DIR/out.pdf",
+   "$DIR/a.pdf",
+   "$DIR/b.pdf"
+  ],
+  "rc": 0,
+  "duration_s": 1.99,
+  "stdout": "merged 2 files -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.xpj_l7mn/out.pdf\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [],
+  "new_files": [
+   "out.pdf"
+  ],
+  "changed_files": [],
+  "post_files": [
+   "a.pdf",
+   "b.pdf",
+   "out.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "merged 2 files -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.xpj_l7mn/out.pdf\\n",
+  "stderr_head": ""
+ },
+ {
+  "id": "D09-render-garbage",
+  "note": "",
+  "argv": [
+   "render",
+   "$DIR/garbage.pdf",
+   "$DIR/r"
+  ],
+  "rc": 1,
+  "duration_s": 2.41,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.rgmv9fg5/garbage.pdf\n",
+  "stderr_clean": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.rgmv9fg5/garbage.pdf",
+  "post_dirs": [
+   "r"
+  ],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "garbage.pdf"
+  ],
+  "verdict": "FAIL",
+  "fails": [
+   "absent r present"
+  ],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.rgmv9fg5/garbage.pdf"
+ },
+ {
+  "id": "D10-render-missing",
+  "note": "",
+  "argv": [
+   "render",
+   "$DIR/nope.pdf",
+   "$DIR/r"
+  ],
+  "rc": 1,
+  "duration_s": 1.16,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: IO error - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.e9bcjpmq/nope.pdf\n",
+  "stderr_clean": "jpdfium: IO error - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.e9bcjpmq/nope.pdf",
+  "post_dirs": [
+   "r"
+  ],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "FAIL",
+  "fails": [
+   "absent r present"
+  ],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: IO error - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.e9bcjpmq/nope.pdf"
+ },
+ {
+  "id": "D11-split-garbage",
+  "note": "",
+  "argv": [
+   "split",
+   "$DIR/garbage.pdf",
+   "$DIR/s"
+  ],
+  "rc": 1,
+  "duration_s": 1.88,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.zykto3em/garbage.pdf\n",
+  "stderr_clean": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.zykto3em/garbage.pdf",
+  "post_dirs": [
+   "s"
+  ],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "garbage.pdf"
+  ],
+  "verdict": "FAIL",
+  "fails": [
+   "absent s present"
+  ],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: Invalid/corrupt PDF - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.zykto3em/garbage.pdf"
+ },
+ {
+  "id": "D12-split-missing",
+  "note": "",
+  "argv": [
+   "split",
+   "$DIR/nope.pdf",
+   "$DIR/s"
+  ],
+  "rc": 1,
+  "duration_s": 0.78,
+  "stdout": "",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\njpdfium: IO error - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.fw64xffo/nope.pdf\n",
+  "stderr_clean": "jpdfium: IO error - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.fw64xffo/nope.pdf",
+  "post_dirs": [
+   "s"
+  ],
+  "new_files": [],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf"
+  ],
+  "verdict": "FAIL",
+  "fails": [
+   "absent s present"
+  ],
+  "stdout_head": "",
+  "stderr_head": "jpdfium: IO error - docOpen: /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case.fw64xffo/nope.pdf"
+ },
+ {
+  "id": "G06-flatten-missing-parent",
+  "note": "expectation revised: BEFORE proved parents auto-created (consistent with split/render)",
+  "argv": [
+   "flatten",
+   "$DIR/basic.pdf",
+   "$DIR/no/dir/out.pdf"
+  ],
+  "rc": 0,
+  "duration_s": 2.06,
+  "stdout": "flattened /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case._cjuto4z/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case._cjuto4z/no/dir/out.pdf (1,09 s)\n",
+  "stderr": "Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true\n",
+  "stderr_clean": "",
+  "post_dirs": [
+   "no",
+   "no/dir"
+  ],
+  "new_files": [
+   "no/dir/out.pdf"
+  ],
+  "changed_files": [],
+  "post_files": [
+   "basic.pdf",
+   "no/dir/out.pdf"
+  ],
+  "verdict": "PASS",
+  "fails": [],
+  "stdout_head": "flattened /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case._cjuto4z/basic.pdf -> /private/var/folders/10/4hn925296yx_fqxp5g2z__v40000gn/T/opencode/jp20case._cjuto4z/no/dir/out.pdf (1,09 s)\\n",
+  "stderr_head": ""
+ }
+]

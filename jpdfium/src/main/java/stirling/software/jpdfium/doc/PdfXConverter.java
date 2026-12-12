@@ -1,0 +1,550 @@
+package stirling.software.jpdfium.doc;
+
+import java.awt.color.ColorSpace;
+import java.awt.color.ICC_Profile;
+import java.io.IOException;
+import java.util.Objects;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+
+import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.model.PdfVersion;
+import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.panama.ColorBindings;
+import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.QpdfLib;
+
+/**
+ * PDF/X metadata bootstrap for PDF/X-1a, PDF/X-3, PDF/X-4 and PDF/X-6:
+ * CMYK conversion, a GTS_PDFX output intent, XMP metadata, the standard base
+ * PDF version and page trim boxes.
+ *
+ * Colours are rewritten in the existing content streams, images keep their masks,
+ * printable annotations are flattened, JavaScript is removed and missing fonts are
+ * embedded from the system font directories unless {@code embedMissingFonts} is off.
+ * PDF/X-1a and PDF/X-3 reject transparency, hidden optional content and JBIG2/JPX
+ * images rather than flattening them. Signed documents are rejected, and the
+ * conversion fails if the page count changes.
+ *
+ * This is <strong>not a PDF/X validator</strong>. A font that cannot be found is
+ * left unembedded (rejected with {@code requireEmbeddedFonts}), and trapping is not
+ * applied. veraPDF has no PDF/X profiles,
+ * so use a PDF/X preflight such as Acrobat or callas before claiming conformance;
+ * {@link #checkMetadata(byte[], PdfXOptions)} only checks the intent/ICC/version
+ * wiring written here.
+ */
+public final class PdfXConverter {
+
+    private PdfXConverter() {}
+
+    /** True when the loaded native library can run the implemented metadata pipeline. */
+    public static boolean isSupported() {
+        return PdfOutputIntent.pdfxSupported()
+                && ColorBindings.pdfxPrepareAvailable()
+                && QpdfLib.isForceVersionFileSupported()
+                && QpdfLib.isForceVersionSupported()
+                && DocBindings.EPDF_SetMetaText != null
+                && DocBindings.EPDF_GetMetaTrapped != null
+                && DocBindings.EPDF_SetMetaTrapped != null;
+    }
+
+    /** True when {@code standard}'s intent/XMP metadata is wired into this build. */
+    public static boolean supports(PdfXStandard standard) {
+        return standard != null && standard.metadataSupported();
+    }
+
+    /** Convert colours and apply PDF/X intent metadata into a new document; {@code doc} is not modified. */
+    public static PdfDocument applyMetadata(PdfDocument doc, PdfXOptions options) {
+        if (doc == null) {
+            throw new JPDFiumException("PDF/X metadata application requires a document");
+        }
+        try (PdfDocument copy = PdfDocument.open(doc.saveBytes())) {
+            return applyMetadataToCopy(copy, options);
+        }
+    }
+
+    private static PdfDocument applyMetadataToCopy(PdfDocument doc, PdfXOptions options) {
+        prepare(doc, options);
+        applyDocumentInfo(doc, options);
+        PdfXStandard standard = options.standard();
+        byte[] converted = PdfOutputIntent.applyPdfxMetadata(nativePrepare(doc.saveBytes(), options),
+                options.outputIntentProfile(),
+                PdfOutputIntent.Spec.pdfx(options.conditionIdentifier(), options.info()),
+                standard.gtsVersion(), standard.gtsConformance());
+        if (!options.fontData().isEmpty()) {
+            converted = PdfFontEmbedder.embed(converted, options.fontData());
+        }
+        converted = embedMissingFonts(converted, options);
+        try (PdfDocument metadata = PdfDocument.open(converted)) {
+            requireSamePageCount(doc.pageCount(), metadata.pageCount());
+            applyPageBoxes(metadata);
+            requireEmbeddedFonts(metadata, options);
+            byte[] out = PdfVersionConverter.forceVersion(
+                    metadata.saveBytes(), versionFor(standard));
+            return PdfDocument.open(out);
+        }
+    }
+
+    /** Apply PDF/X metadata while converting a PDF file without holding it in Java bytes. */
+    public static void applyMetadata(Path input, Path output, PdfXOptions options)
+            throws IOException {
+        if (input == null || output == null) {
+            throw new IllegalArgumentException("input and output paths are required");
+        }
+        requireSupported(options);
+        Path parent = Objects.requireNonNull(
+                output.toAbsolutePath().getParent(), "output must not be a filesystem root");
+        Path staging = null;
+        Path metadata = null;
+        try {
+            staging = Files.createTempFile(parent, "jpdfium-pdfx-", ".pdf");
+            metadata = Files.createTempFile(parent, "jpdfium-pdfx-meta-", ".pdf");
+            int pages;
+            try (PdfDocument source = PdfDocument.open(input)) {
+                pages = source.pageCount();
+                prepare(source, options);
+                applyDocumentInfo(source, options);
+                source.save(staging);
+            }
+            nativePrepare(staging, options);
+            PdfXStandard standard = options.standard();
+            if (!PdfOutputIntent.applyPdfxMetadata(staging, metadata,
+                    options.outputIntentProfile(),
+                    PdfOutputIntent.Spec.pdfx(options.conditionIdentifier(), options.info()),
+                    standard.gtsVersion(), standard.gtsConformance())) {
+                throw new JPDFiumException("PDF/X metadata application failed");
+            }
+            if (!options.fontData().isEmpty()) {
+                applyFontData(metadata, options);
+            }
+            embedMissingFonts(metadata, options);
+            try (PdfDocument document = PdfDocument.open(metadata)) {
+                requireSamePageCount(pages, document.pageCount());
+                applyPageBoxes(document);
+                requireEmbeddedFonts(document, options);
+                document.save(staging);
+            }
+            if (!PdfVersionConverter.forceVersion(staging, output, versionFor(standard))) {
+                throw new JPDFiumException("PDF/X version rewrite failed");
+            }
+        } finally {
+            deleteQuietly(staging);
+            deleteQuietly(metadata);
+        }
+    }
+
+    private static byte[] embedMissingFonts(byte[] pdf, PdfXOptions options) {
+        if (!options.embedMissingFonts() || !PdfFontEmbedder.isAvailable()) return pdf;
+        try {
+            return PdfFontEmbedder.embedMissing(pdf, options.fontDirectories().toArray(Path[]::new)).pdf();
+        } catch (IOException | JPDFiumException e) {
+            if (options.requireEmbeddedFonts()) {
+                throw new JPDFiumException("PDF/X font embedding failed: " + e.getMessage(), e);
+            }
+            return pdf;
+        }
+    }
+
+    private static void embedMissingFonts(Path pdf, PdfXOptions options) {
+        if (!options.embedMissingFonts() || !PdfFontEmbedder.isAvailable()) return;
+        try {
+            PdfFontEmbedder.embedMissingTo(
+                    pdf, pdf, options.fontDirectories().toArray(Path[]::new));
+        } catch (IOException | JPDFiumException e) {
+            if (options.requireEmbeddedFonts()) {
+                throw new JPDFiumException("PDF/X font embedding failed: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    private static boolean isSigned(PdfDocument doc) {
+        int count = PdfSignatures.count(doc.rawHandleForRead());
+        for (int i = 0; i < count; i++) {
+            if (PdfSignatures.details(doc.nativeHandle(), i).byteRange() != null) return true;
+        }
+        return false;
+    }
+
+    /** ISO 32000 signature dictionaries announce themselves with /ByteRange. */
+    private static final byte[] BYTE_RANGE = "/ByteRange".getBytes(StandardCharsets.US_ASCII);
+
+    /**
+     * Fail on any raw {@code /ByteRange} array. PDFium only reports signatures it recognizes;
+     * an unrecognized one would be invalidated silently by the rewrite.
+     */
+    private static void requireNotSignedByRawScan(byte[] input) {
+        outer:
+        for (int i = 0; i + BYTE_RANGE.length <= input.length; i++) {
+            for (int j = 0; j < BYTE_RANGE.length; j++) {
+                if (input[i + j] != BYTE_RANGE[j]) continue outer;
+            }
+            if (!byteRangeArrayAt(input, i + BYTE_RANGE.length)) continue;
+            throw new JPDFiumException("PDF/X conversion rewrites the document and would invalidate"
+                    + " its digital signature; remove the signature first");
+        }
+    }
+
+    /** A signature /ByteRange is a direct array of four non-negative integers. */
+    private static boolean byteRangeArrayAt(byte[] input, int pos) {
+        pos = skipPdfSpace(input, pos);
+        if (pos >= input.length || input[pos] != '[') return false;
+        pos++;
+        for (int i = 0; i < 4; i++) {
+            pos = skipPdfSpace(input, pos);
+            if (pos >= input.length || input[pos] < '0' || input[pos] > '9') return false;
+            long value = 0;
+            while (pos < input.length && input[pos] >= '0' && input[pos] <= '9') {
+                value = value * 10 + (input[pos++] - '0');
+                if (value > Integer.MAX_VALUE) return false;
+            }
+        }
+        pos = skipPdfSpace(input, pos);
+        return pos < input.length && input[pos] == ']';
+    }
+
+    private static int skipPdfSpace(byte[] input, int pos) {
+        for (;;) {
+            while (pos < input.length
+                    && (input[pos] == ' ' || input[pos] == '\t' || input[pos] == '\r'
+                            || input[pos] == '\n' || input[pos] == '\f')) {
+                pos++;
+            }
+            if (pos >= input.length || input[pos] != '%') return pos;
+            while (pos < input.length && input[pos] != '\n' && input[pos] != '\r') pos++;
+        }
+    }
+
+    private static void applyFontData(Path pdf, PdfXOptions options) throws IOException {
+        byte[] withFonts = PdfFontEmbedder.embed(Files.readAllBytes(pdf), options.fontData());
+        Files.write(pdf, withFonts);
+    }
+
+    private static void deleteQuietly(Path path) {
+        if (path == null) return;
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+            path.toFile().deleteOnExit();
+        }
+    }
+
+    /** Check metadata without making the caller materialize the PDF. */
+    public static void checkMetadata(Path pdf, PdfXOptions options) throws IOException {
+        if (pdf == null) {
+            throw new JPDFiumException("PDF/X metadata check requires a path");
+        }
+        if (!Files.isRegularFile(pdf) || Files.size(pdf) == 0) {
+            throw new JPDFiumException("PDF/X metadata check requires a non-empty file");
+        }
+        if (options == null || options.outputIntentProfile() == null) {
+            throw new JPDFiumException("PDF/X metadata check requires the output intent profile");
+        }
+        validateCmykProfile(options.outputIntentProfile());
+        if (!containsAll(pdf, new byte[][] {ascii("/OutputIntents")})) {
+            throw new JPDFiumException("PDF/X metadata check: missing /OutputIntents");
+        }
+        if (!containsAll(pdf, new byte[][] {ascii("/GTS_PDFX")})) {
+            throw new JPDFiumException("PDF/X metadata check: missing GTS_PDFX metadata");
+        }
+        if (!containsAll(pdf, new byte[][] {
+                ascii("GTS_PDFXVersion"), ascii(options.standard().gtsVersion())})) {
+            throw new JPDFiumException("PDF/X metadata check: mismatched GTS_PDFXVersion");
+        }
+    }
+
+    private static byte[] ascii(String value) {
+        return value.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static boolean containsAll(Path pdf, byte[][] markers) throws IOException {
+        int overlap = 0;
+        for (byte[] marker : markers) {
+            overlap = Math.max(overlap, marker.length - 1);
+        }
+        boolean[] found = new boolean[markers.length];
+        byte[] carry = new byte[0];
+        try (InputStream input = Files.newInputStream(pdf)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                byte[] chunk = new byte[carry.length + read];
+                System.arraycopy(carry, 0, chunk, 0, carry.length);
+                System.arraycopy(buffer, 0, chunk, carry.length, read);
+                for (int i = 0; i < markers.length; i++) {
+                    if (!found[i]) found[i] = contains(chunk, markers[i]);
+                }
+                if (allFound(found)) return true;
+                int keep = Math.min(overlap, chunk.length);
+                carry = new byte[keep];
+                System.arraycopy(chunk, chunk.length - keep, carry, 0, keep);
+            }
+        }
+        return allFound(found);
+    }
+
+    private static boolean contains(byte[] haystack, byte[] needle) {
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean allFound(boolean[] found) {
+        for (boolean value : found) {
+            if (!value) return false;
+        }
+        return true;
+    }
+
+    private static void applyDocumentInfo(PdfDocument document, PdfXOptions options) {
+        // PDF/X permits both values; normalize only absent or unknown claims.
+        if (document.getTrapped() != DocBindings.PDFTRAPPED_TRUE) {
+            document.setTrappedFalse();
+        }
+        if (options.standard() == PdfXStandard.PDF_X_1A || options.standard() == PdfXStandard.PDF_X_3) {
+            document.setMetadata("GTS_PDFXVersion", options.standard().gtsVersion());
+            if (options.standard().gtsConformance() != null) {
+                document.setMetadata("GTS_PDFXConformance", options.standard().gtsConformance());
+            }
+            if (options.title() == null || options.title().isBlank()) {
+                PdfMetadata meta = PdfMetadata.of(document.rawHandleForRead());
+                if (meta.title().isEmpty()) {
+                    throw new JPDFiumException("Title is required for " + options.standard().name());
+                }
+            }
+        }
+        if (options.title() != null && !options.title().isBlank()) {
+            document.setMetadata("Title", options.title());
+        }
+        PdfMetadata metadata = PdfMetadata.of(document.rawHandleForRead());
+        String now = DateTimeFormatter.ofPattern("'D:'yyyyMMddHHmmss'+00''00'''")
+                .format(Instant.now().atZone(ZoneOffset.UTC));
+        if (metadata.creationDate().isEmpty()) {
+            document.setMetadata("CreationDate", now);
+        }
+        if (metadata.modDate().isEmpty()) {
+            document.setMetadata("ModDate", now);
+        }
+    }
+
+    private static void requireSamePageCount(int expected, int actual) {
+        if (expected != actual) {
+            throw new JPDFiumException("PDF/X conversion produced " + actual + " pages from "
+                    + expected + "; the source page tree could not be rewritten safely");
+        }
+    }
+
+    private static void applyPageBoxes(PdfDocument document) {
+        for (int i = 0; i < document.pageCount(); i++) {
+            try (PdfPage page = document.page(i)) {
+                // ISO 15930 forbids having both TrimBox and ArtBox.
+                if (page.getTrimBox().isPresent() || page.getArtBox().isPresent()) {
+                    continue;
+                }
+                Rect fallback = page.getCropBox().orElseGet(page::getMediaBox);
+                page.setTrimBox(fallback);
+            }
+        }
+    }
+
+    private static void requireEmbeddedFonts(PdfDocument document, PdfXOptions options) {
+        if (options.requireEmbeddedFonts() && PdfFontAuditor.hasNonEmbeddedFonts(document)) {
+            throw new JPDFiumException(
+                    "PDF/X requires embedded fonts; conversion left a non-embedded font");
+        }
+    }
+
+    private static PdfVersion versionFor(PdfXStandard standard) {
+        return switch (standard) {
+            case PDF_X_1A, PDF_X_3 -> PdfVersion.V1_3;
+            case PDF_X_4 -> PdfVersion.V1_6;
+            case PDF_X_6 -> PdfVersion.V2_0;
+        };
+    }
+
+    /** Apply PDF/X metadata and return the new PDF bytes. */
+    public static byte[] applyMetadata(byte[] input, PdfXOptions options) {
+        if (input == null || input.length == 0) {
+            throw new JPDFiumException("PDF/X metadata requires non-empty PDF bytes");
+        }
+        requireNotSignedByRawScan(input);
+        requireSupported(options);
+        try (PdfDocument source = PdfDocument.open(input)) {
+            prepare(source, options);
+            applyDocumentInfo(source, options);
+            PdfXStandard standard = options.standard();
+            byte[] converted = PdfOutputIntent.applyPdfxMetadata(nativePrepare(source.saveBytes(), options),
+                    options.outputIntentProfile(),
+                    PdfOutputIntent.Spec.pdfx(options.conditionIdentifier(), options.info()),
+                    standard.gtsVersion(), standard.gtsConformance());
+            if (!options.fontData().isEmpty()) {
+                converted = PdfFontEmbedder.embed(converted, options.fontData());
+            }
+            converted = embedMissingFonts(converted, options);
+            try (PdfDocument metadata = PdfDocument.open(converted)) {
+                requireSamePageCount(source.pageCount(), metadata.pageCount());
+                applyPageBoxes(metadata);
+                requireEmbeddedFonts(metadata, options);
+                return PdfVersionConverter.forceVersion(
+                        metadata.saveBytes(), versionFor(standard));
+            }
+        }
+    }
+
+    private static void prepare(PdfDocument doc, PdfXOptions options) {
+        if (doc == null) {
+            throw new JPDFiumException("PDF/X metadata application requires a document");
+        }
+        if (options == null) {
+            throw new JPDFiumException("PDF/X metadata application requires options");
+        }
+        PdfXStandard standard = options.standard();
+        if (!supports(standard)) {
+            throw new JPDFiumException("PDF/X metadata is not supported for " + standard);
+        }
+        if (!isSupported()) {
+            throw new JPDFiumException("PDF/X conversion requires the native PDF/X preparation pass"
+                    + " and the QPDF PDF/X metadata bootstrap");
+        }
+        byte[] profile = options.outputIntentProfile();
+        if (profile == null || profile.length == 0) {
+            throw new JPDFiumException("PDF/X metadata requires an output intent ICC profile");
+        }
+        validateCmykProfile(profile);
+        if (isSigned(doc)) {
+            throw new JPDFiumException("PDF/X conversion rewrites the document and would invalidate"
+                    + " its digital signature; remove the signature first");
+        }
+        requireNoTransparency(doc, standard);
+        if (!standard.allowsIccBasedColors() && !options.convertColors()) {
+            throw new JPDFiumException(standard + " forbids ICC-based, Lab, and RGB colour spaces; "
+                    + "colour conversion cannot be disabled");
+        }
+    }
+
+    private static byte[] nativePrepare(byte[] pdf, PdfXOptions options) {
+        IccCmykTransform xform = new IccCmykTransform(options.outputIntentProfile());
+        return ColorBindings.pdfxPrepareBytes(pdf, nativeLevel(options.standard()),
+                xform.lutBytes(), IccCmykTransform.lutGrid(), nativeFlags(options),
+                options.jpegQuality());
+    }
+
+    private static void nativePrepare(Path pdf, PdfXOptions options) {
+        IccCmykTransform xform = new IccCmykTransform(options.outputIntentProfile());
+        ColorBindings.pdfxPrepareFile(pdf.toString(), pdf.toString(),
+                nativeLevel(options.standard()), xform.lutBytes(), IccCmykTransform.lutGrid(),
+                nativeFlags(options), options.jpegQuality());
+    }
+
+    private static int nativeLevel(PdfXStandard standard) {
+        return switch (standard) {
+            case PDF_X_1A -> 1;
+            case PDF_X_3 -> 3;
+            case PDF_X_4 -> 4;
+            case PDF_X_6 -> 6;
+        };
+    }
+
+    private static int nativeFlags(PdfXOptions options) {
+        int flags = ColorBindings.PDFX_CONVERT_SPECIAL;
+        if (options.convertColors()) flags |= ColorBindings.PDFX_CONVERT_COLOURS;
+        if (options.convertImages()) flags |= ColorBindings.PDFX_CONVERT_IMAGES;
+        if (options.neutralsToBlack()) flags |= ColorBindings.PDFX_NEUTRALS_TO_BLACK;
+        if (options.strictImages()) flags |= ColorBindings.PDFX_STRICT_IMAGES;
+        return flags;
+    }
+
+    /**
+     * Reject transparent page content for standards whose PDF version forbids
+     * it. Package-private so the read-only probe can be tested without a
+     * native CMYK build.
+     */
+    static void requireNoTransparency(PdfDocument doc, PdfXStandard standard) {
+        if (standard.allowsTransparency()) return;
+        for (int i = 0; i < doc.pageCount(); i++) {
+            try (PdfPage page = doc.page(i)) {
+                if (PdfPageObjects.hasTransparencyStrict(page.rawHandleForRead())) {
+                    throw new JPDFiumException(standard + " forbids transparency;"
+                            + " page " + i + " requires flattening");
+                }
+            }
+        }
+    }
+
+    /** Check the intent/ICC/metadata wiring; this is not a PDF/X compliance check. */
+    public static void checkMetadata(byte[] pdf, PdfXOptions options) {
+        if (pdf == null || pdf.length == 0) {
+            throw new JPDFiumException("PDF/X metadata check requires non-empty PDF bytes");
+        }
+        if (options == null || options.outputIntentProfile() == null) {
+            throw new JPDFiumException("PDF/X metadata check requires the output intent profile");
+        }
+        validateCmykProfile(options.outputIntentProfile());
+        String text = new String(pdf, StandardCharsets.ISO_8859_1);
+        if (!text.contains("/OutputIntents") || !text.contains("/GTS_PDFX")) {
+            throw new JPDFiumException("PDF/X metadata check: missing GTS_PDFX output intent");
+        }
+        if (!text.contains("GTS_PDFXVersion")
+                || !text.contains(options.standard().gtsVersion())) {
+            throw new JPDFiumException("PDF/X metadata check: missing or mismatched"
+                    + " GTS_PDFXVersion metadata");
+        }
+    }
+
+    private static void requireSupported(PdfXOptions options) {
+        if (options == null || !supports(options.standard())) {
+            throw new JPDFiumException("PDF/X metadata is not supported for "
+                    + (options == null ? "null" : options.standard()));
+        }
+    }
+
+    private static void validateCmykProfile(byte[] profile) {
+        IccCmykTransform.validateIccStructure(profile);
+        try {
+            ICC_Profile icc = ICC_Profile.getInstance(profile);
+            if (icc.getNumComponents() != 4
+                    || icc.getColorSpaceType() != ColorSpace.TYPE_CMYK) {
+                throw new JPDFiumException("PDF/X output intent must be a 4-component"
+                        + " CMYK ICC profile");
+            }
+        } catch (IllegalArgumentException e) {
+            throw new JPDFiumException("Invalid PDF/X output intent ICC profile: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    /** @deprecated Use {@link #applyMetadata(PdfDocument, PdfXOptions)}. */
+    @Deprecated
+    public static PdfDocument convert(PdfDocument doc, PdfXOptions options) {
+        return applyMetadata(doc, options);
+    }
+
+    /** @deprecated Use {@link #applyMetadata(Path, Path, PdfXOptions)}. */
+    @Deprecated
+    public static void convert(Path input, Path output, PdfXOptions options) throws IOException {
+        applyMetadata(input, output, options);
+    }
+
+    /** @deprecated Use {@link #applyMetadata(byte[], PdfXOptions)}. */
+    @Deprecated
+    public static byte[] convert(byte[] input, PdfXOptions options) {
+        return applyMetadata(input, options);
+    }
+
+    /** @deprecated Use {@link #checkMetadata(byte[], PdfXOptions)}. */
+    @Deprecated
+    public static void validate(byte[] pdf, PdfXOptions options) {
+        checkMetadata(pdf, options);
+    }
+}
