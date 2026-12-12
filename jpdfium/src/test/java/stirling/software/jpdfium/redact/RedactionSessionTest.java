@@ -2,7 +2,6 @@ package stirling.software.jpdfium.redact;
 
 import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
 import org.junit.jupiter.api.Test;
-import stirling.software.jpdfium.TestResources;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.exception.RedactedSaveException;
 import stirling.software.jpdfium.exception.UncommittedMarksException;
@@ -11,6 +10,7 @@ import stirling.software.jpdfium.model.Rect;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Objects;
 
 import stirling.software.jpdfium.redact.RedactTestPages.Line;
 
@@ -32,6 +32,7 @@ import static stirling.software.jpdfium.redact.RedactTestPages.text;
  * Runs against the stub native library. Tests that state what real PDFium finds
  * in a page's own text probe for it first and skip when only the stub is loaded.
  */
+@SuppressWarnings({"PMD.AvoidDuplicateLiterals", "PMD.UseExplicitTypes"})
 class RedactionSessionTest {
 
     private static Path pdfPath() throws Exception {
@@ -41,7 +42,7 @@ class RedactionSessionTest {
     }
 
     private static byte[] pdfBytes() throws Exception {
-        return TestResources.read(RedactionSessionTest.class, "/pdfs/general/minimal.pdf");
+        return Objects.requireNonNull(RedactionSessionTest.class.getResourceAsStream("/pdfs/general/minimal.pdf")).readAllBytes();
     }
 
     @Test

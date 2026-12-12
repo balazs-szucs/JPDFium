@@ -27,12 +27,8 @@ public final class PdfOptimizer {
     public static final int REMOVE_UNREFERENCED_RESOURCES = 0x40;
     /** Run qpdf's DCT image optimization pass before writing. */
     public static final int OPTIMIZE_IMAGES = 0x80;
-    /** Point duplicate image XObjects at one identical stream before writing. */
-    public static final int DEDUPLICATE_IMAGES = 0x100;
-    /** Re-encode 1-bit DeviceGray images as CCITT G4 when smaller. */
-    public static final int CCITT_G4 = 0x200;
-    /** Re-encode 1-bit DeviceGray images as JBIG2 when smaller. */
-    public static final int JBIG2 = 0x400;
+    /** Subset already-embedded TrueType/OpenType fonts in-place */
+    public static final int SUBSET_FONTS = 0x100;
 
     public static final int OBJECT_STREAMS_DISABLE = 0;
     public static final int OBJECT_STREAMS_PRESERVE = 1;
@@ -158,8 +154,8 @@ public final class PdfOptimizer {
     }
 
     /**
-     * Normalize content streams (qpdf content normalization), preserving object
-     * streams. Used before PDF/A conversion to fix font programs and CIDSet issues.
+     * Normalize content streams with qpdf, preserving object streams. This does
+     * not repair font programs or CIDSet; use {@code FontNormalizer} for that.
      *
      * @return normalized bytes, or {@code null} on failure
      */

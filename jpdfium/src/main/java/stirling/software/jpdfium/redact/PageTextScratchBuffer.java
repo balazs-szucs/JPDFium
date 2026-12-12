@@ -36,8 +36,7 @@ final class PageTextScratchBuffer implements AutoCloseable {
         MemorySegment textPage;
         try {
             textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t);
             return -1;
         }
         if (textPage.equals(MemorySegment.NULL)) {
@@ -48,8 +47,7 @@ final class PageTextScratchBuffer implements AutoCloseable {
             int charCount;
             try {
                 charCount = (int) TextPageBindings.FPDFText_CountChars.invokeExact(textPage);
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t);
                 return -1;
             }
             if (charCount <= 0) {
@@ -62,7 +60,7 @@ final class PageTextScratchBuffer implements AutoCloseable {
                 // Grow in a fresh arena and release the previous one: a
                 // confined arena frees only on close, so re-allocating inside
                 // it would retain every superseded buffer until close().
-                Arena grown = Arena.ofConfined();  // NOPMD - stored in the field and closed by close()
+                Arena grown = Arena.ofConfined();
                 MemorySegment replacement = grown.allocate(nativeBufCapacity);
                 arena.close();
                 arena = grown;
@@ -77,8 +75,7 @@ final class PageTextScratchBuffer implements AutoCloseable {
             try {
                 written = (int) TextPageBindings.FPDFText_GetText.invokeExact(
                         textPage, 0, charCount, nativeBuf);
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t);
                 return -1;
             }
             if (written <= 0) {
@@ -91,8 +88,7 @@ final class PageTextScratchBuffer implements AutoCloseable {
         } finally {
             try {
                 TextPageBindings.FPDFText_ClosePage.invokeExact(textPage);
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
+            } catch (Throwable t) { NativeRuntime.rethrowFatal(t);
                 // Best-effort close on failed text page.
             }
         }

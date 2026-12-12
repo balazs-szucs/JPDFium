@@ -3,7 +3,6 @@ package stirling.software.jpdfium.doc;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
-import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.RenderBindings;
@@ -80,6 +79,8 @@ public final class PdfPageSplitter {
             try (PdfPage page = doc.page(currentIdx)) {
                 pageWidth = page.size().width();
                 pageHeight = page.size().height();
+            } catch (RuntimeException e) {
+                continue;
             }
 
             // Determine split point
@@ -90,27 +91,13 @@ public final class PdfPageSplitter {
                 splitX = pageWidth / 2.0f;
             }
 
-            // Import the original page twice so each copy can use a different crop.
             MemorySegment rawDoc = doc.rawHandle();
             boolean ok1 = PdfPageImporter.importPagesByIndex(rawDoc, rawDoc,
                     new int[]{currentIdx}, currentIdx + 1);
             if (!ok1) continue;
 
-            boolean ok2 = PdfPageImporter.importPagesByIndex(rawDoc, rawDoc,
-                    new int[]{currentIdx}, currentIdx + 2);
-            if (!ok2) continue;
-
-            // Three page objects now occupy currentIdx through currentIdx + 2.
-            // Crop both copies and delete the original.
-
-            int leftIdx = currentIdx + 1;
-            int rightIdx = currentIdx + 2;
-
-            if (!leftToRight) {
-                // Swap: right page comes first
-                leftIdx = currentIdx + 2;
-                rightIdx = currentIdx + 1;
-            }
+            int leftIdx = leftToRight ? currentIdx : currentIdx + 1;
+            int rightIdx = leftToRight ? currentIdx + 1 : currentIdx;
 
             // Crop left half
             try (PdfPage leftPage = doc.page(leftIdx)) {
@@ -125,11 +112,6 @@ public final class PdfPageSplitter {
                 PdfPageBoxes.setCropBox(rightPage.rawHandle(), rightCrop);
                 PdfPageBoxes.setMediaBox(rightPage.rawHandle(), rightCrop);
             }
-
-            // Delete the original (unmodified) page
-            try {
-                PageEditBindings.FPDFPage_Delete.invokeExact(rawDoc, currentIdx);
-            } catch (Throwable t) { throw new JPDFiumException("FPDFPage_Delete failed", t); }
 
             splitCount++;
         }
@@ -160,31 +142,46 @@ public final class PdfPageSplitter {
             MemorySegment bitmap;
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
-            } catch (Throwable t) { return pageWidth / 2.0f; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return pageWidth / 2.0f;
+            }
             if (bitmap.equals(MemorySegment.NULL)) return pageWidth / 2.0f;
 
             try {
                 // Fill white
                 try {
                     RenderBindings.FPDFBitmap_FillRect.invokeExact(bitmap, 0, 0, bmpW, bmpH, 0xFFFFFFFFL);
-                } catch (Throwable t) { return pageWidth / 2.0f; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return pageWidth / 2.0f;
+                }
 
                 // Render
                 int flags = RenderBindings.FPDF_PRINTING;
                 try {
                     RenderBindings.FPDF_RenderPageBitmap.invokeExact(
                             bitmap, rawPage, 0, 0, bmpW, bmpH, 0, flags);
-                } catch (Throwable t) { return pageWidth / 2.0f; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return pageWidth / 2.0f;
+                }
 
                 MemorySegment bufferPtr;
                 try {
                     bufferPtr = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
-                } catch (Throwable t) { return pageWidth / 2.0f; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return pageWidth / 2.0f;
+                }
 
                 int stride;
                 try {
                     stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
-                } catch (Throwable t) { return pageWidth / 2.0f; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return pageWidth / 2.0f;
+                }
 
                 MemorySegment buffer = bufferPtr.reinterpret((long) stride * bmpH);
 

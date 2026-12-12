@@ -3,40 +3,18 @@ package stirling.software.jpdfium.fonts;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.model.FontType;
 import stirling.software.jpdfium.panama.FontLib;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.util.NativeJsonParser;
 
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
+import java.lang.foreign.MemorySegment;
 
 /**
- * Font normalization pipeline - fixes broken fonts that cause auto-redact failures,
- * garbled text extraction, and corrupted rendering after edits.
- *
- * <p>Broken fonts are the #1 reason auto-redact misses characters. The pipeline:
- * <pre>
- * Extract font -> Classify type -> Repair CMap ->
- * Re-subset -> Normalize to OTF/CFF -> Re-embed -> Repair /W table
- * </pre>
- *
- * <p>Each stage uses a strictly MIT-compatible native library:
- * <ul>
- *   <li><strong>FreeType</strong> (FTL/MIT) - extract, classify, width repair, Type1 parse</li>
- *   <li><strong>HarfBuzz hb-subset</strong> (MIT) - subset, layout table preservation, CFF2 output</li>
- *   <li><strong>ICU4C</strong> (Unicode License) - Unicode normalization (NFC/NFD) before CMap generation</li>
- *   <li><strong>qpdf</strong> (Apache 2.0) - stream replacement, incremental save, font dict edit</li>
- * </ul>
- *
- * <p><b>Usage</b></p>
- * <pre>{@code
- * try (PdfDocument doc = PdfDocument.open(path)) {
- *     for (int i = 0; i < doc.pageCount(); i++) {
- *         FontNormalizer.Result result = FontNormalizer.normalizePage(doc, i);
- *         System.out.printf("Page %d: %d fonts processed, %d ToUnicode fixed%n",
- *             i, result.fontsProcessed(), result.toUnicodeFixed());
- *     }
- *     RedactResult redactResult = PdfRedactor.redact(doc, opts);
- * }
- * }</pre>
+ * Repairs embedded font dictionaries: missing {@code /ToUnicode}, simple-font
+ * {@code /Widths}, CID {@code /W}, {@code /CIDSet}, and CFF packaging. Only fonts
+ * with an embedded program are processed; embed missing programs with
+ * {@code PdfFontEmbedder} first.
  */
 public final class FontNormalizer {
 
@@ -47,13 +25,35 @@ public final class FontNormalizer {
     /**
      * Run the full font normalization pipeline on all fonts on a page.
      *
+     * <p>Finds font dictionaries through the page resources (including nested
+     * form XObjects, annotation appearances, and patterns), repairs a missing or
+     * empty {@code /ToUnicode} map from the embedded program's cmap, and repairs
+     * simple-font {@code /Widths} or CID {@code /W} entries from FreeType's
+     * unscaled advance widths. Missing or malformed simple widths are rebuilt;
+     * positive producer widths are preserved. Both repairs share one qpdf
+     * load/write cycle.
+     *
+     * <p>Fonts without an embedded program are skipped, since there is no cmap or
+     * advance-width source to read. Use
+     * {@code PdfFontEmbedder} first to embed missing
+     * or unembedded font programs.
+     *
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @return normalization result with statistics
      */
     public static Result normalizePage(PdfDocument doc, int pageIndex) {
+        if (pageIndex < 0) {
+            throw new IllegalArgumentException("pageIndex must be >= 0: " + pageIndex);
+        }
+        return normalizePageInternal(doc, pageIndex);
+    }
+
+    private static Result normalizePageInternal(PdfDocument doc, int pageIndex) {
         LOG.log(Level.DEBUG, "Normalizing fonts on page {0}", pageIndex);
+        MemorySegment before = doc.rawHandleForRead();
         String json = FontLib.normalizePage(doc.nativeHandle(), pageIndex);
+        refreshRawHandleIfChanged(doc, before);
         Result result = parseResultJson(json);
         LOG.log(Level.INFO,
                 "Page {0}: {1} fonts processed, {2} ToUnicode fixed, {3} widths repaired, {4} Type1 converted, {5} re-subset",
@@ -65,25 +65,16 @@ public final class FontNormalizer {
     /**
      * Normalize all pages in the document.
      *
+     * <p>The native bridge walks every page in a single qpdf pass, sharing
+     * visited resources and font dictionaries across pages, then writes and
+     * reloads the document at most once.
+     *
      * @param doc open PDF document
      * @return aggregated result across all pages
      */
     public static Result normalizeAll(PdfDocument doc) {
         LOG.log(Level.DEBUG, "Normalizing all {0} pages", doc.pageCount());
-        int totalFonts = 0;
-        int totalTuc = 0;
-        int totalWidths = 0;
-        int totalType1 = 0;
-        int totalResubset = 0;
-        for (int i = 0; i < doc.pageCount(); i++) {
-            Result r = normalizePage(doc, i);
-            totalFonts += r.fontsProcessed;
-            totalTuc += r.toUnicodeFixed;
-            totalWidths += r.widthsRepaired;
-            totalType1 += r.type1Converted;
-            totalResubset += r.resubset;
-        }
-        Result total = new Result(totalFonts, totalTuc, totalWidths, totalType1, totalResubset);
+        Result total = normalizePageInternal(doc, -1);
         LOG.log(Level.INFO,
                 "Document total: {0} fonts processed, {1} ToUnicode fixed, {2} widths repaired",
                 total.fontsProcessed, total.toUnicodeFixed, total.widthsRepaired);
@@ -94,15 +85,36 @@ public final class FontNormalizer {
      * Fix /ToUnicode CMap for all fonts on a page.
      *
      * <p>Wrong ToUnicode causes wrong text extraction, which causes patterns to miss,
-     * which causes redact to silently fail. Uses FreeType to walk the font's internal
-     * cmap table and generate a correct GID-&gt;Unicode map.
+     * which causes redact to silently fail. The native bridge loads each embedded
+     * program with FreeType, walks its Unicode cmap using
+     * {@code FT_Get_First_Char}/{@code FT_Get_Next_Char}, resolves CID-to-GID
+     * mappings when the font uses a {@code /CIDToGIDMap} stream, and writes a new
+     * Adobe-Identity-UCS CMap through qpdf. Fonts that already have a non-empty
+     * {@code /ToUnicode} stream are left alone.
+     *
+     * <p>Fonts with no embedded program cannot be repaired here; embed them with
+     * {@code PdfFontEmbedder} first.
      *
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @return number of fonts repaired
      */
     public static int fixToUnicode(PdfDocument doc, int pageIndex) {
+        if (pageIndex < 0) {
+            throw new IllegalArgumentException("pageIndex must be >= 0: " + pageIndex);
+        }
+        return fixToUnicodeInternal(doc, pageIndex);
+    }
+
+    /** Fix /ToUnicode CMaps for every page in one native pass */
+    public static int fixToUnicodeAll(PdfDocument doc) {
+        return fixToUnicodeInternal(doc, -1);
+    }
+
+    private static int fixToUnicodeInternal(PdfDocument doc, int pageIndex) {
+        MemorySegment before = doc.rawHandleForRead();
         int fixed = FontLib.fixToUnicode(doc.nativeHandle(), pageIndex);
+        refreshRawHandleIfChanged(doc, before);
         if (fixed > 0) {
             LOG.log(Level.INFO, "Page {0}: fixed /ToUnicode CMap for {1} font(s)", pageIndex, fixed);
         }
@@ -112,16 +124,46 @@ public final class FontNormalizer {
     /**
      * Repair /W (glyph width) tables using FreeType's authoritative advance widths.
      *
+     * <p>For simple fonts ({@code /TrueType}, {@code /Type1}, {@code /MMType1})
+     * the native bridge recomputes {@code /FirstChar}, {@code /LastChar}, and
+     * {@code /Widths} from each glyph's unscaled horizontal advance, normalised to
+     * 1000 units per em. Missing, non-numeric, or non-positive widths are
+     * repaired; positive producer widths are preserved because they may encode
+     * deliberate tracking or justification. CID fonts without a {@code /W} array
+     * gain entries for drawn CIDs plus zero-advance glyphs. Fonts with no
+     * readable embedded program are skipped; embed them with
+     * {@code PdfFontEmbedder} first.
+     *
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @return number of fonts repaired
      */
     public static int repairWidths(PdfDocument doc, int pageIndex) {
+        if (pageIndex < 0) {
+            throw new IllegalArgumentException("pageIndex must be >= 0: " + pageIndex);
+        }
+        return repairWidthsInternal(doc, pageIndex);
+    }
+
+    /** Repair /W tables for every page in one native pass */
+    public static int repairWidthsAll(PdfDocument doc) {
+        return repairWidthsInternal(doc, -1);
+    }
+
+    private static int repairWidthsInternal(PdfDocument doc, int pageIndex) {
+        MemorySegment before = doc.rawHandleForRead();
         int repaired = FontLib.repairWidths(doc.nativeHandle(), pageIndex);
+        refreshRawHandleIfChanged(doc, before);
         if (repaired > 0) {
             LOG.log(Level.INFO, "Page {0}: repaired /W table for {1} font(s)", pageIndex, repaired);
         }
         return repaired;
+    }
+
+    private static void refreshRawHandleIfChanged(PdfDocument doc, MemorySegment before) {
+        if (!JpdfiumLib.docRawHandle(doc.nativeHandle()).equals(before)) {
+            doc.refreshRawHandle();
+        }
     }
 
     /**

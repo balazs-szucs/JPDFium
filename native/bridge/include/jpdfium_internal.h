@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -70,32 +69,6 @@ inline int translatePdfiumError() {
 struct RedactZone {
     int32_t pageIndex = -1;
     float left = 0, bottom = 0, right = 0, top = 0;
-};
-
-// Covers past this MCID are artifacts, so a crafted MCID cannot grow the
-// page's ParentTree array without bound at save time.
-constexpr int kMaxRedactionCoverMcid = 1 << 16;
-
-// Largest serialized document an in-memory FPDF save may buffer. Reloading the
-// bytes goes through FPDF_LoadMemDocument, which takes an int length, and bytes
-// returned to Java land in a byte[], so nothing larger than INT32_MAX is usable.
-// Fuzz builds cap lower so a single input cannot exhaust the fuzzer's RSS limit.
-#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-constexpr size_t kMaxInMemorySaveBytes = 256u * 1024u * 1024u;  // 256 MiB
-#else
-constexpr size_t kMaxInMemorySaveBytes = static_cast<size_t>(INT32_MAX);
-#endif
-
-// Overflow-safe: true when appending `more` bytes to `buffered` stays within
-// kMaxInMemorySaveBytes.
-constexpr bool inMemorySaveFits(size_t buffered, size_t more) {
-    return more <= kMaxInMemorySaveBytes && buffered <= kMaxInMemorySaveBytes - more;
-}
-
-struct RedactionCoverTag {
-    int mcid = -1;
-    int anchorMcid = -1;
-    float top = 0, left = 0;
 };
 
 // Reusable raster frame: the bitmap owns its pixels and the geometry it was
@@ -164,7 +137,6 @@ struct RedactArea {
 struct DocCore {
     FPDF_DOCUMENT doc = nullptr;
     bool contentRedacted = false;
-    bool formContentRedacted = false;
     bool sanitizeOnSave = false;
     // Pages on which a redaction mutated content and then stopped
     // (JPDFIUM_ERR_REDACT_INCOMPLETE), with the areas those redactions covered:
@@ -183,9 +155,6 @@ struct DocCore {
     // replaced (document reload, page raster replacement). Pages capture it
     // at open; a mismatch means their FPDF_PAGE outlived its document.
     int64_t generation = 0;
-    // Monotonic metadata mutation counter. XMP snapshots carry the value they
-    // observed so a candidate cannot be committed after /Info was stripped.
-    int64_t metadataRevision = 0;
 
     std::unordered_set<std::string, TransparentStringHash, TransparentStringEqual>
         redactedLiteralsSet{};
@@ -197,18 +166,12 @@ struct DocCore {
     std::string sanitizeReport{};
     std::vector<FPDF_FONT> loadedFonts{};
     std::vector<ErasedGrayImage> erasedGrayImages{};
-    std::map<unsigned int, std::set<int>> redactedMcids{};
-    std::map<unsigned int, std::vector<RedactionCoverTag>> coverTags{};
-    std::map<unsigned int, int> nextCoverMcid{};
 
     // Filesystem path this document was opened from, or empty for in-memory
     // documents. Retained only so save can refuse to write over its own input:
     // O_TRUNC on the source would destroy the bytes PDFium is still reading.
     // Never a general-purpose ownership handle.
     std::string sourcePath{};
-    // Temp file backing a document loaded from disk after a qpdf rewrite.
-    // Removed when the document is replaced or freed.
-    std::string ownedPath{};
 
     void* redactPatternCache = nullptr;
     void (*redactPatternDeleter)(void*) = nullptr;
@@ -220,14 +183,6 @@ struct DocCore {
 
     ~DocCore() {
         clearRedactPatternCache();
-        if (!ownedPath.empty()) {
-            std::error_code ec;
-            std::filesystem::remove(
-                std::filesystem::path(std::u8string(
-                    reinterpret_cast<const char8_t*>(ownedPath.data()),
-                    reinterpret_cast<const char8_t*>(ownedPath.data()) + ownedPath.size())),
-                ec);
-        }
     }
 
     void clearRedactPatternCache() {
@@ -282,7 +237,7 @@ inline std::shared_ptr<DocCore> makeDocCore(FPDF_DOCUMENT doc, uint8_t* buf = nu
         uint8_t* buf;
         ~PendingDoc() {
             if (doc) FPDF_CloseDocument(doc);
-            free(buf);
+            if (buf) free(buf);
         }
     } pending{doc, buf};
 
@@ -378,9 +333,6 @@ class PageHandleRegistry {
     }
     bool contains(const PageWrapper* w) const {
         return registry().contains(w);
-    }
-    void snapshot(std::vector<const void*>& out) const {
-        registry().snapshot(out);
     }
 
    private:
@@ -520,18 +472,11 @@ void jpdfium_ensure_library();
 int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& core,
                         std::vector<uint8_t>& out, std::string& reportJson);
 
-// File-backed form of the same stage. The caller owns |output|; on anything
-// but Rewritten it is incomplete and must be discarded.
-enum class StructurePrune { Unchanged, Rewritten, Failed };
-StructurePrune dropUnusedStructureFormsFile(const char* inputPath, std::FILE* output);
-
 // Save stage for DocCore::erasedGrayImages (jpdfium_redact_image.cpp): a qpdf
 // pass that rewrites those images in place, losslessly. Returns true when it
 // replaced |bytes|; false leaves them as PDFium wrote them (nothing matched,
 // qpdf unavailable, or the pass failed), which is still a complete redaction.
 bool compactErasedGrayImages(const DocCore& core, std::vector<uint8_t>& bytes);
-
-bool rewriteRedactedStructure(const DocCore& core, std::vector<uint8_t>& bytes);
 
 // File-backed form of the same stage: reads |inputPath| and, when an image is
 // rewritten, writes the complete PDF to |output|. The caller owns |output| and

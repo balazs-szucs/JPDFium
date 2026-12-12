@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
@@ -50,6 +51,12 @@ class MalformedPdfFixturesTest {
             Path file = fixture("evil/" + name);
             assertTrue(Files.size(file) > 0, name);
         }
+    }
+
+    @Disabled("Evil PDF corpus is potentially malicious; parse only in an isolated sandbox")
+    @Test
+    void maliciousCorpusRequiresSandbox() {
+        // Deliberately does not open the files. See README for the sandbox requirement.
     }
 
     private static Path fixture(String name) throws Exception {

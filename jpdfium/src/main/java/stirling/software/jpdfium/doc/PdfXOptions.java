@@ -169,7 +169,7 @@ public final class PdfXOptions {
         private String info = "JPDFium PDF/X output intent";
         private boolean convertColors = true;
         private boolean convertImages = true;
-        private boolean convertForms;
+        private boolean convertForms = false;
         private boolean convertSpecialColors;
         private Map<String, byte[]> fontData;
         private boolean convertSpotColors;
@@ -269,7 +269,6 @@ public final class PdfXOptions {
             return this;
         }
 
-        /** Fail when the audit finds a non-embedded font in page text or form XObjects. */
         public Builder requireEmbeddedFonts(boolean value) {
             this.requireEmbeddedFonts = value;
             return this;

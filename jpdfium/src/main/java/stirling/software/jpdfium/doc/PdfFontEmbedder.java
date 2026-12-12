@@ -1,13 +1,15 @@
 package stirling.software.jpdfium.doc;
 
-import java.lang.ref.WeakReference;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -33,56 +35,64 @@ import java.util.stream.Stream;
 
 import org.tukaani.xz.XZInputStream;
 
-import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 /**
  * Embed font programs into a PDF in one qpdf rewrite.
  *
- * {@link #embed} takes programs keyed by exact {@code /BaseFont} (subset prefix included)
+ * <p>{@link #embed} takes programs keyed by exact {@code /BaseFont} (subset prefix included)
  * and embeds each into every matching font, replacing a program already there. TrueType,
  * OpenType, bare CFF and Type 1 (PFB or PFA) programs are accepted; a collection is narrowed to
  * the face named by the key, else its first face.
  *
- * {@code embedMissing} finds the non-embedded fonts in use, looks each up by PostScript or
+ * <p>{@code embedMissing} finds the non-embedded fonts in use, looks each up by PostScript or
  * full name in the bundled fallback set and then the given font directories (the system ones
  * when none are given, indexed once per list), falls back to a metric-compatible substitute for
  * the standard 14 and their Microsoft equivalents, and never picks a font whose {@code fsType}
  * forbids embedding. Its result lists the fonts embedded, those still missing, and one
  * {@link FontStatus} per requested name with the selected source and {@code fsType}.
  *
- * CID fonts and legacy non-ASCII font names without {@code /ToUnicode} are reported instead
- * of substituted because their original code-to-glyph mapping cannot be preserved. A styled
- * request without a matching style stays unresolved instead of using the regular face.
+ * <p>A CID font with a predefined CMap or a CID-to-GID stream, and a legacy non-ASCII font name
+ * without {@code /ToUnicode}, are reported instead of substituted because the original
+ * code-to-glyph mapping cannot be preserved. That keeps extracted text and drawn glyphs stable.
  *
- * A font without a descriptor or {@code /Widths} gains them from the program, and the
- * subtype follows the program's outlines with the code-to-glyph mapping pinned by an explicit
- * encoding and {@code /ToUnicode}; existing widths are kept, so text never moves. A simple
- * non-symbolic font backed by a TrueType or OpenType program that permits subsetting is
- * embedded as a subset of the glyphs its codes can reach; Type 1 and bare CFF programs are
- * embedded whole. Signed
- * documents are refused because the rewrite invalidates their signatures, and a CIDFont keeps
- * its CID-to-glyph mapping, so its program must use the original glyph order.
+ * <p>A font without a descriptor gains one from the program. A missing font gains widths
+ * from the substitute, or has existing widths recomputed, so PDF/A-2 6.2.11.5 and PDF/UA
+ * 7.21.5 metrics match the embedded program. Explicitly supplied programs keep existing
+ * widths. Missing simple fonts are embedded whole; compression can subset an already embedded
+ * TrueType or OpenType program. Signed documents are refused because the rewrite invalidates
+ * their signatures, and a CIDFont keeps its CID-to-glyph mapping, so its program must use the
+ * original glyph order.
  */
 public final class PdfFontEmbedder {
 
     /**
-     * The rewritten document, the fonts embedded into it, and the fonts in use that are still
-     * not embedded, as {@link PdfFontAuditor} reports them on the output.
+     * The rewritten document, the fonts embedded into it, the fonts in use that are still not
+     * embedded as {@link PdfFontAuditor} reports them on the output, and one
+     * {@link FontStatus} per requested name.
      */
     public record Result(
             byte[] pdf, List<String> embedded, List<String> unresolved, List<FontStatus> statuses) {
         public Result(byte[] pdf, List<String> embedded, List<String> unresolved) {
             this(pdf, embedded, unresolved, List.of());
         }
+
+        /** Reject a result that still has unembedded fonts */
+        public Result requireAllEmbedded() {
+            if (!unresolved.isEmpty()) {
+                throw new JPDFiumException(
+                        "fonts still not embedded: " + String.join(", ", unresolved));
+            }
+            return this;
+        }
     }
 
-    /** Diagnostic result for one requested font name. */
+    /** Diagnostic result for one requested font name */
     public record FontStatus(
             String baseName, String source, int fsType, boolean resolved, String reason) {}
 
-    /** Outcome of the file-backed embedding pass. */
+    /** Outcome of the file-backed embedding pass */
     public record FileResult(List<String> embedded, List<String> unresolved) {}
 
     record Face(
@@ -92,10 +102,13 @@ public final class PdfFontEmbedder {
             long size,
             long mtime,
             boolean embeddable,
-            int fsType,
-            WeakReference<ClassLoader> resourceLoader) {
+            int fsType) {
         Face(Path path, int offset, long size, long mtime) {
-            this(path, null, offset, size, mtime, true, -1, null);
+            this(path, null, offset, size, mtime, true, -1);
+        }
+
+        Face(Path path, String resource, int offset, long size, boolean embeddable) {
+            this(path, resource, offset, size, 0, embeddable, -1);
         }
 
         Face(
@@ -105,35 +118,19 @@ public final class PdfFontEmbedder {
                 long size,
                 boolean embeddable,
                 int fsType) {
-            this(path, resource, offset, size, 0, embeddable, fsType, null);
-        }
-
-        Face(
-                Path path,
-                String resource,
-                int offset,
-                long size,
-                long mtime,
-                boolean embeddable,
-                int fsType) {
-            this(path, resource, offset, size, mtime, embeddable, fsType, null);
+            this(path, resource, offset, size, 0, embeddable, fsType);
         }
     }
 
     private static final int TTCF = 0x74746366;
+    private static final String[] STRIPPED_SUFFIXES = {"Regular", "Roman", "Book", "Normal"};
+    private static final String[] FONT_EXTENSIONS = {"ttf", "otf", "ttc", "otc", "pfb", "pfa", "t1"};
     private static final Pattern TYPE1_NAME = Pattern.compile("/FontName\\s*/(\\S+)");
-    // Suffixes a metric-compatible face covers; Narrow, Black, Light or Neue change the metrics.
-    private static final Map<String, String> STYLES = Map.ofEntries(
-            Map.entry("", ""), Map.entry("italic", "italic"),
-            Map.entry("bold", "bold"), Map.entry("bolditalic", "bolditalic"),
-            Map.entry("semibold", "bold"), Map.entry("semibolditalic", "bolditalic"),
-            Map.entry("demibold", "bold"), Map.entry("demibolditalic", "bolditalic"),
-            Map.entry("demi", "bold"), Map.entry("demiitalic", "bolditalic"),
-            Map.entry("medium", "bold"), Map.entry("mediumitalic", "bolditalic"),
-            // URW short forms, e.g. NimbusRomNo9L-ReguItal and NimbusSanL-MediItal.
-            Map.entry("regu", ""), Map.entry("ital", "italic"), Map.entry("reguital", "italic"),
-            Map.entry("medi", "bold"), Map.entry("mediital", "bolditalic"),
-            Map.entry("boldital", "bolditalic"));
+    private static final List<String> CJK_FAMILY_HINTS = List.of(
+            "heisei", "mincho", "gothic", "simsun", "simhei", "fangsong", "kaiti",
+            "batang", "gulim", "dotum", "gungsuh", "nanum", "malgun", "baekmuk", "song", "kai",
+            "kozgothic", "msmincho", "msgothic");
+
     private static final List<List<String>> METRIC_COMPATIBLE = List.of(
             List.of("liberationsans", "helvetica", "arial", "nimbussans", "nimbussanl", "arimo", "freesans"),
             List.of("liberationserif", "times", "timesnewroman", "nimbusroman", "nimbusromno9l", "tinos",
@@ -144,23 +141,23 @@ public final class PdfFontEmbedder {
             List.of("carlito", "calibri"),
             List.of("caladea", "cambria"),
             List.of("dejavusans", "verdana", "tahoma", "centurygothic"),
-            List.of("dejavuserif", "bookantiqua", "liberationserif"),
+            List.of("dejavuserif", "bookantiqua"),
             List.of("liberationsans", "myriadpro", "franklingothic", "optima"),
             List.of("liberationserif", "minionpro"),
-            List.of("droidsansfallbackfull", "notosanssc", "simsun", "stsong", "stsongtiscblack", "pmingliu",
+            List.of("notosanssc", "simsun", "stsong", "stsongtiscblack", "pmingliu",
                     "msungstdlightacro", "simsunextb", "songti"),
-            List.of("droidsansfallbackfull", "notosanssc", "xiaobiaosong"),
-            List.of("droidsansfallbackfull", "notosanssc", "ºúìå", "ëîìå", "âëîgb2312", "âëî"),
-            List.of("droidsansfallbackfull", "notosanssc", "arialunicode", "arialunicodems"),
+            List.of("notosanssc", "heiseiminw3", "ryuminlight", "kozminpr6n", "dejimamincho"),
+            List.of("notosanssc", "xiaobiaosong"),
+            List.of("notosanssc", "ºúìå", "ëîìå", "âëîgb2312", "âëî"),
+            List.of("notosanssc", "arialunicode"),
+            List.of("applegothic", "batang", "gulim", "dotum", "gungsuh", "nanumgothic", "malgungothic",
+                    "baekmukdotum"),
             List.of("notosansarabic", "traditionalarabic"),
             List.of("liberationsans", "swiss742"),
-            List.of("droidsansfallbackfull", "notosanssc", "gonotocurrent"));
+            List.of("notosanssc", "gonotocurrent"));
     private static final String FONT_MANIFEST = "/fonts/manifest.tsv";
     private static final String FONT_RESOURCE_ROOT = "/fonts/";
     private static volatile Map<String, Face> BUNDLED_FACES;
-    // Loader the cached pack came from; once collected the pack is looked up again.
-    private static volatile WeakReference<ClassLoader> BUNDLED_LOADER;
-    private static final Map<String, Face> NO_BUNDLED_FACES = Map.of();
     private static final List<Path> SYSTEM_FONT_DIRS = Stream.of(
                     "/usr/share/fonts", "/usr/local/share/fonts", "/Library/Fonts",
                     "/System/Library/Fonts", System.getProperty("user.home") + "/Library/Fonts",
@@ -171,22 +168,18 @@ public final class PdfFontEmbedder {
                             : System.getenv("LOCALAPPDATA") + "\\Microsoft\\Windows\\Fonts")
             .filter(Objects::nonNull).map(Path::of).toList();
     private static final int MAX_INDEXES = 16;
-    /** An index together with the bundled face set it was built from. */
-    private record CachedIndex(Map<String, Face> bundled, Map<String, Face> faces) {}
-
-    private static final Map<List<Path>, CachedIndex> INDEXES =
+    private static final Map<List<Path>, Map<String, Face>> INDEXES =
             Collections.synchronizedMap(
                     new LinkedHashMap<>(MAX_INDEXES, 0.75f, true) {
                         @Override
                         protected boolean removeEldestEntry(
-                                Map.Entry<List<Path>, CachedIndex> eldest) {
+                                Map.Entry<List<Path>, Map<String, Face>> eldest) {
                             return size() > MAX_INDEXES;
                         }
                     });
     private static final int MAX_PROGRAMS = 32;
     private static final long MAX_PROGRAM_BYTES = 64L * 1024 * 1024;
     private static long programBytes;
-    /** Extracted face data, reused across documents instead of re-reading a TTC per call. */
     private static final Map<Face, byte[]> PROGRAMS = new LinkedHashMap<>(MAX_PROGRAMS, 0.75f, true);
 
     private PdfFontEmbedder() {}
@@ -203,6 +196,10 @@ public final class PdfFontEmbedder {
      *                          is signed or password protected
      */
     public static byte[] embed(byte[] pdf, Map<String, byte[]> fonts) {
+        return embed(pdf, fonts, false);
+    }
+
+    public static byte[] embed(byte[] pdf, Map<String, byte[]> fonts, boolean stripSignatures) {
         if (pdf == null || pdf.length == 0) throw new IllegalArgumentException("pdf must not be empty");
         if (fonts == null || fonts.isEmpty()) return pdf;
         Map<String, byte[]> normalized = new LinkedHashMap<>();
@@ -224,109 +221,197 @@ public final class PdfFontEmbedder {
             }
             normalized.put(name, singleFace(data, name));
         }
-        byte[] out = QpdfLib.embedFonts(pdf, normalized, false);
+        byte[] out = QpdfLib.embedFonts(pdf, normalized, false, stripSignatures);
         if (out == null) throw new JPDFiumException("no font matching /BaseFont " + normalized.keySet());
         return out;
     }
 
     /** File-backed variant of {@link #embed(byte[], Map)}. */
     public static byte[] embed(Path input, Map<String, byte[]> fonts) throws IOException {
-        return embed(Files.readAllBytes(input), fonts);
+        return embed(input, fonts, false);
+    }
+
+    public static byte[] embed(Path input, Map<String, byte[]> fonts, boolean stripSignatures) throws IOException {
+        return embed(Files.readAllBytes(input), fonts, stripSignatures);
     }
 
     /** Alias of {@link #embed(byte[], Map)}. */
     public static byte[] replace(byte[] pdf, Map<String, byte[]> fonts) {
-        return embed(pdf, fonts);
+        return embed(pdf, fonts, false);
+    }
+
+    public static byte[] replace(byte[] pdf, Map<String, byte[]> fonts, boolean stripSignatures) {
+        return embed(pdf, fonts, stripSignatures);
     }
 
     /** Alias of {@link #embed(Path, Map)}. */
     public static byte[] replace(Path input, Map<String, byte[]> fonts) throws IOException {
-        return embed(input, fonts);
+        return embed(input, fonts, false);
+    }
+
+    public static byte[] replace(Path input, Map<String, byte[]> fonts, boolean stripSignatures) throws IOException {
+        return embed(input, fonts, stripSignatures);
     }
 
     /**
-     * Embed every non-embedded font in use from {@code fontDirs}, searched recursively and
-     * indexed once per distinct list; the system font directories when none are given.
+     * Embed every non-embedded font resource. The bundled fallback set is tried first, then
+     * {@code fontDirs} searched recursively and indexed once per distinct list; the system font
+     * directories when none are given.
      */
     public static Result embedMissing(byte[] pdf, Path... fontDirs) throws IOException {
+        return embedMissing(pdf, false, fontDirs);
+    }
+
+    /**
+     * Embed every non-embedded font resource, optionally stripping digital signatures so
+     * signed documents can have missing fonts embedded.
+     */
+    public static Result embedMissing(byte[] pdf, boolean stripSignatures, Path... fontDirs) throws IOException {
+        if (pdf == null || pdf.length == 0) {
+            return new Result(pdf == null ? new byte[0] : pdf, List.of(), List.of(), List.of());
+        }
         List<PdfFontAuditor.FontResource> resources = PdfFontAuditor.unembeddedResources(pdf);
         Set<String> names = new LinkedHashSet<>();
-        Map<String, Boolean> substitutable = new HashMap<>();
+        Map<String, String> blockers = new HashMap<>();
         for (PdfFontAuditor.FontResource resource : resources) {
             names.add(resource.baseName());
-            substitutable.merge(resource.baseName(), safeToSubstitute(resource), Boolean::logicalAnd);
+            String blocker = substitutionBlocker(resource);
+            if (blocker != null) blockers.putIfAbsent(resource.baseName(), blocker);
         }
         List<String> missing = List.copyOf(names);
-        Map<String, Face> index = indexFor(fontDirs);
+        if (missing.isEmpty()) return new Result(pdf, List.of(), List.of(), List.of());
+        Map<String, Face> bundled = fontDirs.length == 0 ? bundledFaces() : null;
+        Map<String, Face> index = null;
         Map<String, byte[]> found = new LinkedHashMap<>();
-        Map<Face, byte[]> programs = new HashMap<>();
+        Map<Face, byte[]> operationPrograms = new HashMap<>();
         List<FontStatus> statuses = new ArrayList<>(missing.size());
         for (String name : missing) {
-            if (!substitutable.getOrDefault(name, true)) {
-                statuses.add(new FontStatus(name, "", -1, false,
-                        "CID encoding cannot be rewritten safely"));
+            String blocker = blockers.get(name);
+            if (blocker != null) {
+                statuses.add(new FontStatus(name, "", -1, false, blocker));
                 continue;
             }
-            Face face = resolve(index, name);
+            String key = key(name);
+            Face face = bundled == null ? null : bundled.get(key);
+            if (face != null && !face.embeddable()) face = null;
             if (face == null) {
-                Face restricted = restricted(index, name);
+                if (index == null) index = indexFor(fontDirs);
+                for (String candidate : nameKeys(name)) {
+                    face = index.get(candidate);
+                    if (face != null && face.embeddable()) break;
+                    face = null;
+                }
+            }
+            if (face == null && bundled != null) {
+                face = resolveName(bundled, name);
+            }
+            if (face == null) {
+                if (index == null) index = indexFor(fontDirs);
+                face = resolveName(index, name);
+            }
+            if (face == null) {
+                if (index == null) index = indexFor(fontDirs);
+                Face restricted = restrictedName(index, name);
                 statuses.add(restricted == null
                         ? new FontStatus(name, "", -1, false, "no matching font")
                         : new FontStatus(name, source(restricted), restricted.fsType(), false,
                                 "embedding restricted by fsType " + restricted.fsType()));
                 continue;
             }
-            byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
-            found.put(name, data);
-            statuses.add(new FontStatus(name, source(face), face.fsType(), true, "embedded"));
+            byte[] data = program(face, operationPrograms);
+            int fsType = programFsType(face, data);
+            if (!embeddableProgram(fsType)) {
+                statuses.add(new FontStatus(name, source(face), fsType, false,
+                        "embedding restricted by fsType " + fsType));
+                continue;
+            }
+            found.put(name, singleFace(data, name));
+            statuses.add(new FontStatus(name, source(face), fsType, true, "embedded"));
         }
-        byte[] out = found.isEmpty() ? null : QpdfLib.embedFonts(pdf, found, true);
+        byte[] out = found.isEmpty() ? null : QpdfLib.embedFonts(pdf, found, true, stripSignatures);
         if (out == null) {
-            List<FontStatus> unchanged = new ArrayList<>(statuses.size());
+            List<FontStatus> failed = new ArrayList<>(statuses.size());
             for (FontStatus status : statuses) {
-                unchanged.add(status.resolved()
+                failed.add(status.resolved()
                         ? new FontStatus(status.baseName(), status.source(), status.fsType(), false,
-                                "native embedder left the font unchanged")
+                                "native embedder left the font unchanged (glyph order or width coverage)")
                         : status);
             }
-            return new Result(pdf, List.of(), missing, unchanged);
+            return new Result(pdf, List.of(), missing, failed);
         }
         List<String> unresolved = PdfFontAuditor.unembeddedNames(out);
         List<FontStatus> finalStatuses = new ArrayList<>(statuses.size());
         for (FontStatus status : statuses) {
             finalStatuses.add(status.resolved() && unresolved.contains(status.baseName())
                     ? new FontStatus(status.baseName(), status.source(), status.fsType(), false,
-                            "native embedder left the font unchanged")
+                            "native embedder left the font unchanged (glyph order or width coverage)")
                     : status);
         }
         return new Result(out, missing.stream().filter(n -> !unresolved.contains(n)).toList(),
                 unresolved, finalStatuses);
     }
 
-    /**
-     * A CID font's codes are tied to its original glyph order, so only Identity CID fonts with
-     * a ToUnicode CMap are candidates; the native embedder remaps them or leaves them unresolved.
-     */
-    static boolean safeToSubstitute(PdfFontAuditor.FontResource resource) {
-        if (!resource.cidKnown()) {
-            // The page-audit fallback cannot tell CID from simple fonts.
-            return false;
+    public static Result embedMissingStrict(byte[] pdf, Path... fontDirs) throws IOException {
+        return embedMissingStrict(pdf, false, fontDirs);
+    }
+
+    public static Result embedMissingStrict(byte[] pdf, boolean stripSignatures, Path... fontDirs) throws IOException {
+        if (!QpdfLib.isFontInventorySupported()) {
+            throw new JPDFiumException(
+                    "strict font embedding requires the native font inventory");
         }
-        if (!resource.hasToUnicode() && !isAscii(resource.baseName())) {
-            // Legacy CJK producers put GBK/Shift-JIS bytes in /BaseFont and rely on the
-            // original font's glyph order. A substitute would change both text extraction
-            // and the drawn glyphs because there is no /ToUnicode to preserve.
-            return false;
+        return embedMissing(pdf, stripSignatures, fontDirs).requireAllEmbedded();
+    }
+
+    private static String substitutionBlocker(PdfFontAuditor.FontResource resource) {
+        boolean supportedCjk = isSupportedCjkPredefinedCMap(resource.encoding());
+        if (!resource.hasToUnicode() && !isAscii(resource.baseName()) && !supportedCjk) {
+            return "legacy non-ASCII /BaseFont without /ToUnicode cannot be mapped safely";
         }
-        if (!resource.cid()) return true;
-        // Identity CID fonts can be remapped through their ToUnicode CMap when every
-        // drawn CID resolves; predefined CMaps and stream maps cannot.
+        if (!resource.cid()) {
+            String encoding = resource.encoding();
+            if (!encoding.isEmpty() && !"custom".equals(encoding)
+                    && !"WinAnsiEncoding".equals(encoding)
+                    && !"MacRomanEncoding".equals(encoding)
+                    && !"StandardEncoding".equals(encoding)) {
+                return "unknown simple-font encoding " + encoding
+                        + " cannot be mapped without the original glyph names";
+            }
+            String normalized = key(resource.baseName());
+            boolean symbolicFamily = normalized.startsWith("symbol")
+                    || normalized.startsWith("standardsymbol")
+                    || normalized.startsWith("zapfdingbats")
+                    || normalized.startsWith("dingbats");
+            if (symbolicFamily && resource.encoding().isEmpty()) {
+                return "built-in symbolic encoding cannot be preserved by a substitute program";
+            }
+            return null;
+        }
         boolean identityEncoding = "Identity-H".equals(resource.encoding())
-                || "Identity-V".equals(resource.encoding());
+                || "Identity-V".equals(resource.encoding())
+                || supportedCjk;
+        if (!identityEncoding) {
+            return "CID encoding: predefined CMap " + resource.encoding()
+                    + " cannot be rewritten without a verified code-to-glyph mapping";
+        }
         boolean identityMap = resource.cidToGidMap().isEmpty()
                 || "Identity".equals(resource.cidToGidMap());
-        return identityEncoding && identityMap && resource.hasToUnicode();
+        if (!identityMap) {
+            return "CIDToGIDMap " + resource.cidToGidMap()
+                    + " carries a glyph order a substitute program does not share";
+        }
+        return null;
+    }
+
+    private static boolean isSupportedCjkPredefinedCMap(String encoding) {
+        return "90ms-RKSJ-H".equals(encoding)
+                || "90ms-RKSJ-V".equals(encoding)
+                || "90msp-RKSJ-H".equals(encoding)
+                || "90msp-RKSJ-V".equals(encoding)
+                || "KSC-EUC-H".equals(encoding)
+                || "KSC-EUC-V".equals(encoding)
+                || "GB-EUC-H".equals(encoding)
+                || "GB-EUC-V".equals(encoding);
     }
 
     private static boolean isAscii(String value) {
@@ -336,17 +421,32 @@ public final class PdfFontEmbedder {
         return true;
     }
 
-    /**
-     * Resolve one font name against the bundled fallback set and the system font directories,
-     * or the given directories, without rewriting a document.
-     */
     public static FontStatus diagnose(String baseName, Path... fontDirs) {
+        String key = key(baseName);
+        if (fontDirs.length == 0) {
+            Face bundledFace = bundledFaces().get(key);
+            if (bundledFace != null && bundledFace.embeddable()) {
+                return new FontStatus(baseName, source(bundledFace), bundledFace.fsType(), true,
+                        "available");
+            }
+        }
         Map<String, Face> index = indexFor(fontDirs);
-        Face face = resolve(index, baseName);
+        Face face = index.get(key);
+        if (face != null && face.embeddable()) {
+            return new FontStatus(baseName, source(face), face.fsType(), true, "available");
+        }
+        if (fontDirs.length == 0) {
+            Face bundledMetric = resolve(bundledFaces(), key);
+            if (bundledMetric != null) {
+                return new FontStatus(baseName, source(bundledMetric), bundledMetric.fsType(), true,
+                        "available");
+            }
+        }
+        face = resolveName(index, baseName);
         if (face != null) {
             return new FontStatus(baseName, source(face), face.fsType(), true, "available");
         }
-        Face restricted = restricted(index, baseName);
+        Face restricted = restrictedName(index, baseName);
         return restricted == null
                 ? new FontStatus(baseName, "", -1, false, "no matching font")
                 : new FontStatus(baseName, source(restricted), restricted.fsType(), false,
@@ -354,113 +454,123 @@ public final class PdfFontEmbedder {
     }
 
     private static Map<String, Face> indexFor(Path... fontDirs) {
-        // Empty selects the default index so bundled faces win over system fonts.
-        List<Path> dirs = fontDirs.length == 0 ? List.of() : List.of(fontDirs);
-        // Rebuild when the bundled pack appears later, e.g. from another thread's loader.
-        Map<String, Face> bundled = bundledFaces();
-        CachedIndex cached = INDEXES.get(dirs);
-        if (cached != null && cached.bundled() == bundled) return cached.faces();
-        Map<String, Face> faces = index(dirs, bundled);
-        INDEXES.put(dirs, new CachedIndex(bundled, faces));
-        return faces;
+        Map<String, Face> index = INDEXES.computeIfAbsent(
+                fontDirs.length == 0 ? SYSTEM_FONT_DIRS : List.of(fontDirs), PdfFontEmbedder::index);
+        if (fontDirs.length == 0) return index;
+        Map<String, Face> isolated = new HashMap<>(index);
+        isolated.entrySet().removeIf(entry -> entry.getValue().resource() != null);
+        return isolated;
     }
 
     private static String source(Face face) {
         return face.resource() != null ? face.resource() : face.path().toString();
     }
 
-    /** File-backed variant that lets native qpdf read the input and write the output. */
     public static FileResult embedMissingTo(Path input, Path output, Path... fontDirs)
             throws IOException {
-        List<PdfFontAuditor.FontResource> resources = resources(input);
-        Map<String, Boolean> substitutable = new HashMap<>();
+        return embedMissingTo(input, output, false, fontDirs);
+    }
+
+    public static FileResult embedMissingTo(
+            Path input, Path output, boolean stripSignatures, Path... fontDirs) throws IOException {
+        List<PdfFontAuditor.FontResource> resources =
+                PdfFontAuditor.unembeddedResources(input);
+        Set<String> names = new LinkedHashSet<>();
+        Map<String, String> blockers = new HashMap<>();
         for (PdfFontAuditor.FontResource resource : resources) {
-            substitutable.merge(resource.baseName(), safeToSubstitute(resource), Boolean::logicalAnd);
+            names.add(resource.baseName());
+            String blocker = substitutionBlocker(resource);
+            if (blocker != null) blockers.putIfAbsent(resource.baseName(), blocker);
         }
-        List<String> allMissing = resources.stream()
-                .map(PdfFontAuditor.FontResource::baseName)
-                .distinct()
-                .toList();
-        List<String> missing = allMissing.stream()
-                .filter(name -> substitutable.getOrDefault(name, true))
-                .toList();
-        Map<String, byte[]> found = programsFor(missing, fontDirs);
-        if (found.isEmpty() || !QpdfLib.embedFontsToFile(input, output, found, true)) {
+        List<String> missing = List.copyOf(names);
+        if (missing.isEmpty()) {
             Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
-            return new FileResult(List.of(), allMissing);
+            return new FileResult(List.of(), List.of());
+        }
+        Map<String, byte[]> found = programsFor(missing, blockers, fontDirs);
+        if (found.isEmpty() || !QpdfLib.embedFontsToFile(input, output, found, true, stripSignatures)) {
+            Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
+            return new FileResult(List.of(), missing);
         }
         List<String> unresolved = nonEmbedded(output);
         return new FileResult(
-                allMissing.stream().filter(n -> !unresolved.contains(n)).toList(), unresolved);
+                missing.stream().filter(n -> !unresolved.contains(n)).toList(), unresolved);
     }
 
-    private static Map<String, byte[]> programsFor(List<String> missing, Path... fontDirs)
+    private static Map<String, byte[]> programsFor(
+            List<String> missing, Map<String, String> blockers, Path... fontDirs)
             throws IOException {
         Map<String, Face> index = indexFor(fontDirs);
         Map<String, byte[]> found = new LinkedHashMap<>();
-        Map<Face, byte[]> programs = new HashMap<>();
+        Map<Face, byte[]> operationPrograms = new HashMap<>();
         for (String name : missing) {
-            Face face = resolve(index, name);
+            if (blockers.containsKey(name)) continue;
+            Face face = resolveName(index, name);
             if (face == null) continue;
-            byte[] data = programs.get(face);
-            if (data == null) programs.put(face, data = program(face));
-            found.put(name, data);
+            byte[] data = program(face, operationPrograms);
+            if (!embeddableProgram(programFsType(face, data))) continue;
+            found.put(name, singleFace(data, name));
         }
         return found;
     }
 
-    private static List<String> nonEmbedded(Path pdf) {
-        return resources(pdf).stream()
-                .map(PdfFontAuditor.FontResource::baseName)
-                .distinct()
-                .toList();
+    private static List<String> nonEmbedded(Path pdf) throws IOException {
+        return PdfFontAuditor.unembeddedResources(pdf).stream()
+                .map(PdfFontAuditor.FontResource::baseName).distinct().toList();
     }
 
-    private static List<PdfFontAuditor.FontResource> resources(Path pdf) {
-        try (PdfDocument doc = PdfDocument.open(pdf)) {
-            if (PdfFontAuditor.inventoryAvailable()) {
-                List<PdfFontAuditor.FontResource> all = PdfFontAuditor.inventory(doc);
-                if (!all.isEmpty()) {
-                    List<PdfFontAuditor.FontResource> resources = new ArrayList<>();
-                    for (PdfFontAuditor.FontResource resource : all) {
-                        if (!resource.baseName().isEmpty() && !resource.embedded()
-                                && !"Type3".equals(resource.subtype())) {
-                            resources.add(resource);
-                        }
-                    }
-                    return resources;
-                }
-            }
-            return PdfFontAuditor.audit(doc).nonEmbeddedFonts().stream()
-                    .map(font -> new PdfFontAuditor.FontResource(
-                            font.baseName(), "", "", false, false, false, false, false, "", Set.of(), ""))
-                    .toList();
-        }
-    }
-
-    /** File-backed variant of {@link #embedMissing(byte[], Path...)}. */
     public static Result embedMissing(Path input, Path... fontDirs) throws IOException {
-        return embedMissing(Files.readAllBytes(input), fontDirs);
+        return embedMissing(input, false, fontDirs);
     }
 
-    private static Face preferEmbeddable(Face existing, Face replacement) {
-        if (!existing.embeddable() && replacement.embeddable()) return replacement;
-        if (existing.embeddable() && !replacement.embeddable()) return existing;
-        // A real installed face beats a bundled alias with the same name.
-        if (existing.resource() != null && replacement.resource() == null) return replacement;
-        return existing;
+    public static Result embedMissing(Path input, boolean stripSignatures, Path... fontDirs) throws IOException {
+        return embedMissing(Files.readAllBytes(input), stripSignatures, fontDirs);
+    }
+
+    private static Face resolveName(Map<String, Face> index, String name) {
+        return lookupName(index, name, true);
+    }
+
+    private static Face restrictedName(Map<String, Face> index, String name) {
+        Face face = lookupName(index, name, false);
+        return face != null && !face.embeddable() ? face : null;
+    }
+
+    private static Face lookupName(Map<String, Face> index, String name, boolean embeddableOnly) {
+        List<String> candidates = nameKeys(name);
+        for (String candidate : candidates) {
+            if (candidate.isEmpty()) continue;
+            Face exact = index.get(candidate);
+            if (exact != null && (!embeddableOnly || exact.embeddable())) return exact;
+        }
+        for (String candidate : candidates) {
+            Face fallback = lookupFallback(index, candidate, embeddableOnly);
+            if (fallback != null) return fallback;
+        }
+        return null;
+    }
+
+    static List<String> nameKeys(String name) {
+        List<String> keys = new ArrayList<>(2);
+        String direct = key(name);
+        if (!direct.isEmpty()) keys.add(direct);
+        boolean latin1 = !name.isEmpty() && name.chars().allMatch(c -> c <= 0xFF);
+        if (latin1) {
+            try {
+                String decoded = StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(name.getBytes(StandardCharsets.ISO_8859_1)))
+                        .toString();
+                String decodedKey = key(decoded);
+                if (!decodedKey.isEmpty() && !keys.contains(decodedKey)) keys.add(decodedKey);
+            } catch (CharacterCodingException ignored) {
+            }
+        }
+        return keys;
     }
 
     static String key(String name) {
-        return normalizedName(name, true);
-    }
-
-    /** Name without dropping Regular/Roman/Book/Normal suffixes. */
-    static String exactKey(String name) {
-        return normalizedName(name, false);
-    }
-
-    private static String normalizedName(String name, boolean trimSuffixes) {
         int start = 0;
         if (name.length() > 7 && name.charAt(6) == '+') {
             boolean subset = true;
@@ -473,33 +583,31 @@ public final class PdfFontEmbedder {
             if (subset) start = 7;
         }
         int end = name.length();
-        if (trimSuffixes) {
-            boolean trimmed = true;
-            while (trimmed) {
-                trimmed = false;
-                for (String suffix : new String[] {"Regular", "Roman", "Book", "Normal"}) {
-                    int separator = end - suffix.length() - 1;
-                    if (separator >= start
-                            && (name.charAt(separator) == '-' || name.charAt(separator) == ',')
-                            && name.regionMatches(separator + 1, suffix, 0, suffix.length())) {
-                        end = separator;
-                        trimmed = true;
-                        break;
-                    }
+        boolean trimmed = true;
+        while (trimmed) {
+            trimmed = false;
+            for (String suffix : STRIPPED_SUFFIXES) {
+                int separator = end - suffix.length() - 1;
+                if (separator >= start
+                        && (name.charAt(separator) == '-' || name.charAt(separator) == ',')
+                        && name.regionMatches(true, separator + 1, suffix, 0, suffix.length())) {
+                    end = separator;
+                    trimmed = true;
+                    break;
                 }
             }
         }
         StringBuilder normalized = new StringBuilder(end - start);
         for (int i = start; i < end; ) {
             char c = name.charAt(i);
-            if (c == 'P' && i + 1 < end && name.charAt(i + 1) == 'S'
+            if (name.regionMatches(true, i, "PS", 0, 2)
                     && (i + 2 == end || name.charAt(i + 2) == '-'
-                            || (i + 4 == end && name.startsWith("MT", i + 2)))) {
+                            || (i + 4 == end && name.regionMatches(true, i + 2, "MT", 0, 2)))) {
                 i += 2;
                 continue;
             }
-            if (c == 'M' && i + 2 == end && name.charAt(i + 1) == 'T') break;
-            if (c == 'T' && i + 1 < end && name.charAt(i + 1) == 'M' && !alnumAfter(name, i + 2, end)) {
+            if (i + 2 == end && name.regionMatches(true, i, "MT", 0, 2)) break;
+            if (name.regionMatches(true, i, "TM", 0, 2) && !alnumAfter(name, i + 2, end)) {
                 i += 2;
                 continue;
             }
@@ -518,69 +626,81 @@ public final class PdfFontEmbedder {
         return false;
     }
 
-    private static Face resolve(Map<String, Face> index, String name) {
-        return lookup(index, name, true);
+    private static Face resolve(Map<String, Face> index, String key) {
+        return lookup(index, key, true);
     }
 
-    private static Face restricted(Map<String, Face> index, String name) {
-        Face face = lookup(index, name, false);
+    private static Face restricted(Map<String, Face> index, String key) {
+        Face face = lookup(index, key, false);
         return face != null && !face.embeddable() ? face : null;
     }
 
-    private static Face lookup(Map<String, Face> index, String name, boolean embeddableOnly) {
-        String exact = exactKey(name);
-        if (!exact.isEmpty()) {
-            Face face = index.get(exact);
-            if (face != null && (!embeddableOnly || face.embeddable())) return face;
-        }
-        String key = key(name);
+    private static Face lookup(Map<String, Face> index, String key, boolean embeddableOnly) {
         if (key.isEmpty()) return null;
-        Face face = index.get(key);
-        if (face != null && (!embeddableOnly || face.embeddable())) return face;
-        for (List<String> group : bestGroups(key)) {
-            String family = matchingFamily(key, group);
-            String style = STYLES.get(key.substring(family.length()));
-            if (style == null) continue;
+        Face exact = index.get(key);
+        if (exact != null && (!embeddableOnly || exact.embeddable())) return exact;
+        return lookupFallback(index, key, embeddableOnly);
+    }
+
+    private static Face lookupFallback(Map<String, Face> index, String key, boolean embeddableOnly) {
+        if (key.isEmpty()) return null;
+        for (String hint : CJK_FAMILY_HINTS) {
+            if (key.contains(hint)) {
+                Face cjk = index.get("notosansscregular");
+                if (cjk != null && (!embeddableOnly || cjk.embeddable())) return cjk;
+                break;
+            }
+        }
+        for (List<String> group : METRIC_COMPATIBLE) {
+            String family = null;
+            int familyLength = -1;
             for (String member : group) {
-                Face candidate = index.get(member + style);
-                if (candidate != null && (!embeddableOnly || candidate.embeddable())) {
-                    return candidate;
+                if (member.length() > familyLength && key.startsWith(member)) {
+                    family = member;
+                    familyLength = member.length();
+                }
+            }
+            if (family == null) continue;
+            String style = styleOf(key.substring(family.length()));
+            for (String member : group) {
+                Face face = index.get(member + style);
+                if (face != null && (!embeddableOnly || face.embeddable())) return face;
+            }
+            if (!style.isEmpty()) {
+                for (String member : group) {
+                    Face face = index.get(member);
+                    if (face != null && (!embeddableOnly || face.embeddable())) return face;
                 }
             }
         }
         return null;
     }
 
-    /** All groups whose family prefix has the longest match for {@code key}. */
-    private static List<List<String>> bestGroups(String key) {
-        int bestLength = -1;
-        List<List<String>> best = new ArrayList<>();
-        for (List<String> group : METRIC_COMPATIBLE) {
-            String family = matchingFamily(key, group);
-            if (family == null) continue;
-            if (family.length() > bestLength) {
-                bestLength = family.length();
-                best.clear();
-            }
-            if (family.length() == bestLength) best.add(group);
-        }
-        return best;
+    private static String styleOf(String suffix) {
+        boolean bold = suffix.contains("bold") || suffix.contains("medi") || suffix.contains("black")
+                || suffix.contains("demi");
+        boolean italic = suffix.contains("italic") || suffix.contains("ital")
+                || suffix.contains("obli");
+        return bold ? (italic ? "bolditalic" : "bold") : (italic ? "italic" : "");
     }
 
-    private static String matchingFamily(String key, List<String> group) {
-        String best = null;
-        for (String member : group) {
-            if (key.startsWith(member) && (best == null || member.length() > best.length())) {
-                best = member;
+    private static boolean isFontExtension(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) return false;
+        int length = name.length() - dot - 1;
+        for (String extension : FONT_EXTENSIONS) {
+            if (length == extension.length()
+                    && name.regionMatches(true, dot + 1, extension, 0, length)) {
+                return true;
             }
         }
-        return best;
+        return false;
     }
 
-    private static Map<String, Face> index(List<Path> dirs, Map<String, Face> bundled) {
+    private static Map<String, Face> index(List<Path> dirs) {
         boolean bundledFirst = dirs.isEmpty();
         Map<String, Face> index = new HashMap<>();
-        if (bundledFirst) index.putAll(bundled);
+        if (bundledFirst) index.putAll(bundledFaces());
         for (Path dir : bundledFirst ? SYSTEM_FONT_DIRS : dirs) {
             if (!Files.isDirectory(dir)) continue;
             List<Path> files = new ArrayList<>();
@@ -591,14 +711,11 @@ public final class PdfFontEmbedder {
                             @Override
                             public FileVisitResult visitFile(
                                     Path file, BasicFileAttributes attrs) {
-                                String name = Objects.requireNonNull(
-                                                file.getFileName(), "font file has no name")
-                                        .toString()
-                                        .toLowerCase(Locale.ROOT);
+                                String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
                                 if ((attrs.isRegularFile()
                                                 || (attrs.isSymbolicLink()
                                                     && Files.isRegularFile(file)))
-                                        && name.matches(".*\\.(ttf|otf|ttc|otc|pfb|pfa|t1)")) {
+                                        && isFontExtension(name)) {
                                     files.add(file);
                                 }
                                 return FileVisitResult.CONTINUE;
@@ -613,118 +730,62 @@ public final class PdfFontEmbedder {
             }
             for (Path file : files.stream().sorted().toList()) indexFile(file, index);
         }
-        if (!bundledFirst) bundled.forEach(index::putIfAbsent);
+        if (!bundledFirst) bundledFaces().forEach(index::putIfAbsent);
         return index;
-    }
-
-    /** One {@code manifest.tsv} row; {@code fsType} is -1 when the column is absent or malformed. */
-    record ManifestRow(String resource, String postScriptName, int fsType) {}
-
-    /** Parses a manifest line, or returns null for a blank, comment or incomplete line. */
-    static ManifestRow parseManifestRow(String line) {
-        if (line.isBlank() || line.startsWith("#")) return null;
-        String[] columns = line.split("\t", 3);
-        if (columns.length < 2) return null;
-        String resource = columns[0].trim();
-        String postScriptName = columns[1].trim();
-        if (resource.isEmpty() || postScriptName.isEmpty()) return null;
-        int fsType = -1;
-        if (columns.length > 2) {
-            try {
-                fsType = Integer.parseInt(columns[2].trim());
-            } catch (NumberFormatException malformed) {
-                // Unknown durability is safer than failing the pack.
-            }
-        }
-        return new ManifestRow(resource, postScriptName, fsType);
-    }
-
-    /**
-     * Open a bundled font resource from either the class path or the module path.
-     *
-     * <p>{@code Class.getResourceAsStream} searches only the caller's own module, so the
-     * manifest and faces in the separate {@code jpdfium-fonts} artifact stay invisible when
-     * the core runs as a named module. Try the context loader, this class's loader, and the
-     * system loader instead; on the module path the application loader sees the resources of
-     * the automatic {@code jpdfium-fonts} module.
-     */
-    static InputStream openBundledResource(String name) {
-        OpenedResource opened = findBundledResource(name, null);
-        return opened == null ? null : opened.stream();
-    }
-
-    static InputStream openBundledResource(String name, ClassLoader preferred) {
-        OpenedResource opened = findBundledResource(name, preferred);
-        return opened == null ? null : opened.stream();
-    }
-
-    private record OpenedResource(InputStream stream, ClassLoader loader) {}
-
-    private static OpenedResource findBundledResource(String name, ClassLoader preferred) {
-        String path = name.startsWith("/") ? name.substring(1) : name;
-        Set<ClassLoader> loaders = new LinkedHashSet<>();
-        if (preferred != null) loaders.add(preferred);
-        loaders.addAll(Arrays.asList(
-                Thread.currentThread().getContextClassLoader(),
-                PdfFontEmbedder.class.getClassLoader(),
-                ClassLoader.getSystemClassLoader()));
-        for (ClassLoader loader : loaders) {
-            if (loader == null) continue;
-            InputStream stream = loader.getResourceAsStream(path);
-            if (stream != null) return new OpenedResource(stream, loader);
-        }
-        return null;
     }
 
     private static Map<String, Face> bundledFaces() {
         Map<String, Face> cached = BUNDLED_FACES;
-        if (cached != null && bundledLoaderAlive()) return cached;
+        if (cached != null) return cached;
         synchronized (PdfFontEmbedder.class) {
-            if (BUNDLED_FACES != null && bundledLoaderAlive()) return BUNDLED_FACES;
+            if (BUNDLED_FACES != null) return BUNDLED_FACES;
             Map<String, Face> index = new HashMap<>();
-            List<String> exactNames = new ArrayList<>();
-            List<Face> faces = new ArrayList<>();
-            OpenedResource manifest = findBundledResource(FONT_MANIFEST, null);
-            if (manifest == null) return NO_BUNDLED_FACES;
-            try (InputStream manifestStream = manifest.stream();
-                    BufferedReader reader = new BufferedReader(
-                            new InputStreamReader(manifestStream, StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        ManifestRow row = parseManifestRow(line);
-                        if (row == null) continue;
-                        Face face = new Face(null, FONT_RESOURCE_ROOT + row.resource(), -1, 0, 0,
-                                true, row.fsType(), new WeakReference<>(manifest.loader()));
-                        exactNames.add(row.postScriptName());
-                        faces.add(face);
-                        index.putIfAbsent(key(row.postScriptName()), face);
-                        index.putIfAbsent(exactKey(row.postScriptName()), face);
-                    }
-            } catch (IOException ignored) {
-                // Do not cache a failed read; a later call can retry.
-                return NO_BUNDLED_FACES;
-            }
-            // Aliases are second-class: every bundled face claims its own name
-            // before any face can claim a metric-compatible alias.
-            for (int i = 0; i < exactNames.size(); i++) {
-                String faceKey = key(exactNames.get(i));
-                Face face = faces.get(i);
-                for (List<String> group : bestGroups(faceKey)) {
-                    String family = matchingFamily(faceKey, group);
-                    String style = STYLES.get(faceKey.substring(family.length()));
-                    if (style == null) continue;
-                    for (String member : group) index.putIfAbsent(member + style, face);
+            try (InputStream manifest = PdfFontEmbedder.class.getResourceAsStream(FONT_MANIFEST)) {
+                if (manifest == null) {
+                    BUNDLED_FACES = Map.of();
+                    return BUNDLED_FACES;
                 }
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        manifest, StandardCharsets.UTF_8))) {
+                    parseBundledManifest(reader, index);
+                }
+            } catch (IOException ignored) {
             }
-            BUNDLED_LOADER = new WeakReference<>(manifest.loader());
             BUNDLED_FACES = Map.copyOf(index);
             return BUNDLED_FACES;
         }
     }
 
-    private static boolean bundledLoaderAlive() {
-        WeakReference<ClassLoader> loader = BUNDLED_LOADER;
-        return loader != null && loader.get() != null;
+    static Map<String, Face> parseBundledManifest(String manifest) {
+        Map<String, Face> index = new HashMap<>();
+        try (BufferedReader reader = new BufferedReader(new StringReader(manifest))) {
+            parseBundledManifest(reader, index);
+        } catch (IOException impossible) {
+            throw new AssertionError(impossible);
+        }
+        return index;
+    }
+
+    private static void parseBundledManifest(BufferedReader reader, Map<String, Face> index)
+            throws IOException {
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] columns = line.split("\t", 3);
+            if (columns.length < 2) continue;
+            String resource = columns[0].trim();
+            String postScriptName = columns[1].trim();
+            if (resource.isEmpty() || postScriptName.isEmpty()) continue;
+            int fsType = -1;
+            if (columns.length > 2) {
+                try {
+                    fsType = Integer.parseInt(columns[2].trim());
+                } catch (NumberFormatException malformed) {
+                }
+            }
+            index.putIfAbsent(key(postScriptName),
+                    new Face(null, "/fonts/" + resource, -1, 0, true, fsType));
+        }
     }
 
     private static void indexFile(Path path, Map<String, Face> index) {
@@ -741,24 +802,25 @@ public final class PdfFontEmbedder {
                 return;
             }
             boolean collection = b.getInt(0) == TTCF;
-            for (int f = 0, n = collection ? b.getInt(8) : 1; f < n; f++) {
+            int faceCount = collection
+                    ? Math.max(0, Math.min(b.getInt(8), (b.capacity() - 12) / 4))
+                    : 1;
+            for (int f = 0; f < faceCount; f++) {
                 int offset = collection ? b.getInt(12 + 4 * f) : 0;
+                if (offset < 0 || offset > b.capacity() - 12) continue;
                 int fsType = fsType(b, offset);
-                // Restricted-license embedding and bitmap-only embedding are both unusable
-                // for a program substitution that must keep outlines, but the face stays in
-                // the index so diagnose() can say why it was rejected.
                 boolean embeddable = (fsType & 0xF) != 2 && (fsType & 0x0200) == 0;
                 for (String name : names(b, offset)) {
-                    Face candidate = new Face(
-                            path,
-                            null,
-                            collection ? offset : -1,
-                            size,
-                            mtime,
-                            embeddable,
-                            fsType);
-                    index.merge(key(name), candidate, PdfFontEmbedder::preferEmbeddable);
-                    index.merge(exactKey(name), candidate, PdfFontEmbedder::preferEmbeddable);
+                    index.putIfAbsent(
+                            key(name),
+                            new Face(
+                                    path,
+                                    null,
+                                    collection ? offset : -1,
+                                    size,
+                                    mtime,
+                                    embeddable,
+                                    fsType));
                 }
             }
         } catch (IOException | RuntimeException ignored) {
@@ -769,7 +831,9 @@ public final class PdfFontEmbedder {
         for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
             int record = face + 12 + 16 * i;
             if (b.getInt(record) == 0x4F532F32) {
-                return b.getShort(b.getInt(record + 8) + 8) & 0xFFFF;
+                int tableOffset = b.getInt(record + 8);
+                if (tableOffset < 0 || tableOffset > b.capacity() - 10) return 0;
+                return b.getShort(tableOffset + 8) & 0xFFFF;
             }
         }
         return 0;
@@ -802,100 +866,236 @@ public final class PdfFontEmbedder {
         return names;
     }
 
-    /** XZ decoder cap in KiB: Droid Sans Fallback Full uses an 8 MiB dictionary, other faces 1 MiB. */
-    private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
-
-    /** Load one bundled face the way embedding does, so the manifest test pins that path. */
-    static byte[] bundledProgram(String resource) throws IOException {
-        return program(new Face(null, FONT_RESOURCE_ROOT + resource, -1, 0, true, 0));
+    private static int programFsType(Face face, byte[] data) {
+        if (face.resource() != null) return face.fsType();
+        if (isType1Program(data)) {
+            return 0;
+        }
+        try {
+            return data.length < 12 ? -1 : fsType(ByteBuffer.wrap(data), 0);
+        } catch (RuntimeException malformed) {
+            return -1;
+        }
     }
 
-    static byte[] bundledProgram(Face face) throws IOException {
-        return program(face);
+    private static boolean isType1Program(byte[] data) {
+        if (data.length >= 2 && (data[0] & 0xFF) == 0x80 && (data[1] & 0xFF) == 0x01) {
+            return true;
+        }
+        int probe = Math.min(data.length, 8192);
+        String header = new String(data, 0, probe, StandardCharsets.ISO_8859_1);
+        return header.startsWith("%!PS-AdobeFont")
+                || header.startsWith("%!FontType1")
+                || (header.startsWith("%!PS-Adobe-")
+                        && (header.contains("/FontType 1") || header.contains("eexec")));
     }
 
-    private static byte[] program(Face face) throws IOException {
+    private static boolean embeddableProgram(int fsType) {
+        return fsType >= 0 && (fsType & 0xF) != 2 && (fsType & 0x0200) == 0;
+    }
+
+    private static byte[] program(Face face, Map<Face, byte[]> operationPrograms)
+            throws IOException {
+        Face key = face;
+        if (face.resource() == null) {
+            long size = Files.size(face.path());
+            long mtime = Files.getLastModifiedTime(face.path()).toMillis();
+            if (size != face.size() || mtime != face.mtime()) {
+                key = new Face(
+                        face.path(),
+                        face.resource(),
+                        face.offset(),
+                        size,
+                        mtime,
+                        face.embeddable(),
+                        face.fsType());
+            }
+        }
+        if (operationPrograms != null) {
+            byte[] cached = operationPrograms.get(key);
+            if (cached != null) return cached;
+        }
         synchronized (PROGRAMS) {
-            byte[] cached = PROGRAMS.get(face);
+            byte[] cached = PROGRAMS.get(key);
             if (cached != null) return cached;
         }
         if (face.resource() != null) {
             byte[] data;
-            ClassLoader preferred =
-                    face.resourceLoader() == null ? null : face.resourceLoader().get();
-            try (InputStream raw = openBundledResource(face.resource(), preferred)) {
+            try (InputStream raw = PdfFontEmbedder.class.getResourceAsStream(face.resource())) {
                 if (raw == null) {
                     throw new IOException("bundled font resource is missing: " + face.resource());
                 }
-                // The cap is the decoder memory in KiB: Droid Sans Fallback Full
-                // uses an 8 MiB LZMA2 dictionary and other faces 1 MiB.
-                try (XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
+                try (XZInputStream xz = new XZInputStream(raw, 96 * 1024)) {
                     data = xz.readNBytes(32 * 1024 * 1024 + 1);
                     if (data.length > 32 * 1024 * 1024) {
                         throw new IOException("bundled font exceeds 32 MiB: " + face.resource());
                     }
                 }
             }
+            if (operationPrograms != null) operationPrograms.put(key, data);
             synchronized (PROGRAMS) {
-                byte[] raced = PROGRAMS.get(face);
+                byte[] raced = PROGRAMS.get(key);
                 if (raced != null) return raced;
-                PROGRAMS.put(face, data);
-                programBytes += data.length;
-                evictPrograms();
+                cacheProgram(key, data);
             }
             return data;
         }
-        long size = Files.size(face.path());
-        long mtime = Files.getLastModifiedTime(face.path()).toMillis();
-        // A replaced font file invalidates the cached face even when the path and
-        // TTC offset are unchanged.
-        Face key =
-                size == face.size() && mtime == face.mtime()
-                        ? face
-                        : new Face(
-                                face.path(),
-                                face.resource(),
-                                face.offset(),
-                                size,
-                                mtime,
-                                face.embeddable(),
-                                face.fsType());
         byte[] all = Files.readAllBytes(face.path());
         byte[] data = face.offset() < 0 ? all : extractFace(all, face.offset());
+        if (operationPrograms != null) operationPrograms.put(key, data);
         if (data.length > MAX_PROGRAM_BYTES) {
             return data;
         }
         synchronized (PROGRAMS) {
             byte[] raced = PROGRAMS.get(key);
             if (raced != null) return raced;
-            PROGRAMS.put(key, data);
-            programBytes += data.length;
-            evictPrograms();
+            cacheProgram(key, data);
         }
         return data;
     }
 
-    /** Enforce the shared program-cache limits after either insertion path. */
-    private static void evictPrograms() {
-        Iterator<Map.Entry<Face, byte[]>> it = PROGRAMS.entrySet().iterator();
-        while (it.hasNext()
-                && (PROGRAMS.size() > MAX_PROGRAMS || programBytes > MAX_PROGRAM_BYTES)) {
-            Map.Entry<Face, byte[]> eldest = it.next();
-            programBytes -= eldest.getValue().length;
-            it.remove();
+    private static void cacheProgram(Face key, byte[] data) {
+        if (data.length > MAX_PROGRAM_BYTES) {
+            return;
+        }
+        programBytes += data.length;
+        PROGRAMS.put(key, data);
+        Iterator<Map.Entry<Face, byte[]>> eldest = PROGRAMS.entrySet().iterator();
+        while ((PROGRAMS.size() > MAX_PROGRAMS || programBytes > MAX_PROGRAM_BYTES)
+                && eldest.hasNext()) {
+            Map.Entry<Face, byte[]> entry = eldest.next();
+            if (entry.getKey().equals(key)) continue;
+            programBytes -= entry.getValue().length;
+            eldest.remove();
         }
     }
 
     private static byte[] singleFace(byte[] data, String name) {
         ByteBuffer b = ByteBuffer.wrap(data);
-        if (data.length < 16 || b.getInt(0) != TTCF) return data;
-        String wanted = key(name);
-        for (int f = 0; f < b.getInt(8); f++) {
-            if (names(b, b.getInt(12 + 4 * f)).stream().map(PdfFontEmbedder::key).anyMatch(wanted::equals)) {
-                return extractFace(data, b.getInt(12 + 4 * f));
+        byte[] face = data;
+        if (data.length >= 16 && b.getInt(0) == TTCF) {
+            String wanted = key(name);
+            int foundFace = -1;
+            int count = Math.max(0, Math.min(b.getInt(8), (data.length - 12) / 4));
+            for (int f = 0; f < count; f++) {
+                int faceOffset = b.getInt(12 + 4 * f);
+                requireRange(b, faceOffset, 12);
+                if (names(b, faceOffset).stream().map(PdfFontEmbedder::key).anyMatch(wanted::equals)) {
+                    foundFace = faceOffset;
+                    break;
+                }
+            }
+            face = extractFace(data, foundFace >= 0 ? foundFace : b.getInt(12));
+        }
+        if (isSymbolicName(name)) {
+            face = sanitizeSymbolicTrueType(face);
+        }
+        return face;
+    }
+
+    private static boolean isSymbolicName(String name) {
+        String n = name.toLowerCase(Locale.ROOT).replaceFirst("^[a-z]{6}\\+", "");
+        return n.equals("symbol") || n.equals("zapfdingbats") || n.startsWith("symbol,")
+                || n.startsWith("zapfdingbats,") || n.equals("dingbats") || n.startsWith("dingbats,");
+    }
+
+    private static byte[] sanitizeSymbolicTrueType(byte[] fontData) {
+        if (fontData.length < 12) return fontData;
+        ByteBuffer buf = ByteBuffer.wrap(fontData);
+        int tag = buf.getInt(0);
+        if (tag != 0x00010000 && tag != 0x74727565) return fontData;
+        int numTables = buf.getShort(4) & 0xFFFF;
+        if (numTables < 1 || 12 + numTables * 16 > fontData.length) return fontData;
+        int cmapRecordOffset = -1;
+        int headOffset = -1;
+        for (int i = 0; i < numTables; i++) {
+            int rec = 12 + i * 16;
+            int tableTag = buf.getInt(rec);
+            if (tableTag == 0x636D6170) {
+                cmapRecordOffset = rec;
+            } else if (tableTag == 0x68656164) {
+                headOffset = buf.getInt(rec + 8);
             }
         }
-        return extractFace(data, b.getInt(12));
+        if (cmapRecordOffset < 0) return fontData;
+        int cmapOffset = buf.getInt(cmapRecordOffset + 8);
+        int cmapLength = buf.getInt(cmapRecordOffset + 12);
+        if (cmapOffset < 0 || cmapLength < 12 || (long) cmapOffset + cmapLength > fontData.length) {
+            return fontData;
+        }
+
+        int numSubtables = buf.getShort(cmapOffset + 2) & 0xFFFF;
+        if (numSubtables <= 1) return fontData;
+
+        int selectedSubtableOffset = -1;
+        for (int j = 0; j < numSubtables; j++) {
+            int subRec = cmapOffset + 4 + j * 8;
+            if (subRec + 8 > cmapOffset + cmapLength) break;
+            int platformId = buf.getShort(subRec) & 0xFFFF;
+            int encodingId = buf.getShort(subRec + 2) & 0xFFFF;
+            int subtableOffset = buf.getInt(subRec + 4);
+            if (subtableOffset < 0 || subtableOffset > cmapLength - 4) continue;
+            if (platformId == 3 && encodingId == 0) {
+                return fontData;
+            }
+            if (platformId == 1 && encodingId == 0) {
+                selectedSubtableOffset = subRec;
+            } else if (selectedSubtableOffset < 0 && platformId == 0) {
+                selectedSubtableOffset = subRec;
+            }
+        }
+        if (selectedSubtableOffset < 0) {
+            selectedSubtableOffset = cmapOffset + 4;
+        }
+        if (selectedSubtableOffset + 8 > fontData.length) return fontData;
+        int selectedOffset = buf.getInt(selectedSubtableOffset + 4);
+        if (selectedOffset < 0 || selectedOffset > cmapLength - 4) return fontData;
+
+        byte[] modified = fontData.clone();
+        ByteBuffer out = ByteBuffer.wrap(modified);
+        out.putShort(cmapOffset + 2, (short) 1);
+        for (int b = 0; b < 8; b++) {
+            modified[cmapOffset + 4 + b] = fontData[selectedSubtableOffset + b];
+        }
+
+        int checksum = 0;
+        int nWords = (cmapLength + 3) / 4;
+        for (int w = 0; w < nWords; w++) {
+            int off = cmapOffset + w * 4;
+            if (off + 4 <= modified.length) {
+                checksum += out.getInt(off);
+            } else {
+                int last = 0;
+                for (int b = 0; b < modified.length - off; b++) {
+                    last |= (modified[off + b] & 0xFF) << (24 - 8 * b);
+                }
+                checksum += last;
+            }
+        }
+        out.putInt(cmapRecordOffset + 4, checksum);
+        if (headOffset >= 12 && headOffset <= modified.length - 54) {
+            updateChecksumAdjustment(modified, headOffset + 8);
+        }
+        return modified;
+    }
+
+    private static void updateChecksumAdjustment(byte[] font, int adjustmentOffset) {
+        ByteBuffer view = ByteBuffer.wrap(font);
+        view.putInt(adjustmentOffset, 0);
+        int sum = 0;
+        int full = font.length & ~3;
+        for (int off = 0; off < full; off += 4) {
+            sum += view.getInt(off);
+        }
+        if (full < font.length) {
+            int word = 0;
+            for (int i = full; i < font.length; i++) {
+                word = (word << 8) | (font[i] & 0xFF);
+            }
+            word <<= (4 - (font.length - full)) * 8;
+            sum += word;
+        }
+        view.putInt(adjustmentOffset, 0xB1B0AFBA - sum);
     }
 
     private static byte[] extractFace(byte[] collection, int face) {

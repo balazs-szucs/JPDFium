@@ -28,7 +28,7 @@ import java.util.function.Supplier;
  *
  * <p>The lock is reentrant: nested calls on an admitted thread continue
  * inline with no re-admission. This centralized synchronous domain is the
- * intended architecture. Parallel PDFium, if ever required, means bounded
+ * end-game architecture. Parallel PDFium, if ever required, means bounded
  * worker processes, never removing serialization or per-document locks.
  *
  * <p>Lifecycle: {@code RUNNING -> QUIESCING -> DESTROYING -> STOPPED}, plus

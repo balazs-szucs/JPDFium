@@ -246,15 +246,14 @@
     "downcalls": [
       {
         "returnType": "jint",
-        "parameterTypes": ["jlong", "jint", "void*", "jlong", "jfloat", "jfloat"]
-      },
-      {
-        "returnType": "jint",
-        "parameterTypes": ["void*", "jlong", "jint", "void*", "jint", "jint", "jint", "void*", "void*", "void*", "jint"]
-      },
-      {
-        "returnType": "jint",
-        "parameterTypes": ["void*", "void*", "jint", "void*", "jint", "jint", "jint", "void*", "jint"]
+        "parameterTypes": [
+          "void*",
+          "jlong",
+          "jint",
+          "void*",
+          "void*",
+          "void*"
+        ]
       },
       {
         "returnType": "jint",
@@ -2051,22 +2050,28 @@
           "void*",
           "jlong",
           "jint",
+          "void*",
           "jint",
           "jint",
           "jint",
           "void*",
-          "void*"
+          "void*",
+          "void*",
+          "jint"
         ]
       },
       {
         "returnType": "jint",
         "parameterTypes": [
           "void*",
-          "jlong",
           "void*",
-          "jfloat",
+          "jint",
           "void*",
-          "void*"
+          "jint",
+          "jint",
+          "jint",
+          "void*",
+          "jint"
         ]
       }
     ],

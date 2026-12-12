@@ -45,15 +45,12 @@ public final class PdfSplit {
     private PdfSplit() {}
 
     /** Operation counters for split source reuse (reset per test/benchmark). */
-    @SuppressWarnings("deprecation")
     public static final SplitCounters COUNTERS = new SplitCounters();
 
     /** Mutable counters; reset via {@link #resetCounters}. */
     public static final class SplitCounters {
-
-        /** @deprecated use {@link PdfSplit#COUNTERS}; kept public for binary compatibility. */
-        @Deprecated(since = "1.3.3", forRemoval = true)
         public SplitCounters() {}
+
         public final AtomicLong sourceSerializations = new AtomicLong();
         public final AtomicLong sourceLoads = new AtomicLong();
         public final AtomicLong outputWrites = new AtomicLong();
@@ -132,17 +129,18 @@ public final class PdfSplit {
                     COUNTERS.sourceSerializations.incrementAndGet();
                 }
             } catch (RuntimeException e) {
-                if (reusable != null) deleteQuietly(reusable);
+                if (ownsReusable) deleteQuietly(reusable);
                 throw e;
-            } catch (IOException e) {
-                // Snapshot unavailable: fall through to the per-range path.
+            } catch (Exception e) {
+                if (ownsReusable) deleteQuietly(reusable);
+                reusable = null;
+                ownsReusable = false;
             }
             if (reusable == null) {
                 List<PdfDocument> fallback = new ArrayList<>(ranges.size());
                 for (int[] range : ranges) {
                     fallback.add(extractPageRange(doc, range[0], range[1], options));
                 }
-                requireCompleteSplit(fallback, ranges);
                 return fallback;
             }
             List<PdfDocument> results = new ArrayList<>(ranges.size());
@@ -185,7 +183,6 @@ public final class PdfSplit {
                     }
                     results.add(extractPageRange(doc, range[0], range[1], options));
                 }
-                requireCompleteSplit(results, ranges);
                 return results;
             } catch (RuntimeException e) {
                 closeAll(results);
@@ -198,26 +195,7 @@ public final class PdfSplit {
         for (int[] range : ranges) {
             results.add(extractPageRange(doc, range[0], range[1], options));
         }
-        requireCompleteSplit(results, ranges);
         return results;
-    }
-
-    /** Reject a split that silently dropped pages (malformed page trees, qpdf skip). */
-    private static void requireCompleteSplit(List<PdfDocument> parts, List<int[]> ranges) {
-        int expected = 0;
-        for (int[] range : ranges) expected += range[1] - range[0] + 1;
-        int actual = 0;
-        try {
-            for (PdfDocument part : parts) actual += part.pageCount();
-        } catch (RuntimeException e) {
-            closeAll(parts);
-            throw e;
-        }
-        if (actual != expected) {
-            closeAll(parts);
-            throw new JPDFiumException(
-                    "split produced " + actual + " pages, expected " + expected);
-        }
     }
 
     /**
@@ -637,7 +615,7 @@ public final class PdfSplit {
             PdfDocument part = PdfDocument.openTemp(result);
             cleanup.remove(result);
             return new FileExtract(part, false, false);
-        } catch (IOException | RuntimeException _) {
+        } catch (Exception _) {
             return FileExtract.FAILED;
         } finally {
             for (Path leftover : cleanup) {

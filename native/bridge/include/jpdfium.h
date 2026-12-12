@@ -45,8 +45,7 @@ extern "C" {
 #define JPDFIUM_ERR_REDACT_UNVERIFIABLE (-8)  // redaction could not run/verify (no silent degrade)
 #define JPDFIUM_ERR_TOO_LARGE (-9)            // save aborted: output exceeded the byte budget
 #define JPDFIUM_ERR_CONTENT_MUTATED (-10)     // operation modified content, then failed
-#define JPDFIUM_ERR_PDFX_NONCONFORMANT (-11)  // PDF/X preparation failed
-#define JPDFIUM_ERR_ALLOC (-12)               // native output allocation failed
+#define JPDFIUM_ERR_PDFX_NONCONFORMANT (-11)
 #define JPDFIUM_ERR_NATIVE (-99)
 
 // Bridge ABI version and layout probe surface. Packaged Java/native
@@ -260,10 +259,6 @@ JPDFIUM_EXPORT int32_t jpdfium_page_flatten(int64_t page) JPDFIUM_NOEXCEPT;
 // what a viewer draws on screen. Used before rasterizing a page.
 JPDFIUM_EXPORT int32_t jpdfium_page_flatten_display(int64_t page) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int32_t jpdfium_page_to_image(int64_t doc, int32_t pageIndex, int32_t dpi);
-JPDFIUM_EXPORT int32_t jpdfium_doc_rebuild_clean(int64_t doc) JPDFIUM_NOEXCEPT;
-JPDFIUM_EXPORT int32_t jpdfium_page_replace_with_jpeg(int64_t doc, int32_t pageIndex,
-                                                      const uint8_t* jpegData, int64_t jpegLen,
-                                                      float wPt, float hPt) JPDFIUM_NOEXCEPT;
 
 // Document-wide flatten over a file-backed document handle.
 //
@@ -453,12 +448,6 @@ JPDFIUM_EXPORT int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len
 JPDFIUM_EXPORT int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len,
                                           const char* utf8_text, float font_size, char** json);
 
-// Packed shaping output for the Rust HarfBuzz backend. Only defined when the
-// bridge is built with JPDFIUM_HAS_RUST_HARFBUZZ.
-JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64_t font_len,
-                                                 const char* utf8_text, float font_size, void** out,
-                                                 int32_t* count);
-
 // Fix /ToUnicode CMap for all fonts on a page using the font's internal cmap table.
 // This is the most critical step for reliable auto-redact: wrong ToUnicode -> wrong text
 // extraction -> patterns miss -> redact silently fails.
@@ -525,34 +514,16 @@ JPDFIUM_EXPORT int32_t jpdfium_redact_glyph_aware(int64_t page, const char** wor
 JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns,
                                                    int32_t pattern_count, int32_t* fields_redacted);
 
-// Three-phase metadata redaction for callers that must release PDFium
-// admission while qpdf runs. Snapshot and commit touch PDFium and must run
-// under the execution domain; file does not touch PDFium and may run outside.
-// All returned paths are owned by the caller (free with jpdfium_free_string).
-JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char** path,
-                                                   int64_t* mutation_revision);
-JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_file(const char* input_path, const char** patterns,
-                                               int32_t pattern_count, char** output_path,
-                                               int32_t* fields_redacted);
-JPDFIUM_EXPORT int32_t jpdfium_xmp_redact_commit(int64_t doc, const char* output_path,
-                                                 int64_t mutation_revision,
-                                                 int32_t* fields_redacted);
-
 // Strip specific /Info dictionary entries by key (e.g., "Author", "Creator", "Producer").
-// The document is serialized and reloaded in memory, so it must stay within
-// INT32_MAX bytes; larger documents fail with JPDFIUM_ERR_TOO_LARGE.
-// jpdfium_qpdf_set_docinfo_file edits /Info on a file without that limit.
 JPDFIUM_EXPORT int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count);
 
 // Strip ALL metadata from the document: /Info dictionary + XMP stream + /MarkInfo.
 // The nuclear option for metadata-clean redaction.
-// Serialized in memory: JPDFIUM_ERR_TOO_LARGE above INT32_MAX bytes.
 JPDFIUM_EXPORT int32_t jpdfium_metadata_strip_all(int64_t doc);
 
 // Strip embedded font resources from all pages using qpdf resource dictionary manipulation.
 // Removes /Font from each page's /Resources dict and garbage-collects orphaned font streams.
 // Returns the number of font entries removed via *fonts_removed.
-// Serialized in memory: JPDFIUM_ERR_TOO_LARGE above INT32_MAX bytes.
 JPDFIUM_EXPORT int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed);
 
 // ICU4C Text Processing
@@ -605,12 +576,7 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
 #define JPDFIUM_QPDF_REMOVE_UNREFERENCED_RESOURCES 0x40
 // Image pass, equivalent to --optimize-images; jpegQuality < 0 keeps DCT data.
 #define JPDFIUM_QPDF_OPTIMIZE_IMAGES 0x80
-// Replace image XObjects whose dictionary and raw stream bytes are identical.
-#define JPDFIUM_QPDF_DEDUPLICATE_IMAGES 0x100
-// Re-encode 1-bit DeviceGray images as CCITT Group 4 when smaller.
-#define JPDFIUM_QPDF_CCITT_G4 0x200
-// Re-encode 1-bit DeviceGray images as JBIG2 when smaller.
-#define JPDFIUM_QPDF_JBIG2 0x400
+#define JPDFIUM_QPDF_SUBSET_FONTS 0x100
 // objectStreamMode: 0=disable,1=preserve,2=generate,-1=default
 // streamDataMode:   0=uncompress,1=preserve,2=compress,-1=default
 // decodeLevel:      0=none,1=generalized,2=specialized,3=all,-1=default
@@ -649,13 +615,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect(const uint8_t* input, int64_t inputL
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_file(const char* in_path, const char* password,
                                                  char** json);
 
-// Report every font dictionary in the document, including fonts that only
-// exist in unused resource dictionaries or AcroForm /DR. Returns a JSON array;
-// caller frees *json with jpdfium_free_string.
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts(const uint8_t* input, int64_t inputLen,
                                                   char** json);
 
-// File-backed font inventory; no document-sized buffer.
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts_file(const char* in_path, char** json);
 
 // Update/remove /Info entries; NULL value removes a key. Caller frees *output.
@@ -679,7 +641,6 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_force_version(const uint8_t* input, int64_t 
                                                   const char* version, uint8_t** output,
                                                   int64_t* outputLen);
 
-// Replace the stream behind a matching /BaseFont font descriptor.
 // Retained for ABI compatibility; new code should use jpdfium_qpdf_embed_fonts.
 // Caller frees *output with jpdfium_free_buffer.
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_replace_font_stream(const uint8_t* input, int64_t inputLen,
@@ -688,13 +649,11 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_replace_font_stream(const uint8_t* input, in
                                                         uint8_t** output, int64_t* outputLen);
 
 // Embed font programs into fonts whose /BaseFont matches names[i] exactly, in one pass.
-// onlyMissing > 0 leaves fonts that already carry a program untouched, 0 embeds into
-// every match, and < 0 only replaces programs that are already embedded.
 // Caller frees *output with jpdfium_free_buffer.
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts(const uint8_t* input, int64_t inputLen,
                                                 int32_t count, const char* const* names,
                                                 const uint8_t* const* fonts,
-                                                const int64_t* fontLens, int32_t onlyMissing,
+                                                const int64_t* fontLens, int32_t flags,
                                                 uint8_t** output, int64_t* outputLen);
 
 // File-backed form of jpdfium_qpdf_embed_fonts: reads in_path and writes out_path,
@@ -702,7 +661,11 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts(const uint8_t* input, int64_t in
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char* in_path, const char* out_path,
                                                      int32_t count, const char* const* names,
                                                      const uint8_t* const* fonts,
-                                                     const int64_t* fontLens, int32_t onlyMissing);
+                                                     const int64_t* fontLens, int32_t flags);
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_subset_fonts(const uint8_t* input, int64_t inputLen,
+                                                 int32_t subsetTagged, uint8_t** output,
+                                                 int64_t* outputLen, int32_t* fontsSubset);
 
 // In-process qpdf structural sanitization (FFM, no CLI).
 // Scrubs metadata/info/structure, JavaScript actions, embedded files, AcroForm
@@ -995,9 +958,7 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfx_prepare_file(const char* in_path, const char
 // Create an N-up layout from a source document.
 // srcDoc: raw FPDF_DOCUMENT pointer (obtained via jpdfium_doc_raw_handle).
 // Returns PDF bytes of the N-up document via *output.
-// Caller must free *output with jpdfium_free_buffer. Output above INT32_MAX
-// bytes, the largest a Java byte[] can hold, fails with JPDFIUM_ERR_TOO_LARGE;
-// use NUpLayout.saveTo for larger file-backed output.
+// Caller must free *output with jpdfium_free_buffer.
 JPDFIUM_EXPORT int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth,
                                                      float outputHeight, int32_t cols, int32_t rows,
                                                      uint8_t** output, int64_t* outputLen);

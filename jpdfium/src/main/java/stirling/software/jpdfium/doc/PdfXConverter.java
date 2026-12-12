@@ -3,7 +3,6 @@ package stirling.software.jpdfium.doc;
 import java.awt.color.ColorSpace;
 import java.awt.color.ICC_Profile;
 import java.io.IOException;
-import java.util.Objects;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -26,14 +25,14 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * CMYK conversion, a GTS_PDFX output intent, XMP metadata, the standard base
  * PDF version and page trim boxes.
  *
- * Colours are rewritten in the existing content streams, images keep their masks,
+ * <p>Colours are rewritten in the existing content streams, images keep their masks,
  * printable annotations are flattened, JavaScript is removed and missing fonts are
  * embedded from the system font directories unless {@code embedMissingFonts} is off.
  * PDF/X-1a and PDF/X-3 reject transparency, hidden optional content and JBIG2/JPX
  * images rather than flattening them. Signed documents are rejected, and the
  * conversion fails if the page count changes.
  *
- * This is <strong>not a PDF/X validator</strong>. A font that cannot be found is
+ * <p>This is <strong>not a PDF/X validator</strong>. A font that cannot be found is
  * left unembedded (rejected with {@code requireEmbeddedFonts}), and trapping is not
  * applied. veraPDF has no PDF/X profiles,
  * so use a PDF/X preflight such as Acrobat or callas before claiming conformance;
@@ -99,13 +98,13 @@ public final class PdfXConverter {
             throw new IllegalArgumentException("input and output paths are required");
         }
         requireSupported(options);
-        Path parent = Objects.requireNonNull(
-                output.toAbsolutePath().getParent(), "output must not be a filesystem root");
         Path staging = null;
         Path metadata = null;
         try {
-            staging = Files.createTempFile(parent, "jpdfium-pdfx-", ".pdf");
-            metadata = Files.createTempFile(parent, "jpdfium-pdfx-meta-", ".pdf");
+            staging = Files.createTempFile(
+                    output.toAbsolutePath().getParent(), "jpdfium-pdfx-", ".pdf");
+            metadata = Files.createTempFile(
+                    output.toAbsolutePath().getParent(), "jpdfium-pdfx-meta-", ".pdf");
             int pages;
             try (PdfDocument source = PdfDocument.open(input)) {
                 pages = source.pageCount();
@@ -170,55 +169,6 @@ public final class PdfXConverter {
             if (PdfSignatures.details(doc.nativeHandle(), i).byteRange() != null) return true;
         }
         return false;
-    }
-
-    /** ISO 32000 signature dictionaries announce themselves with /ByteRange. */
-    private static final byte[] BYTE_RANGE = "/ByteRange".getBytes(StandardCharsets.US_ASCII);
-
-    /**
-     * Fail on any raw {@code /ByteRange} array. PDFium only reports signatures it recognizes;
-     * an unrecognized one would be invalidated silently by the rewrite.
-     */
-    private static void requireNotSignedByRawScan(byte[] input) {
-        outer:
-        for (int i = 0; i + BYTE_RANGE.length <= input.length; i++) {
-            for (int j = 0; j < BYTE_RANGE.length; j++) {
-                if (input[i + j] != BYTE_RANGE[j]) continue outer;
-            }
-            if (!byteRangeArrayAt(input, i + BYTE_RANGE.length)) continue;
-            throw new JPDFiumException("PDF/X conversion rewrites the document and would invalidate"
-                    + " its digital signature; remove the signature first");
-        }
-    }
-
-    /** A signature /ByteRange is a direct array of four non-negative integers. */
-    private static boolean byteRangeArrayAt(byte[] input, int pos) {
-        pos = skipPdfSpace(input, pos);
-        if (pos >= input.length || input[pos] != '[') return false;
-        pos++;
-        for (int i = 0; i < 4; i++) {
-            pos = skipPdfSpace(input, pos);
-            if (pos >= input.length || input[pos] < '0' || input[pos] > '9') return false;
-            long value = 0;
-            while (pos < input.length && input[pos] >= '0' && input[pos] <= '9') {
-                value = value * 10 + (input[pos++] - '0');
-                if (value > Integer.MAX_VALUE) return false;
-            }
-        }
-        pos = skipPdfSpace(input, pos);
-        return pos < input.length && input[pos] == ']';
-    }
-
-    private static int skipPdfSpace(byte[] input, int pos) {
-        for (;;) {
-            while (pos < input.length
-                    && (input[pos] == ' ' || input[pos] == '\t' || input[pos] == '\r'
-                            || input[pos] == '\n' || input[pos] == '\f')) {
-                pos++;
-            }
-            if (pos >= input.length || input[pos] != '%') return pos;
-            while (pos < input.length && input[pos] != '\n' && input[pos] != '\r') pos++;
-        }
     }
 
     private static void applyFontData(Path pdf, PdfXOptions options) throws IOException {
@@ -308,7 +258,6 @@ public final class PdfXConverter {
     }
 
     private static void applyDocumentInfo(PdfDocument document, PdfXOptions options) {
-        // PDF/X permits both values; normalize only absent or unknown claims.
         if (document.getTrapped() != DocBindings.PDFTRAPPED_TRUE) {
             document.setTrappedFalse();
         }
@@ -378,7 +327,6 @@ public final class PdfXConverter {
         if (input == null || input.length == 0) {
             throw new JPDFiumException("PDF/X metadata requires non-empty PDF bytes");
         }
-        requireNotSignedByRawScan(input);
         requireSupported(options);
         try (PdfDocument source = PdfDocument.open(input)) {
             prepare(source, options);

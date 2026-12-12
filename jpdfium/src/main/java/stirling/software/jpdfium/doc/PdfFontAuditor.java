@@ -15,6 +15,7 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -28,7 +29,7 @@ import java.util.TreeSet;
 /**
  * Audit fonts used in a PDF document.
  *
- * Enumerates every distinct font referenced by text objects on each page,
+ * <p>Enumerates every distinct font referenced by text objects on each page,
  * inside nested form XObjects, and across annotation appearance streams when
  * supported by the loaded native library, reporting the font name, family, weight, flags,
  * embedding status, italic angle, and font data size.
@@ -89,24 +90,6 @@ public final class PdfFontAuditor {
             int nonEmbeddedCount
     ) {}
 
-    /**
-     * One font dictionary as stored in the PDF, independent of whether any page draws with it.
-     *
-     * @param baseName      {@code /BaseFont} without the leading slash
-     * @param subtype       {@code /Subtype} without the leading slash, e.g. {@code Type1}
-     * @param encoding      named encoding, {@code custom} for an encoding dictionary without
-     *                      {@code /BaseEncoding}, or empty
-     * @param embedded      the font descriptor or its CID descendant carries a readable font
-     *                      program
-     * @param hasDescriptor the font or its CID descendant has a {@code /FontDescriptor}
-     * @param cid           the font is a Type 0 font with a CID descendant
-     * @param cidKnown      the native inventory established the CID status
-     * @param hasToUnicode  the font has a readable {@code /ToUnicode} stream
-     * @param cidToGidMap   {@code Identity}, {@code stream}, or empty
-     * @param pages         page indices whose resource dictionaries reach this font; empty for
-     *                      fonts that only exist in unused resources or AcroForm {@code /DR}
-     * @param object        {@code "obj gen"} for an indirect font, empty for a direct one
-     */
     public record FontResource(
             String baseName,
             String subtype,
@@ -114,13 +97,12 @@ public final class PdfFontAuditor {
             boolean embedded,
             boolean hasDescriptor,
             boolean cid,
-            boolean cidKnown,
             boolean hasToUnicode,
             String cidToGidMap,
             Set<Integer> pages,
             String object
     ) {
-        /** True when no page resource dictionary reaches this font. */
+        /** True when no page resource dictionary reaches this font */
         public boolean resourceOnly() {
             return pages.isEmpty();
         }
@@ -151,7 +133,14 @@ public final class PdfFontAuditor {
         Map<String, FontBuilder> fontMap = new LinkedHashMap<>();
 
         for (int pageIdx = 0; pageIdx < doc.pageCount(); pageIdx++) {
-            try (PdfPage page = doc.page(pageIdx)) {
+            PdfPage page;
+            try {
+                page = doc.page(pageIdx);
+            } catch (JPDFiumException unopenablePage) {
+                throw new JPDFiumException(
+                        "font audit is incomplete: unable to open page " + pageIdx, unopenablePage);
+            }
+            try (page) {
                 MemorySegment rawPage = page.rawHandleForRead();
                 int objCount;
                 try {
@@ -175,7 +164,7 @@ public final class PdfFontAuditor {
                 }
 
                 if (AnnotationBindings.FPDFPage_GetAnnotCount != null) {
-                    int annotCount;
+                    int annotCount = 0;
                     try {
                         annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
                     } catch (Throwable t) {
@@ -188,7 +177,7 @@ public final class PdfFontAuditor {
                             throw new JPDFiumException("Annotation font inspection is required but not supported by this PDFium build");
                         }
                         for (int a = 0; a < annotCount; a++) {
-                            MemorySegment annot;
+                            MemorySegment annot = MemorySegment.NULL;
                             try {
                                 annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, a);
                             } catch (Throwable t) {
@@ -249,9 +238,14 @@ public final class PdfFontAuditor {
     }
 
     /**
-     * Audit page fonts and every font dictionary in the file. Resource-only fonts have empty
-     * pages, no family data, and no size; Type 3 fonts count as embedded. Without native
-     * inventory this falls back to the page audit, which can omit AcroForm {@code /DR} fonts.
+     * Audit every font resource in the document, not only fonts drawn by page objects.
+     *
+     * <p>Resource-only fonts are reported with an empty {@link FontInfo#pages()} set, no family
+     * name, weight {@code -1}, flags {@code 0} and size {@code 0}. Type 3 fonts count as
+     * embedded because their glyph procedures live in the document.
+     *
+     * <p>When the native build cannot inventory resources, this falls back to
+     * {@link #audit(PdfDocument)}.
      *
      * @param doc open PDF document
      * @return page and resource font audit
@@ -275,7 +269,6 @@ public final class PdfFontAuditor {
             }
         }
 
-        // The inventory is authoritative; page-only fallback objects are not embeddable fonts.
         List<FontInfo> fonts = new ArrayList<>(aggregate.size());
         List<FontInfo> nonEmbedded = new ArrayList<>();
         for (ResourceAggregate agg : aggregate.values()) {
@@ -285,80 +278,96 @@ public final class PdfFontAuditor {
             if (!font.embedded()) nonEmbedded.add(font);
         }
         return new AuditReport(
-                List.copyOf(fonts),
-                List.copyOf(nonEmbedded),
+                Collections.unmodifiableList(fonts),
+                Collections.unmodifiableList(nonEmbedded),
                 fonts.size(),
                 fonts.size() - nonEmbedded.size(),
                 nonEmbedded.size());
     }
 
-    /**
-     * Check if any non-embedded font resources remain, including unused resource dictionaries
-     * and AcroForm {@code /DR}.
-     */
     public static boolean hasNonEmbeddedFonts(PdfDocument doc) {
         return !auditAll(doc).nonEmbeddedFonts().isEmpty();
     }
 
-    /** True when this native build can report document-wide font resources. */
+    /** True when this native build can report document-wide font resources */
     public static boolean inventoryAvailable() {
         return QpdfLib.isFontInventorySupported();
     }
 
-    /**
-     * Inventory every font dictionary, including fonts that no page draws with.
-     *
-     * @param doc open PDF document
-     * @return fonts in file order, or an empty list when the native build cannot inventory
-     */
     public static List<FontResource> inventory(PdfDocument doc) {
-        // sourceBytes() is the open-time snapshot. After an in-memory edit it no longer
-        // describes the document, so inventory the serialized current state instead.
+        Path sourcePath = doc.sourcePath();
+        if (!doc.isContentModified()
+                && sourcePath != null
+                && QpdfLib.isFileFontInventorySupported()) {
+            String json = QpdfLib.inspectFonts(sourcePath);
+            if (json != null) {
+                List<FontResource> parsed = parseInventory(json);
+                if (!parsed.isEmpty()) return parsed;
+            }
+        }
         byte[] source = doc.sourceBytes();
         if (doc.isContentModified() || source == null) source = doc.saveBytes();
         return source == null ? List.of() : inventoryBytes(source);
     }
 
-    /**
-     * Names of every non-embedded font resource, including unused resource dictionaries and
-     * AcroForm {@code /DR}. Falls back to the page audit when resource inventory is unavailable.
-     */
     static List<String> unembeddedNames(byte[] pdf) {
         Set<String> names = new LinkedHashSet<>();
         for (FontResource resource : unembeddedResources(pdf)) names.add(resource.baseName());
         return List.copyOf(names);
     }
 
-    /** Non-embedded resources, or synthetic page-font entries without native inventory. */
     static List<FontResource> unembeddedResources(byte[] pdf) {
+        if (pdf == null || pdf.length == 0) return List.of();
         if (QpdfLib.isFontInventorySupported()) {
             String json = QpdfLib.inspectFonts(pdf);
             if (json != null) {
                 List<FontResource> all = parseInventory(json);
-                if (!all.isEmpty()) {
-                    List<FontResource> resources = new ArrayList<>();
-                    for (FontResource resource : all) {
-                        if (resource.baseName().isEmpty() || resource.embedded()
-                                || "Type3".equals(resource.subtype())) continue;
-                        resources.add(resource);
-                    }
-                    return resources;
-                }
+                if (!all.isEmpty()) return nonEmbeddedResources(all);
             }
         }
         try (PdfDocument doc = PdfDocument.open(pdf)) {
-            List<FontResource> resources = new ArrayList<>();
-            for (FontInfo font : audit(doc).nonEmbeddedFonts()) {
-                resources.add(new FontResource(
-                        font.baseName(), "", "", false, false, false, false, false, "", Set.of(), ""));
-            }
-            return resources;
+            return auditFallback(doc);
         } catch (Exception e) {
             throw e instanceof JPDFiumException jpe ? jpe : new JPDFiumException(e);
         }
     }
 
+    static List<FontResource> unembeddedResources(Path pdf) {
+        if (QpdfLib.isFileFontInventorySupported()) {
+            String json = QpdfLib.inspectFonts(pdf);
+            if (json != null) {
+                List<FontResource> all = parseInventory(json);
+                if (!all.isEmpty()) return nonEmbeddedResources(all);
+            }
+        }
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            return auditFallback(doc);
+        } catch (Exception e) {
+            throw e instanceof JPDFiumException jpe ? jpe : new JPDFiumException(e);
+        }
+    }
+
+    private static List<FontResource> nonEmbeddedResources(List<FontResource> all) {
+        List<FontResource> resources = new ArrayList<>();
+        for (FontResource resource : all) {
+            if (resource.baseName().isEmpty() || resource.embedded()
+                    || "Type3".equals(resource.subtype())) continue;
+            resources.add(resource);
+        }
+        return resources;
+    }
+
+    private static List<FontResource> auditFallback(PdfDocument doc) {
+        List<FontResource> resources = new ArrayList<>();
+        for (FontInfo font : audit(doc).nonEmbeddedFonts()) {
+            resources.add(new FontResource(
+                    font.baseName(), "", "", false, false, false, false, "", Set.of(), ""));
+        }
+        return resources;
+    }
+
     static List<FontResource> inventoryBytes(byte[] pdf) {
+        if (pdf == null || pdf.length == 0) return List.of();
         String json = QpdfLib.inspectFonts(pdf);
         return json == null ? List.of() : parseInventory(json);
     }
@@ -377,7 +386,6 @@ public final class PdfFontAuditor {
                     "true".equals(field.get("program")),
                     "true".equals(field.get("descriptor")),
                     "true".equals(field.get("cid")),
-                    true,
                     "true".equals(field.get("toUnicode")),
                     field.getOrDefault("cidToGid", ""),
                     parsePages(field.get("pages")),
@@ -407,8 +415,7 @@ public final class PdfFontAuditor {
 
     private static final class ResourceAggregate {
         private final String baseName;
-        private boolean anyEmbedded = true;
-        private boolean type3;
+        private boolean embedded = true;
         private final Set<Integer> pages = new TreeSet<>();
 
         ResourceAggregate(FontResource first) {
@@ -417,15 +424,16 @@ public final class PdfFontAuditor {
         }
 
         void add(FontResource resource) {
-            anyEmbedded &= resource.embedded();
-            type3 |= "Type3".equals(resource.subtype());
+            boolean resourceEmbedded = resource.embedded()
+                    || "Type3".equals(resource.subtype())
+                    || "/Type3".equals(resource.subtype());
+            embedded &= resourceEmbedded;
             pages.addAll(resource.pages());
         }
 
         FontInfo build(FontInfo page) {
-            boolean effectiveEmbedded = anyEmbedded || type3;
+            boolean effectiveEmbedded = this.embedded;
             if (page == null) {
-                // No descriptor means no flags; zero is safer than reporting unknown flags.
                 return new FontInfo(baseName, "", effectiveEmbedded, -1, 0, 0, 0,
                         Collections.unmodifiableSet(pages));
             }
@@ -598,7 +606,7 @@ public final class PdfFontAuditor {
         }
     }
 
-    private static final class FontBuilder {
+    private static class FontBuilder {
         String baseName;
         String familyName;
         boolean embedded;

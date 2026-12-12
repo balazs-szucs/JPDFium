@@ -6,12 +6,10 @@
 
 #include <epdf_annot.h>
 #include <epdf_redact.h>
-#include <epdf_view.h>
 #include <fpdf_annot.h>
 #include <fpdf_edit.h>
 #include <fpdf_flatten.h>
 #include <fpdf_save.h>
-#include <fpdf_structtree.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
 
@@ -40,11 +38,6 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
-
-#ifdef JPDFIUM_HAS_QPDF
-#include <qpdf/QPDF.hh>
-#include <qpdf/QPDFObjectHandle.hh>
-#endif
 
 #ifdef JPDFIUM_HAS_PCRE2
 #define PCRE2_CODE_UNIT_WIDTH 32
@@ -157,88 +150,10 @@ static void markRedactionIncomplete(PageWrapper* pw, const std::vector<TextMatch
     markRedactionIncomplete(pw, areas);
 }
 
-static void maxStructMcid(FPDF_STRUCTELEMENT el, int depth, int& maxMcid) {
-    if (!el || depth > 512) return;
-    const int ids = FPDF_StructElement_GetMarkedContentIdCount(el);
-    for (int i = 0; i < ids; ++i)
-        maxMcid = std::max(maxMcid, FPDF_StructElement_GetMarkedContentIdAtIndex(el, i));
-    const int kids = FPDF_StructElement_CountChildren(el);
-    for (int i = 0; i < kids; ++i)
-        maxStructMcid(FPDF_StructElement_GetChildAtIndex(el, i), depth + 1, maxMcid);
-}
-
-CoverAnchors snapshotCoverAnchors(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tp,
-                                  int32_t pageIndex, DocCore* core) {
-    CoverAnchors anchors;
-    anchors.doc = doc;
-    if (!core || !page) return anchors;
-    std::unordered_set<FPDF_PAGEOBJECT> pageLevel;
-    int maxMcid = -1;
-    const int objCount = FPDFPage_CountObjects(page);
-    for (int i = 0; i < objCount; ++i) {
-        FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page, i);
-        pageLevel.insert(obj);
-        maxMcid = std::max(maxMcid, FPDFPageObj_GetMarkedContentID(obj));
-    }
-    if (maxMcid < 0) return anchors;
-    anchors.pageObjNum = EPDFDoc_GetPageObjectNumberByIndex(doc, pageIndex);
-    if (!anchors.pageObjNum) return anchors;
-    if (FPDF_STRUCTTREE tree = FPDF_StructTree_GetForPage(page)) {
-        const int roots = FPDF_StructTree_CountChildren(tree);
-        for (int i = 0; i < roots; ++i)
-            maxStructMcid(FPDF_StructTree_GetChildAtIndex(tree, i), 0, maxMcid);
-        FPDF_StructTree_Close(tree);
-    }
-    int& next = core->nextCoverMcid[anchors.pageObjNum];
-    next = std::max(next, maxMcid == std::numeric_limits<int>::max() ? maxMcid : maxMcid + 1);
-    if (!tp) return anchors;
-    const int chars = FPDFText_CountChars(tp);
-    for (int ci = 0; ci < chars; ++ci) {
-        FPDF_PAGEOBJECT obj = FPDFText_GetTextObject(tp, ci);
-        if (!obj || !pageLevel.count(obj)) continue;
-        const int mcid = FPDFPageObj_GetMarkedContentID(obj);
-        if (mcid < 0) continue;
-        double l, r, b, t;
-        if (!FPDFText_GetCharBox(tp, ci, &l, &r, &b, &t)) continue;
-        anchors.taggedChars.push_back({makePageRect(static_cast<float>(l), static_cast<float>(b),
-                                                    static_cast<float>(r), static_cast<float>(t)),
-                                       mcid});
-    }
-    return anchors;
-}
-
-static int anchorMcidIn(const CoverAnchors& anchors, const FS_RECTF& area) {
-    for (const auto& [box, mcid] : anchors.taggedChars) {
-        const float cx = (box.left + box.right) / 2.0f;
-        const float cy = (box.bottom + box.top) / 2.0f;
-        if (cx >= area.left && cx <= area.right && cy >= area.bottom && cy <= area.top) return mcid;
-    }
-    return -1;
-}
-
-FPDF_PAGEOBJECTMARK markRedactionCover(FPDF_PAGEOBJECT cover, const FS_RECTF& area,
-                                       const CoverAnchors* anchors, DocCore* core,
-                                       FPDF_PAGEOBJECTMARK shared) {
-    if (shared) {
-        FPDFPageObj_AddExistingMark(cover, shared);
-        return shared;
-    }
-    const int anchor = anchors && core && anchors->pageObjNum ? anchorMcidIn(*anchors, area) : -1;
-    if (anchor < 0 || core->nextCoverMcid[anchors->pageObjNum] > kMaxRedactionCoverMcid)
-        return FPDFPageObj_AddMark(cover, "Artifact");
-    FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(cover, "Figure");
-    if (!mark) return nullptr;
-    const int mcid = core->nextCoverMcid[anchors->pageObjNum]++;
-    FPDFPageObjMark_SetIntParam(anchors->doc, cover, mark, "MCID", mcid);
-    core->coverTags[anchors->pageObjNum].push_back({mcid, anchor, area.top, area.left});
-    return mark;
-}
-
 // Paints the cover over a redacted area in `argb` (nothing when fully
 // transparent): over each quad where the area has them, so a cover on rotated
 // text stops at the word as the redaction did, else over its rect.
-static void paintCover(FPDF_PAGE page, const RedactArea& area, uint32_t argb,
-                       const CoverAnchors& anchors, DocCore* core) {
+static void paintCover(FPDF_PAGE page, const RedactArea& area, uint32_t argb) {
     unsigned int alf = (argb >> 24) & 0xFF;
     if (alf == 0) return;
     unsigned int red = (argb >> 16) & 0xFF;
@@ -260,12 +175,10 @@ static void paintCover(FPDF_PAGE page, const RedactArea& area, uint32_t argb,
             shapes.push_back(path);
         }
     }
-    FPDF_PAGEOBJECTMARK mark = nullptr;
     for (FPDF_PAGEOBJECT shape : shapes) {
         if (!shape) continue;
         FPDFPageObj_SetFillColor(shape, red, grn, blu, alf);
         FPDFPath_SetDrawMode(shape, FPDF_FILLMODE_ALTERNATE, 0);
-        mark = markRedactionCover(shape, area.rect, &anchors, core, mark);
         FPDFPage_InsertObject(page, shape);
     }
 }
@@ -459,9 +372,8 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
 
         std::vector<FPDF_PAGEOBJECT> paintedCovers;
         bool refusedUnmodified = false;
-        int32_t rc =
-            objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, pw->pageIndex,
-                                &paintedCovers, nullptr, false, &refusedUnmodified);
+        int32_t rc = objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core,
+                                         &paintedCovers, nullptr, false, &refusedUnmodified);
         FPDFText_ClosePage(tp);
         if (rc != JPDFIUM_OK) {
             // objectFissionRedact mutates the page before it audits, so a
@@ -608,8 +520,6 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
                       return a.bboxL > b.bboxL;
                   });
 
-        const CoverAnchors anchors =
-            snapshotCoverAnchors(pw->doc, pw->page, tp, pw->pageIndex, pw->core.get());
         std::vector<FS_RECTF> appliedRects;
         appliedRects.reserve(sortedMatches.size());
         bool epdfOk = true;
@@ -654,8 +564,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             FPDFText_ClosePage(tp);
             tp = nullptr;
 
-            for (const TextMatch& m : sortedMatches)
-                paintCover(pw->page, areaOf(m), argb, anchors, pw->core.get());
+            for (const TextMatch& m : sortedMatches) paintCover(pw->page, areaOf(m), argb);
             FPDFPage_GenerateContent(pw->page);
 
             if (pw->core) {
@@ -666,8 +575,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
             }
         } else {
             // Fallback: Object Fission engine if EPDFPage_ApplyRedactions is unavailable
-            int32_t rc =
-                objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, pw->pageIndex);
+            int32_t rc = objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core);
             FPDFText_ClosePage(tp);
             tp = nullptr;
             if (rc != JPDFIUM_OK) {
@@ -715,183 +623,71 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
 
 namespace {
 
-// FPDFPage_Flatten removes every drawable annotation, but its treatment of
-// no-view/hidden flags differs between PDFium builds. For a display bake,
-// remove annotations a viewer would not draw first. For a full bake, clear the
-// no-view flag so the markup is written into content; the annotation itself is
-// consumed by the flatten pass.
-constexpr int kAnnotFlagHidden = 1 << 1;
-constexpr int kAnnotFlagNoView = 1 << 5;
+// FPDFPage_Flatten skips only hidden and invisible annotations, so no-view
+// markup would be baked into content a viewer shows. Hide it for the bake and
+// put the original flags back afterwards; the two high bits are scratch only.
+constexpr int kScratchAddedHidden = 1 << 30;
+constexpr int kScratchWasHidden = 1 << 29;
 
-void removeUndisplayedAnnotations(FPDF_PAGE page) {
-    for (int i = FPDFPage_GetAnnotCount(page) - 1; i >= 0; --i) {
-        FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
-        if (!annot) continue;
-        const int flags = FPDFAnnot_GetFlags(annot);
-        if (flags >= 0 && (flags & (kAnnotFlagNoView | kAnnotFlagHidden))) {
-            FPDFPage_RemoveAnnot(page, i);
-        }
-        FPDFPage_CloseAnnot(annot);
-    }
-}
-
-void clearNoViewAnnotations(FPDF_PAGE page) {
+void hideNoViewAnnotations(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
         FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
         if (!annot) continue;
         const int flags = FPDFAnnot_GetFlags(annot);
-        if (flags >= 0 && (flags & kAnnotFlagNoView)) {
-            FPDFAnnot_SetFlags(annot, flags & ~kAnnotFlagNoView);
+        if (flags >= 0 && (flags & FPDF_ANNOT_FLAG_NOVIEW)) {
+            const int scratch =
+                (flags & FPDF_ANNOT_FLAG_HIDDEN) ? kScratchWasHidden : kScratchAddedHidden;
+            FPDFAnnot_SetFlags(annot, flags | scratch | FPDF_ANNOT_FLAG_HIDDEN);
         }
         FPDFPage_CloseAnnot(annot);
     }
 }
 
-// Annotation-free pages never reach FPDFPage_Flatten's appearance
-// dereference, so they can skip the document-wide qpdf save entirely.
-bool pageHasAnnotations(FPDF_PAGE page) {
-    return FPDFPage_GetAnnotCount(page) > 0;
-}
-
-#ifndef JPDFIUM_HAS_QPDF
-// Without qpdf, fail closed on widgets whose normal appearance PDFium cannot read.
-bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
+void restoreNoViewFlags(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
         FPDF_ANNOTATION annot = FPDFPage_GetAnnot(page, i);
-        if (!annot) return true;
-        const int subtype = FPDFAnnot_GetSubtype(annot);
-        const bool isWidget = subtype == FPDF_ANNOT_WIDGET || subtype == FPDF_ANNOT_XFAWIDGET;
-        const bool hasAP = FPDFAnnot_HasKey(annot, "AP") != 0;
-        if (isWidget && hasAP) {
-            const unsigned long apLen =
-                FPDFAnnot_GetAP(annot, FPDF_ANNOT_APPEARANCEMODE_NORMAL, nullptr, 0);
-            if (apLen <= 2) {
-                FPDFPage_CloseAnnot(annot);
-                return true;
-            }
+        if (!annot) continue;
+        const int flags = FPDFAnnot_GetFlags(annot);
+        if (flags >= 0 && (flags & (kScratchAddedHidden | kScratchWasHidden))) {
+            int restored = flags & ~(kScratchAddedHidden | kScratchWasHidden);
+            if (flags & kScratchAddedHidden) restored &= ~FPDF_ANNOT_FLAG_HIDDEN;
+            FPDFAnnot_SetFlags(annot, restored);
         }
         FPDFPage_CloseAnnot(annot);
     }
-    return false;
-}
-#endif
-
-#ifdef JPDFIUM_HAS_QPDF
-namespace {
-
-bool saveFpdfBytes(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
-    struct Writer : FPDF_FILEWRITE {
-        std::vector<uint8_t>* out;
-        bool overflowed = false;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* writer = static_cast<Writer*>(self);
-            if (!inMemorySaveFits(writer->out->size(), size)) {
-                writer->overflowed = true;
-                return 0;
-            }
-            try {
-                const auto* bytes = static_cast<const uint8_t*>(data);
-                writer->out->insert(writer->out->end(), bytes, bytes + size);
-                return 1;
-            } catch (...) {
-                return 0;
-            }
-        }
-    } writer;
-    writer.version = 1;
-    writer.WriteBlock = Writer::Write;
-    writer.out = &out;
-    const bool ok = FPDF_SaveAsCopy(doc, &writer, FPDF_NO_INCREMENTAL) != 0;
-    return ok && !writer.overflowed;
 }
 
-bool appearanceValueSafe(QPDFObjectHandle value) {
-    if (value.isStream()) return true;
-    if (!value.isDictionary()) return false;
-    const std::set<std::string> keys = value.getKeys();
-    if (keys.empty()) return false;
-    for (const std::string& key : keys) {
-        if (!value.getKey(key).isStream()) return false;
-    }
-    return true;
+int flattenPage(FPDF_PAGE page, bool displayOnly) {
+    if (!displayOnly) return FPDFPage_Flatten(page, FLAT_NORMALDISPLAY);
+    hideNoViewAnnotations(page);
+    const int rc = FPDFPage_Flatten(page, FLAT_NORMALDISPLAY);
+    restoreNoViewFlags(page);
+    return rc;
 }
 
-bool pageAppearanceSafe(QPDFObjectHandle const& page) {
-    QPDFObjectHandle annots = page.getKey("/Annots");
-    if (!annots.isArray()) return true;
-    for (const QPDFObjectHandle& annot : annots.getArrayAsVector()) {
-        if (!annot.isDictionary() || !annot.hasKey("/AP")) continue;
-        QPDFObjectHandle ap = annot.getKey("/AP");
-        if (!ap.isDictionary()) return false;
-        for (const char* key : {"/N", "/R", "/D"}) {
-            if (ap.hasKey(key) && !appearanceValueSafe(ap.getKey(key))) return false;
-        }
-    }
-    return true;
-}
-
-}  // namespace
-
-// PDFium's FPDFPage_Flatten dereferences appearance streams without a null
-// check. One save and qpdf parse yields the safe/unsafe verdict for every page.
-std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
-    std::vector<uint8_t> bytes;
-    if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
+int32_t flattenDocument(int64_t docHandle, bool displayOnly) noexcept {
+    bool mutated = false;
     try {
-        QPDF pdf;
-        pdf.setSuppressWarnings(true);
-        pdf.setAttemptRecovery(true);
-        pdf.processMemoryFile("jpdfium-flatten-guard", reinterpret_cast<const char*>(bytes.data()),
-                              bytes.size());
-        std::vector<bool> safe;
-        for (const QPDFObjectHandle& page : pdf.getAllPages())
-            safe.push_back(pageAppearanceSafe(page));
-        return safe;
-    } catch (...) {
-        return std::nullopt;
-    }
-}
-#endif
-
-// Verdicts are computed lazily, once per flatten call, and only for pages with /AP.
-struct AppearanceGuard {
-    FPDF_DOCUMENT doc;
-#ifdef JPDFIUM_HAS_QPDF
-    bool computed = false;
-    std::optional<std::vector<bool>> safe;
-#endif
-
-    explicit AppearanceGuard(FPDF_DOCUMENT document) : doc(document) {}
-
-    bool allows(FPDF_PAGE page, int32_t pageIndex) {
-        if (!pageHasAnnotations(page)) return true;
-#ifdef JPDFIUM_HAS_QPDF
-        if (!computed) {
-            safe = appearanceSafePages(doc);
-            computed = true;
+        DocWrapper* dw = decodeDoc(docHandle);
+        if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
+        const int count = FPDF_GetPageCount(dw->core->doc);
+        for (int i = 0; i < count; ++i) {
+            UniquePage page(FPDF_LoadPage(dw->core->doc, i));
+            if (!page) return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NOT_FOUND;
+            const int rc = flattenPage(page.get(), displayOnly);
+            if (rc != FLATTEN_SUCCESS && rc != FLATTEN_NOTHINGTODO) {
+                return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;
+            }
+            if (rc == FLATTEN_SUCCESS) mutated = true;
         }
-        return safe && pageIndex >= 0 && size_t(pageIndex) < safe->size() &&
-               (*safe)[size_t(pageIndex)];
-#else
-        (void)pageIndex;
-        return !widgetsHaveMalformedAppearance(page);
-#endif
+        // Flatten rewrites content in place and keeps every FPDF_PAGE valid, so
+        // the structural generation must not move; Java tracks the edit itself.
+        return JPDFIUM_OK;
+    } catch (...) {
+        return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NATIVE;
     }
-};
-
-int flattenPage(FPDF_PAGE page, bool displayOnly, AppearanceGuard& guard, int32_t pageIndex) {
-    if (!guard.allows(page, pageIndex)) return FLATTEN_FAIL;
-
-    if (displayOnly) {
-        // Annotations mode bakes every markup, including no-view annotations.
-        clearNoViewAnnotations(page);
-    } else {
-        // Full mode rasterizes what a viewer sees; no-view/hidden markup stays out.
-        removeUndisplayedAnnotations(page);
-    }
-    return FPDFPage_Flatten(page, FLAT_NORMALDISPLAY);
 }
 
 }  // namespace
@@ -899,36 +695,15 @@ int flattenPage(FPDF_PAGE page, bool displayOnly, AppearanceGuard& guard, int32_
 int32_t jpdfium_page_flatten(int64_t page) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
-    const int rc = flattenPage(pw->page, false, guard, pw->pageIndex);
+    const int rc = flattenPage(pw->page, false);
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 }
 
 int32_t jpdfium_page_flatten_display(int64_t page) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
-    const int rc = flattenPage(pw->page, true, guard, pw->pageIndex);
+    const int rc = flattenPage(pw->page, true);
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
-}
-
-int32_t flattenDocument(int64_t docHandle, bool displayOnly) {
-    DocWrapper* w = decodeDoc(docHandle);
-    if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
-    const int pages = FPDF_GetPageCount(w->core->doc);
-    AppearanceGuard guard(w->core->doc);
-    bool failed = false;
-    for (int i = 0; i < pages; ++i) {
-        FPDF_PAGE page = FPDF_LoadPage(w->core->doc, i);
-        if (!page) {
-            failed = true;
-            continue;
-        }
-        const int rc = flattenPage(page, displayOnly, guard, i);
-        FPDF_ClosePage(page);
-        if (rc != FLATTEN_SUCCESS && rc != FLATTEN_NOTHINGTODO) failed = true;
-    }
-    return failed ? JPDFIUM_ERR_NATIVE : JPDFIUM_OK;
 }
 
 int32_t jpdfium_doc_flatten_annotations(int64_t docHandle) noexcept {
@@ -1117,8 +892,6 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
                       return a.bboxL > b.bboxL;
                   });
 
-        const CoverAnchors anchors =
-            snapshotCoverAnchors(pw->doc, pw->page, tp, pw->pageIndex, pw->core.get());
         std::vector<FS_RECTF>& appliedRects = t_redactScratch.appliedRects;
         appliedRects.reserve(sortedMatches.size());
         bool epdfOk = true;
@@ -1169,8 +942,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
             FPDFText_ClosePage(tp);
             tp = nullptr;
 
-            for (const TextMatch& m : sortedMatches)
-                paintCover(pw->page, areaOf(m), argb, anchors, pw->core.get());
+            for (const TextMatch& m : sortedMatches) paintCover(pw->page, areaOf(m), argb);
             FPDFPage_GenerateContent(pw->page);
 
             if (pw->core) {
@@ -1180,8 +952,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
                 }
             }
         } else {
-            int32_t rc =
-                objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, pw->pageIndex);
+            int32_t rc = objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core);
             FPDFText_ClosePage(tp);
             tp = nullptr;
             if (rc != JPDFIUM_OK) {
@@ -1272,13 +1043,7 @@ int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, flo
     FPDFPage_CloseAnnot(annot);
 
     // Saving with uncommitted marks would ship intact text under red marks.
-    if (pw->core) {
-        pw->core->unappliedRedactMarksCount++;
-        // An XMP snapshot taken before this mark must not be committed over
-        // the page edit. The metadata revision doubles as a document-wide
-        // mutation token for the snapshot/commit pair.
-        ++pw->core->metadataRevision;
-    }
+    if (pw->core) pw->core->unappliedRedactMarksCount++;
     return JPDFIUM_OK;
 }
 
@@ -1536,18 +1301,12 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
             appendRedactorAreas(item.area, redactAreas);
         }
 
-        CoverAnchors anchors;
-        if (FPDF_TEXTPAGE before = FPDFText_LoadPage(pw->page)) {
-            anchors =
-                snapshotCoverAnchors(pw->doc, pw->page, before, pw->pageIndex, pw->core.get());
-            FPDFText_ClosePage(before);
-        }
         bool epdfOk = true;
         std::vector<FPDF_ANNOTATION> marks;
         marks.reserve(redactAnnots.size());
         for (auto& item : redactAnnots) {
             // Drop Acrobat's pre-baked /RO overlay: EmbedPDF ignores its /Matrix and
-            // repaints it near the origin, while JPDFium draws its own cover below.
+            // repaints it near the origin, while we draw our own cover below.
             EPDFAnnot_RemoveKey(item.annot, "RO");
             marks.push_back(item.annot);
         }
@@ -1561,8 +1320,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         }
         for (FPDF_ANNOTATION mark : marks) FPDFPage_CloseAnnot(mark);
         if (epdfOk) {
-            for (const RedactArea& area : redactAreas)
-                paintCover(pw->page, area, argb, anchors, pw->core.get());
+            for (const RedactArea& area : redactAreas) paintCover(pw->page, area, argb);
             FPDFPage_GenerateContent(pw->page);
 
             // The redactor removed the marks it applied, so they no longer hold a
@@ -1620,8 +1378,8 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         }
 
         std::vector<FPDF_PAGEOBJECT> paintedCovers;
-        int32_t rc = objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core,
-                                         pw->pageIndex, &paintedCovers);
+        int32_t rc =
+            objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, &paintedCovers);
         FPDFText_ClosePage(tp);
 
         if (rc != JPDFIUM_OK) {
