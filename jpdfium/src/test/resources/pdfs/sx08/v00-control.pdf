@@ -1,0 +1,36 @@
+%PDF-1.5
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R  >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R] >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 41 >>
+stream
+BT /F1 12 Tf 72 720 Td (HelloBody) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Text /Rect [100 700 120 720] /Contents (note) /Open true >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000059 00000 n 
+0000000116 00000 n 
+0000000258 00000 n 
+0000000328 00000 n 
+0000000418 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+519
+%%EOF
