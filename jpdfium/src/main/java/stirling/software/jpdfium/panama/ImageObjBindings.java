@@ -27,10 +27,22 @@ public final class ImageObjBindings {
     }
 
     /**
-     * Layout of FPDF_IMAGEOBJ_METADATA struct:
-     * { unsigned int width, height, bits_per_pixel; int colorspace; int marked_content_id; }
-     * Note: float horizontal_dpi, vertical_dpi also present in newer versions.
-     * Total size is padded to 32 bytes to be safe.
+     * Layout of FPDF_IMAGEOBJ_METADATA <em>as shipped in this project's
+     * bundled PDFium headers</em> (the same headers the native bridge
+     * compiles against, e.g. {@code meta.bits_per_pixel} in
+     * {@code jpdfium_color.cpp}): width, height, horizontal/vertical DPI,
+     * bits-per-pixel, colorspace, marked-content-id, padding.
+     *
+     * <p>Note upstream PDFium's current {@code fpdf_edit.h} inserts
+     * {@code bits_per_component} before {@code bits_per_pixel}; the bundled
+     * build predates that field. Verified empirically against the bundled
+     * natives: offset 16 carries bits-per-pixel (24 for DeviceRGB/8 and,
+     * in this build, also for DeviceCMYK/8), offset 20 the colorspace
+     * code, offset 24 the marked-content id (-1 when absent). If the
+     * bundled PDFium is ever upgraded past the upstream layout change,
+     * this layout must gain the {@code bits_per_component} slot (and every
+     * reader's offsets shift by 4). There is no bits-per-component value
+     * available from this build's metadata.
      */
     public static final StructLayout IMAGE_METADATA_LAYOUT = MemoryLayout.structLayout(
             JAVA_INT.withName("width"),
