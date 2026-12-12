@@ -211,6 +211,13 @@ final class NativeDownloader {
         }
     }
 
+    // Caps for reading a candidate natives jar in isUsableJar: the jar itself is already size-capped on
+    // download, but its entries inflate, so the manifest is read counted and payload hashing stops past a
+    // generous bound (real bundles carry a handful of libraries of tens of megabytes).
+    static final long MAX_MANIFEST_BYTES = 1L << 20;
+    static final long MAX_PAYLOAD_BYTES = 512L << 20;
+    static final int MAX_PAYLOAD_ENTRIES = 10_000;
+
     /**
      * True when the file opens as a zip holding this platform's manifest with
      * intact payloads. Structure and names alone are not enough: a cached file
@@ -241,15 +248,18 @@ final class NativeDownloader {
                     names.add(shortName.endsWith(".xz")
                             ? shortName.substring(0, shortName.length() - 3)
                             : shortName);
+                    if (names.size() > MAX_PAYLOAD_ENTRIES) return false;
                 }
             }
             var shaEntry = zip.getEntry(prefix + "native-libs.sha256");
             if (shaEntry == null) return true;
             Map<String, String> hashes;
+            byte[] manifestBytes;
             try (InputStream in = zip.getInputStream(shaEntry)) {
-                hashes = NativeCache.parseChecksums(
-                        new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                manifestBytes = in.readNBytes((int) (MAX_MANIFEST_BYTES + 1));
             }
+            if (manifestBytes.length > MAX_MANIFEST_BYTES) return false;
+            hashes = NativeCache.parseChecksums(new String(manifestBytes, StandardCharsets.UTF_8));
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[8192];
             for (String shortName : names) {
@@ -265,8 +275,13 @@ final class NativeDownloader {
                 sha.reset();
                 try (InputStream raw = zip.getInputStream(payload);
                         InputStream in = packed ? new XZInputStream(raw) : raw) {
+                    long hashed = 0;
                     int n;
-                    while ((n = in.read(buf)) != -1) sha.update(buf, 0, n);
+                    while ((n = in.read(buf)) != -1) {
+                        hashed += n;
+                        if (hashed > MAX_PAYLOAD_BYTES) return false;
+                        sha.update(buf, 0, n);
+                    }
                 }
                 if (!HexFormat.of().formatHex(sha.digest()).equalsIgnoreCase(expected)) {
                     return false;

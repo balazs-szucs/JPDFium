@@ -358,6 +358,57 @@ class NativeDownloaderTest {
         zip.closeEntry();
     }
 
+    @Test
+    void aJarWhoseChecksumManifestInflatesPastTheCapIsNotUsable() throws IOException {
+        byte[] payload = {0x7F, 0x45, 0x4C, 0x46};
+        String padding = "#" + "x".repeat(2 << 20) + "\n";
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bos, StandardCharsets.UTF_8)) {
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.txt", "libtest.so\n");
+            // The valid hash line still parses (comment lines are skipped), so without the cap this jar
+            // verifies; the manifest merely inflates past any sane bound for a handful of libraries.
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.sha256",
+                    sha256Hex(payload) + "  libtest.so\n" + padding);
+            addEntry(zip, "natives/" + PLATFORM + "/libtest.so", payload);
+        }
+        Path jar = tempDir.resolve("padded-manifest.jar");
+        Files.write(jar, bos.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(jar, PLATFORM),
+                "a checksum manifest over the cap must not be read whole");
+    }
+
+    @Test
+    void aJarWhosePayloadInflatesPastTheCapIsNotUsable() throws IOException {
+        // One megabyte past the 512 MB payload cap isUsableJar enforces while hashing
+        long inflated = (512L << 20) + (1L << 20);
+        MessageDigest sha = null;
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try {
+            sha = MessageDigest.getInstance("SHA-256");
+            try (XZOutputStream xz = new XZOutputStream(packed, new LZMA2Options(6))) {
+                byte[] zeros = new byte[1 << 20];
+                for (long done = 0; done < inflated; done += zeros.length) {
+                    xz.write(zeros);
+                    sha.update(zeros);
+                }
+            }
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : sha.digest()) hex.append(String.format("%02x", b));
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bos, StandardCharsets.UTF_8)) {
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.txt", "libtest.so\n");
+            addEntry(zip, "natives/" + PLATFORM + "/native-libs.sha256", hex + "  libtest.so\n");
+            addEntry(zip, "natives/" + PLATFORM + "/libtest.so.xz", packed.toByteArray());
+        }
+        Path jar = tempDir.resolve("huge-payload.jar");
+        Files.write(jar, bos.toByteArray());
+        assertFalse(NativeDownloader.isUsableJar(jar, PLATFORM),
+                "hashing must stop past the payload cap instead of decompressing without bound");
+    }
+
     private static String readManifest(Path jar) throws IOException {
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             var entry = zip.getEntry("natives/" + PLATFORM + "/native-libs.txt");
