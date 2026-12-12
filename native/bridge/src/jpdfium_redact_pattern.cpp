@@ -22,6 +22,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -36,6 +37,7 @@
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
+#include "jpdfium_rust.h"
 
 #ifdef JPDFIUM_HAS_PCRE2
 #define PCRE2_CODE_UNIT_WIDTH 32
@@ -46,7 +48,7 @@
 #include <graphemebreak.h>
 #endif
 
-#ifdef JPDFIUM_HAS_HARFBUZZ
+#if defined(JPDFIUM_HAS_HARFBUZZ) && !defined(JPDFIUM_HAS_RUST_HARFBUZZ)
 #include <hb.h>
 #endif
 
@@ -150,7 +152,7 @@ bool compilePcre2(const std::u32string& pattern, bool caseless, Pcre2Pattern& ou
     pcre2_set_match_limit(mctx, kPcre2MatchLimit);
     pcre2_set_depth_limit(mctx, kPcre2DepthLimit);
     // JIT stack 32KB initial / 512KB max; freed by the Pcre2Pattern destructor.
-    pcre2_jit_stack* jst = pcre2_jit_stack_create(32 * 1024, 512 * 1024, nullptr);
+    pcre2_jit_stack* jst = pcre2_jit_stack_create(32ull * 1024, 512ull * 1024, nullptr);
     if (jst) pcre2_jit_stack_assign(mctx, nullptr, jst);
     out.code = code;
     out.md = md;
@@ -178,6 +180,13 @@ static constexpr double kInkDpi = 200.0;
 static constexpr double kMaxInkPixels = 16.0e6;
 static constexpr double kMinCoverWidthEm = 0.1;
 static constexpr double kFallbackEm = 10.0;  // pt, for chars with no derivable size
+// PDFium gives a glyph with no outline a box one font unit thick; the thinnest inked glyph (a hyphen, a rule) is tens of units.
+static constexpr double kOutlineLessThicknessEm = 0.002;
+// The band a cover spans around the baseline where it is not fitted to glyph boxes: over an outline-less glyph, and across a rotated match's quad. It reaches into the ink of every glyph on the line, and stays short of the baselines above and below at any leading of 1em or more.
+static constexpr double kBaselineBandBelowEm = 0.25;
+static constexpr double kBaselineBandAboveEm = 0.75;
+// How far past the glyph origin a cover reaches: the redactor hit-tests with strict inequalities, and its origin and PDFium's text-page origin are computed in float along different paths.
+static constexpr double kOriginMarginEm = 0.01;
 
 // Font size of a character in page space, or 0 when it cannot be derived:
 // generated chars (the spaces and line breaks PDFium inserts) have no text
@@ -359,8 +368,154 @@ static void growToInk(double l, double r, double em, double* bottom, double* top
     *bottom = std::min(*bottom, t_ink.boxTop - newBot / t_ink.scale);
 }
 
-bool matchCharBox(FPDF_TEXTPAGE textPage, int index, double* l, double* r, double* b, double* t) {
+// A glyph the font has no outline for: a font program cut short of the glyph ids its content stream uses. It paints nothing but still extracts, and the redactor's glyph box for it is the single point at its origin, which a cover removes only when that point lies strictly inside it. The cover therefore contains the origin with a margin. Whitespace is left alone: it is blank in every font, and widening its box would change covers over ordinary phrases. On upright text PDFium's box for such a glyph is its advance cell, one font unit tall, so the next glyph's cell starts exactly where it ends. The cover stops a margin short of that edge: on the edge, whether the neighbour counts as touched turns on float rounding that differs before and after the rewrite, and the survivor audit then reports the page incomplete. It also spans a band around the baseline so the painted cover sits on the line. Other orientations only grow the box, since which side of it is the advance is not known.
+static void coverOutlineLessGlyph(FPDF_TEXTPAGE textPage, int index, double* l, double* r,
+                                  double* b, double* t) {
+    unsigned int u = FPDFText_GetUnicode(textPage, index);
+    if (u == ' ' || u == 0xA0 || u == '\t' || u == '\r' || u == '\n') return;
+    FS_MATRIX m;
+    double em = charEm(textPage, index, &m);
+    double ox, oy;
+    if (em <= 0 || !FPDFText_GetCharOrigin(textPage, index, &ox, &oy)) return;
+    double thin = kOutlineLessThicknessEm * em;
+    double margin = kOriginMarginEm * em;
+    // NOLINTBEGIN(clang-analyzer-core.UndefinedBinaryOperatorResult)
+    bool upright =
+        m.d > 0 && std::fabs(m.b) <= 0.01f * std::fabs(m.a) && std::fabs(m.c) <= 0.01f * m.d;
+    // NOLINTEND(clang-analyzer-core.UndefinedBinaryOperatorResult)
+    if (upright && m.a > 0) {
+        if (*t - *b >= thin) return;
+        *l = ox - margin;
+        *r = std::max(*r - margin, ox + margin);
+        *b = oy - kBaselineBandBelowEm * em;
+        *t = oy + kBaselineBandAboveEm * em;
+        return;
+    }
+    if (std::min(*r - *l, *t - *b) >= thin) return;
+    *l = std::min(*l, ox - margin);
+    *r = std::max(*r, ox + margin);
+    *b = std::min(*b, oy - margin);
+    *t = std::max(*t, oy + margin);
+}
+
+bool outlineAwareCharBox(FPDF_TEXTPAGE textPage, int index, double* l, double* r, double* b,
+                         double* t) {
     if (!FPDFText_GetCharBox(textPage, index, l, r, b, t)) return false;
+    coverOutlineLessGlyph(textPage, index, l, r, b, t);
+    return true;
+}
+
+namespace {
+// One baseline in page space: an origin on it, the unit writing direction u, and the unit direction v glyphs rise along (not perpendicular to u on skewed text).
+struct BaselineFrame {
+    double ox = 0, oy = 0, ux = 0, uy = 0, vx = 0, vy = 0;
+
+    // (s, t) of a page point: s along the baseline, t up from it.
+    bool locate(double px, double py, double* s, double* t) const {
+        double det = ux * vy - uy * vx;
+        if (std::fabs(det) < 1e-9) return false;
+        double dx = px - ox, dy = py - oy;
+        *s = (dx * vy - dy * vx) / det;
+        *t = (ux * dy - uy * dx) / det;
+        return true;
+    }
+
+    void point(double s, double t, float* x, float* y) const {
+        *x = static_cast<float>(ox + s * ux + t * vx);
+        *y = static_cast<float>(oy + s * uy + t * vy);
+    }
+};
+
+bool charFrame(FPDF_TEXTPAGE tp, int ci, BaselineFrame* f) {
+    FS_MATRIX m;
+    if (!FPDFText_GetMatrix(tp, ci, &m) || !FPDFText_GetCharOrigin(tp, ci, &f->ox, &f->oy))
+        return false;
+    double nu = std::hypot(static_cast<double>(m.a), static_cast<double>(m.b));
+    double nv = std::hypot(static_cast<double>(m.c), static_cast<double>(m.d));
+    if (nu <= 0 || nv <= 0) return false;
+    f->ux = m.a / nu;
+    f->uy = m.b / nu;
+    f->vx = m.c / nv;
+    f->vy = m.d / nv;
+    return true;
+}
+
+// How far char `ci`, at (s, t) in `f`, reaches along the baseline: to the next char's origin when that char carries on along the same baseline, else to the far side of its glyph box.
+double advanceAlong(FPDF_TEXTPAGE tp, int ci, const BaselineFrame& f, double s, double t,
+                    double em) {
+    int next = ci + 1;
+    double nx, ny, ns, nt;
+    if (next < FPDFText_CountChars(tp) && FPDFText_IsGenerated(tp, next) != 1 &&
+        FPDFText_GetCharOrigin(tp, next, &nx, &ny) && f.locate(nx, ny, &ns, &nt) &&
+        std::fabs(nt - t) <= 0.1 * em && ns > s && ns - s <= 2 * em) {
+        return ns - s;
+    }
+    double l, r, b, top;
+    double reach = s;
+    if (FPDFText_GetCharBox(tp, ci, &l, &r, &b, &top)) {
+        const double xs[4] = {l, r, l, r};
+        const double ys[4] = {b, b, top, top};
+        for (int k = 0; k < 4; ++k) {
+            double cs, ct;
+            if (f.locate(xs[k], ys[k], &cs, &ct)) reach = std::max(reach, cs);
+        }
+    }
+    return reach - s;
+}
+}  // namespace
+
+// On rotated, mirrored or skewed text a match's bbox also spans the corners around the tilted word, where the neighbouring glyphs sit, and the redactor removes every glyph a mark touches; the quad is the word's own cell instead. It runs along the baseline from just before the first origin (so an outline-less glyph, a point there, is inside) to just short of where the next glyph starts, across the baseline band. Upright text is left to its bbox, which is already exact there, and so is a match that does not lie on one baseline.
+void orientMatchQuads(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matches) {
+    for (TextMatch& m : matches) {
+        m.hasQuad = false;
+        BaselineFrame frame;
+        bool started = false;
+        bool oneBaseline = true;
+        double em = 0, lo = 0, hi = 0;
+        for (int ci : m.charIndices) {
+            if (FPDFText_IsGenerated(tp, ci) == 1) continue;
+            BaselineFrame cf;
+            double cem = charEm(tp, ci, nullptr);
+            if (cem <= 0 || !charFrame(tp, ci, &cf)) {
+                oneBaseline = false;
+                break;
+            }
+            if (!started) {
+                frame = cf;
+                started = true;
+            } else if (std::fabs(cf.ux - frame.ux) > 0.01 || std::fabs(cf.uy - frame.uy) > 0.01 ||
+                       std::fabs(cf.vx - frame.vx) > 0.01 || std::fabs(cf.vy - frame.vy) > 0.01) {
+                oneBaseline = false;
+                break;
+            }
+            double s, t;
+            if (!frame.locate(cf.ox, cf.oy, &s, &t) || std::fabs(t) > 0.1 * cem) {
+                oneBaseline = false;
+                break;
+            }
+            em = std::max(em, cem);
+            lo = std::min(lo, s);
+            hi = std::max(hi, s + advanceAlong(tp, ci, frame, s, t, cem));
+        }
+        if (!started || !oneBaseline) continue;
+        bool upright = frame.ux > 0 && frame.vy > 0 && std::fabs(frame.uy) <= 0.01 &&
+                       std::fabs(frame.vx) <= 0.01;
+        if (upright) continue;
+        double margin = kOriginMarginEm * em;
+        double s0 = lo - margin;
+        double s1 = std::max(hi - margin, lo + margin);
+        double below = -kBaselineBandBelowEm * em;
+        double above = kBaselineBandAboveEm * em;
+        frame.point(s0, above, &m.quad.x1, &m.quad.y1);
+        frame.point(s1, above, &m.quad.x2, &m.quad.y2);
+        frame.point(s0, below, &m.quad.x3, &m.quad.y3);
+        frame.point(s1, below, &m.quad.x4, &m.quad.y4);
+        m.hasQuad = true;
+    }
+}
+
+bool matchCharBox(FPDF_TEXTPAGE textPage, int index, double* l, double* r, double* b, double* t) {
+    if (!outlineAwareCharBox(textPage, index, l, r, b, t)) return false;
     // A redaction removes a char only when the box overlaps its glyph box, and a
     // zero-width one (a combining mark, OCR text with no advance) on the edge of
     // the box only touches it. A box over it alone would have no area.
@@ -604,6 +759,18 @@ static void appendMatchChars(CharBoxCache& chars, const std::vector<int>& idxMap
     for (int k = start; k < start + len && k < static_cast<int>(idxMap.size()); ++k) {
         int ci = idxMap[k];
         if (ci == lastCi) continue;  // NFKC expansion maps several buffer units to one char
+        if (lastCi >= 0) {
+            for (int skipped = lastCi + 1; skipped < ci; ++skipped) {
+                if (!isLineEndHyphen(textPage, skipped, FPDFText_GetUnicode(textPage, skipped)))
+                    continue;
+                double l, r, b, t;
+                tm.charIndices.push_back(skipped);
+                if (matchCharBox(textPage, skipped, &l, &r, &b, &t)) {
+                    lastRight = r;
+                    addCharBox(textPage, skipped, bounds, &l, &r, &b, &t);
+                }
+            }
+        }
         lastCi = ci;
         if (isLineBreak(FPDFText_GetUnicode(textPage, ci))) {
             flush();
@@ -630,7 +797,7 @@ static void appendMatchChars(CharBoxCache& chars, const std::vector<int>& idxMap
 #ifdef JPDFIUM_HAS_PCRE2
 // Run a compiled PCRE2 pattern over the search buffer -> TextMatch vector.
 // Non-overlapping matches (same iteration model as wsregex_iterator).
-static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
+static bool collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
                                 const std::vector<int>& idxMap, const Pcre2Pattern& pc,
                                 float padding, std::vector<TextMatch>& out) {
     size_t offset = 0;
@@ -638,7 +805,7 @@ static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
         int rc = pcre2_match(pc.code, reinterpret_cast<PCRE2_SPTR>(text.data()), text.size(),
                              offset, 0, pc.md, pc.mctx);
         if (rc == PCRE2_ERROR_NOMATCH) break;
-        if (rc < 0) break;  // error (limit exceeded): report what matched so far
+        if (rc < 0) return false;  // limit/other error: partial matches are not a complete scan
         PCRE2_SIZE* ov = pcre2_get_ovector_pointer(pc.md);
         PCRE2_SIZE start = ov[0];
         PCRE2_SIZE end = ov[1];
@@ -651,13 +818,14 @@ static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
                          padding, out);
         offset = end;
     }
+    return true;
 }
 
-void collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
+bool collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
                          const std::vector<int>& idxMap, const Pcre2Pattern& pc, float padding,
                          std::vector<TextMatch>& out) {
     CharBoxCache chars(textPage);
-    collectPcre2Matches(chars, text, idxMap, pc, padding, out);
+    return collectPcre2Matches(chars, text, idxMap, pc, padding, out);
 }
 
 // Must stay in sync with FastKeywordIndex.isKeywordSpace(), the prefilter that
@@ -716,14 +884,14 @@ static bool buildLiteralAlternation(const char** words, int32_t wordCount, bool 
     std::u32string body;
     for (const auto& esc : escaped) {
         body += esc;
-        body += U"|";
+        body += U'|';
     }
     body.pop_back();  // trailing '|'
     pattern.clear();
     if (wholeWord) pattern += U"\\b";
     pattern += U"(?:";
     pattern += body;
-    pattern += U")";
+    pattern += U')';
     if (wholeWord) pattern += U"\\b";
     return true;
 }
@@ -733,7 +901,7 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                       bool wholeWord, bool caseSensitive, bool useRegex, float padding,
                       std::vector<TextMatch>& matches,
                       std::vector<Pcre2Pattern>* outCompiledPatterns, int& rejectedPatterns,
-                      int& compiledCount) {
+                      int& compiledCount, int& matchLimitErrors) {
     CharBoxCache chars(tp);
     uint64_t sig = computePatternSignature(words, wordCount, wholeWord, caseSensitive, useRegex);
     std::string key = buildCanonicalKey(words, wordCount, wholeWord, caseSensitive, useRegex);
@@ -778,7 +946,10 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                 int rc = pcre2_match(pc.code, reinterpret_cast<PCRE2_SPTR>(wtext.data()),
                                      wtext.size(), offset, 0, pc.md, pc.mctx);
                 if (rc == PCRE2_ERROR_NOMATCH) break;
-                if (rc < 0) break;
+                if (rc < 0) {
+                    ++matchLimitErrors;
+                    break;
+                }
                 PCRE2_SIZE* ov = pcre2_get_ovector_pointer(pc.md);
                 PCRE2_SIZE start = ov[0];
                 PCRE2_SIZE end = ov[1];
@@ -800,7 +971,8 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                 Pcre2Pattern pc;
                 if (createPatternFromCode(cached->codes[wi], cached->jst, pc)) {
                     compiledCount++;
-                    collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches);
+                    if (!collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches))
+                        ++matchLimitErrors;
                     if (outCompiledPatterns) outCompiledPatterns->push_back(std::move(pc));
                 } else {
                     // Wrapper allocation (match data/context) failed under
@@ -835,7 +1007,8 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                     pc.jst = sharedJst;
                     pcre2_jit_stack_assign(pc.mctx, nullptr, sharedJst);
                 }
-                collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches);
+                if (!collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches))
+                    ++matchLimitErrors;
                 if (cache) {
                     newCodes.push_back(pc.code);
                     if (!sharedJst && pc.jst) sharedJst = pc.jst;
@@ -936,6 +1109,43 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
     std::unordered_map<FPDF_PAGEOBJECT, ShapeRun> runs;
     std::vector<FPDF_PAGEOBJECT> ordered;
 
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    // Per-font cache: the embedded program plus the Rust shaping session that borrows it. The session is destroyed before the cache goes out of scope.
+    struct SessionDeleter {
+        void operator()(void* session) const {
+            if (session) jpdfium_rust_shape_session_destroy(session);
+        }
+    };
+    struct FontEntry {
+        std::vector<uint8_t> data;
+        std::unique_ptr<void, SessionDeleter> session;
+    };
+    std::unordered_map<uintptr_t, FontEntry> fontCache;
+
+    auto loadFontEntry = [&](FPDF_PAGEOBJECT textObj) -> FontEntry* {
+        FPDF_FONT f = FPDFTextObj_GetFont(textObj);
+        if (!f) return nullptr;
+        auto it = fontCache.find(reinterpret_cast<uintptr_t>(f));
+        if (it != fontCache.end()) return it->second.data.empty() ? nullptr : &it->second;
+        size_t buflen = 0;
+        if (!FPDFFont_GetFontData(f, nullptr, 0, &buflen) || buflen == 0) {
+            fontCache[reinterpret_cast<uintptr_t>(f)] = {};
+            return nullptr;
+        }
+        std::vector<uint8_t> fontData(buflen);
+        size_t actual = 0;
+        if (!FPDFFont_GetFontData(f, fontData.data(), buflen, &actual) || actual == 0) {
+            fontCache[reinterpret_cast<uintptr_t>(f)] = {};
+            return nullptr;
+        }
+        fontData.resize(actual);
+        auto& entry = fontCache[reinterpret_cast<uintptr_t>(f)];
+        entry.data = std::move(fontData);
+        entry.session.reset(jpdfium_rust_shape_session_create(
+            entry.data.data(), static_cast<int64_t>(entry.data.size())));
+        return &entry;
+    };
+#else
     // Shape font cache: FPDF_FONT pointer -> hb_font (owns its face).
     struct HbFont {
         hb_font_t* font = nullptr;
@@ -959,8 +1169,9 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             hbCache[reinterpret_cast<uintptr_t>(f)] = {nullptr, nullptr};
             return nullptr;
         }
+        // DUPLICATE, not READONLY: HarfBuzz keeps the bytes, and fontData dies with this function - a reading blob against freed memory crashed the shaping path on Windows.
         hb_blob_t* blob = hb_blob_create(reinterpret_cast<const char*>(fontData.data()),
-                                         static_cast<unsigned>(actual), HB_MEMORY_MODE_READONLY,
+                                         static_cast<unsigned>(actual), HB_MEMORY_MODE_DUPLICATE,
                                          nullptr, nullptr);
         if (!blob) return nullptr;
         hb_face_t* face = hb_face_create(blob, 0);
@@ -970,6 +1181,7 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         hbCache[reinterpret_cast<uintptr_t>(f)] = HbFont{hf, face};
         return hf;
     };
+#endif
 
     // Which objects do the matches touch?
     std::unordered_set<FPDF_PAGEOBJECT> touched;
@@ -992,15 +1204,29 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
 
     for (FPDF_PAGEOBJECT o : ordered) {
         ShapeRun& run = runs[o];
+        if (run.chars.empty()) continue;
+
+        std::vector<uint32_t> cps;
+        cps.reserve(run.chars.size());
+        for (int ci : run.chars) cps.push_back(FPDFText_GetUnicode(tp, ci));
+
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+        FontEntry* fontEntry = loadFontEntry(o);
+        if (!fontEntry || !fontEntry->session) continue;
+        std::vector<int> clusterStart(cps.size(), 0);
+        if (jpdfium_rust_shape_session_clusters(
+                fontEntry->session.get(), cps.data(), static_cast<int32_t>(cps.size()),
+                clusterStart.data(), static_cast<int32_t>(clusterStart.size())) < 0) {
+            continue;
+        }
+        run.clusterOf = std::move(clusterStart);
+#else
         hb_font_t* hf = shapeFont(o);
-        if (!hf || run.chars.empty()) continue;
+        if (!hf) continue;
 
         hb_buffer_t* buf = hb_buffer_create();
         hb_buffer_set_direction(buf, HB_DIRECTION_LTR);
         hb_buffer_set_cluster_level(buf, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
-        std::vector<uint32_t> cps;
-        cps.reserve(run.chars.size());
-        for (int ci : run.chars) cps.push_back(FPDFText_GetUnicode(tp, ci));
         hb_buffer_add_utf32(buf, cps.data(), static_cast<int>(cps.size()), 0,
                             static_cast<int>(cps.size()));
         hb_shape(hf, buf, nullptr, 0);
@@ -1020,6 +1246,7 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         }
         run.clusterOf = std::move(clusterStart);
         hb_buffer_destroy(buf);
+#endif
     }
 
     // Extend every match span to full clusters within each object.
@@ -1037,6 +1264,7 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             if (!lastPos.count(o) || pos > lastPos[o]) lastPos[o] = pos;
         }
         bool extended = false;
+        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
         for (auto& [o, fp] : firstPos) {
             const ShapeRun& run = runs[o];
             int lp = lastPos[o];
@@ -1129,10 +1357,13 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
         }
     }
 
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+#else
     for (auto& [k, e] : hbCache) {
         if (e.font) hb_font_destroy(e.font);
         if (e.face) hb_face_destroy(e.face);
     }
+#endif
 }
 #endif
 
