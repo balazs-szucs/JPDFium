@@ -203,6 +203,33 @@ class PdfRepairTest {
         assertNotNull(result);
     }
 
+    /** Catalog-less rebuilds must not be reported usable. */
+    @Test
+    void repairResultWhoseBytesCannotBeOpenedIsNotUsable() {
+        byte[] catalogless = ("""
+                %PDF-1.4
+                2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+                3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj
+                xref
+                0 4
+                0000000000 65535 f\s
+                0000000000 65535 f\s
+                0000000009 00000 n\s
+                0000000058 00000 n\s
+                trailer<</Size 4/Root 1 0 R>>
+                startxref
+                115
+                %%EOF""")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        RepairResult result = PdfRepair.builder()
+                .input(catalogless)
+                .all()
+                .build()
+                .execute();
+        assertFalse(result.isUsable(),
+                "unopenable repair output must not be usable, got " + result.status());
+    }
+
     @Test
     void executeResultIsUsable() {
         RepairResult result = PdfRepair.builder()

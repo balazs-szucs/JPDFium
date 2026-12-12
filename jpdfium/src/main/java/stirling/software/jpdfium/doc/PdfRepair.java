@@ -1,6 +1,7 @@
 package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
+import stirling.software.jpdfium.exception.PdfPasswordException;
 import stirling.software.jpdfium.panama.RepairLib;
 
 import java.io.IOException;
@@ -155,10 +156,10 @@ public final class PdfRepair {
             }
         }
 
-        RepairResult coreResult = RepairLib.repair(current, flags);
+        RepairResult coreResult = validated(RepairLib.repair(current, flags));
 
         if (usePdfioFallback && !coreResult.isUsable()) {
-            RepairResult pdfioResult = RepairLib.pdfioRepair(current);
+            RepairResult pdfioResult = validated(RepairLib.pdfioRepair(current));
             if (pdfioResult.isUsable()) {
                 coreResult = pdfioResult;
             }
@@ -167,7 +168,7 @@ public final class PdfRepair {
         // Final fallback: Rust/lopdf tolerant XRef rebuild.
         // Only attempted when all C-based strategies have failed and the option is enabled.
         if (useLopdfFallback && !coreResult.isUsable()) {
-            RepairResult rustResult = RepairLib.rustRepair(current);
+            RepairResult rustResult = validated(RepairLib.rustRepair(current));
             if (rustResult.isUsable()) {
                 coreResult = rustResult;
             }
@@ -192,6 +193,25 @@ public final class PdfRepair {
         }
 
         return coreResult;
+    }
+
+    /** Downgrade FIXED/PARTIAL bytes no parser can open; password output keeps native status. */
+    private static RepairResult validated(RepairResult result) {
+        if (!result.isUsable() || result.status() == RepairResult.Status.CLEAN) {
+            return result;
+        }
+        try {
+            PdfDocument probe = PdfDocument.open(result.repairedPdf());
+            try {
+                return result;
+            } finally {
+                probe.close();
+            }
+        } catch (PdfPasswordException e) {
+            return result;
+        } catch (RuntimeException e) {
+            return new RepairResult(RepairResult.Status.FAILED, null, result.diagnosticJson());
+        }
     }
 
     /**
