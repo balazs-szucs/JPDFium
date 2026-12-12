@@ -2,7 +2,12 @@ package stirling.software.jpdfium.text;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
 
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,6 +36,8 @@ import java.util.List;
  */
 public final class PdfTextExtractor {
 
+    private static final int PACKED_RECORD_BYTES = 32;
+
     private PdfTextExtractor() {}
 
     /**
@@ -42,8 +49,10 @@ public final class PdfTextExtractor {
      */
     public static PageText extractPage(PdfDocument doc, int pageIndex) {
         try (PdfPage page = doc.page(pageIndex)) {
-            String json = page.extractTextJson();
-            List<TextChar> chars = parseCharsJson(json);
+            byte[] packed = page.extractTextCharsPacked();
+            List<TextChar> chars = packed != null
+                    ? parseCharsPacked(packed)
+                    : parseCharsJson(page.extractTextJson());
             List<TextLine> lines = buildLines(chars);
             return new PageText(pageIndex, lines, chars);
         }
@@ -61,6 +70,23 @@ public final class PdfTextExtractor {
             results.add(extractPage(doc, i));
         }
         return results;
+    }
+
+    /**
+     * Extracts every page, then strips running heads/feet (repeated
+     * header/footer furniture) via {@link RunningHeadDetector}. Opt-in only:
+     * {@link #extractAll} remains faithful and never removes lines. Page size
+     * is taken from page 0, so this assumes a uniform page size.
+     */
+    public static List<PageText> extractAllWithoutRunningHeads(PdfDocument doc) {
+        List<PageText> pages = extractAll(doc);
+        if (pages.size() < 2) return pages;
+        try (PdfPage first = doc.page(0)) {
+            var size = first.size();
+            return RunningHeadDetector.strip(pages, size.width(), size.height());
+        } catch (RuntimeException _) {
+            return pages;
+        }
     }
 
     /**
@@ -85,6 +111,52 @@ public final class PdfTextExtractor {
      * handed to {@code Integer.parseInt}/{@code Float.parseFloat} as substrings.
      * Malformed objects are skipped wholesale.
      */
+    static List<TextChar> parseCharsPacked(byte[] packed) {
+        try {
+            return decodeCharsPacked(packed);
+        } catch (BufferUnderflowException | IllegalArgumentException | IndexOutOfBoundsException e) {
+            throw new JPDFiumException("malformed packed text characters", e);
+        }
+    }
+
+    private static List<TextChar> decodeCharsPacked(byte[] packed) {
+        ByteBuffer buf = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
+        int count = buf.getInt();
+        int fontCount = buf.getInt();
+        int recordsStart = buf.position();
+        long recordsEnd = recordsStart + (long) count * PACKED_RECORD_BYTES;
+        if (count < 0 || fontCount < 0 || recordsEnd > packed.length) {
+            throw new IllegalArgumentException("counts exceed the buffer");
+        }
+        buf.position((int) recordsEnd);
+        String[] fonts = new String[fontCount];
+        for (int f = 0; f < fontCount; f++) {
+            int len = buf.getInt();
+            if (len < 0 || len > buf.remaining()) {
+                throw new IllegalArgumentException("font name exceeds the buffer");
+            }
+            fonts[f] = new String(packed, buf.position(), len, StandardCharsets.UTF_8);
+            buf.position(buf.position() + len);
+        }
+        buf.position(recordsStart);
+        List<TextChar> chars = new ArrayList<>(count);
+        for (int c = 0; c < count; c++) {
+            int index = buf.getInt();
+            int unicode = buf.getInt();
+            float x = buf.getFloat();
+            float y = buf.getFloat();
+            float w = buf.getFloat();
+            float h = buf.getFloat();
+            float size = buf.getFloat();
+            int fontId = buf.getInt();
+            if (fontId < 0 || fontId >= fontCount) {
+                throw new IllegalArgumentException("font id " + fontId + " out of range");
+            }
+            chars.add(new TextChar(index, unicode, x, y, w, h, fonts[fontId], size));
+        }
+        return chars;
+    }
+
     static List<TextChar> parseCharsJson(String json) {
         if (json == null || json.isEmpty() || "[]".equals(json)) return new ArrayList<>();
         final int jsonLength = json.length();
@@ -188,32 +260,42 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
-        try {
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
+        // The bridge can emit scientific notation, and "-0.x" lost its sign
+        // via parseIntFast("-0") == 0. Exponents go to Float.parseFloat.
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                try {
+                    return Float.parseFloat(s.substring(start, end));
+                } catch (NumberFormatException _) {
+                    return 0.0f;
                 }
             }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            int intPart = parseIntFast(s, start, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            return intPart >= 0 ? intPart + frac : intPart - frac;
-        } catch (NumberFormatException | IndexOutOfBoundsException | NullPointerException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
+        }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
             }
         }
+        double frac = (double) fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = (double) intPart + frac;
+        return (float) (negative ? -value : value);
     }
 
     private static int endOfQuoted(String json, int from) {
@@ -256,62 +338,173 @@ public final class PdfTextExtractor {
         return json.substring(start, end);
     }
 
+    /** A char carries usable geometry only with a real glyph box */
+    private static boolean hasBox(TextChar c) {
+        return c.width() > 0 && c.height() > 0
+                && c.height() >= 0.05f * Math.max(c.fontSize(), 1f);
+    }
+
+    private static float centerX(TextChar c) { return c.x() + c.width() * 0.5f; }
+    private static float centerY(TextChar c) { return c.y() + c.height() * 0.5f; }
+
+    /** Box thickness projected onto the perpendicular of unit dir (dx,dy) */
+    private static float perpExtent(TextChar c, float dx, float dy) {
+        return c.width() * Math.abs(dy) + c.height() * Math.abs(dx);
+    }
+
+    /** Half the box extent along unit dir (dx,dy), from its center */
+    private static float halfAlong(TextChar c, float dx, float dy) {
+        return (c.width() * Math.abs(dx) + c.height() * Math.abs(dy)) * 0.5f;
+    }
+
     static List<TextLine> buildLines(List<TextChar> characters) {
         if (characters.isEmpty()) return List.of();
 
         List<TextLine> lines = new ArrayList<>();
-        List<TextChar> currentLineChars = new ArrayList<>();
-        float currentLineY = characters.getFirst().y();
-        float lineThreshold = characters.getFirst().height() * 0.5f;
+        List<TextChar> current = new ArrayList<>();
+        float anchorX = 0, anchorY = 0;
+        float lastX = 0, lastY = 0;
+        float dirX = 1, dirY = 0;
+        boolean hasAnchor = false, hasDir = false;
+        float maxPerp = 0;
+        boolean sawLineBreak = false;
 
-        for (TextChar textChar : characters) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
-                lines.add(buildLine(currentLineChars));
-                currentLineChars.clear();
-                lineThreshold = textChar.height() * 0.5f;
+        for (TextChar c : characters) {
+            if (!hasBox(c)) {
+                if (c.unicode() == '\r' || c.unicode() == '\n') sawLineBreak = true;
+                current.add(c);
+                continue;
             }
-            currentLineChars.add(textChar);
-            currentLineY = textChar.y();
+            float cx = centerX(c), cy = centerY(c);
+            if (!hasAnchor) {
+                anchorX = lastX = cx;
+                anchorY = lastY = cy;
+                hasAnchor = true;
+                maxPerp = perpExtent(c, 1, 0);
+                current.add(c);
+                continue;
+            }
+            boolean join;
+            if (!hasDir) {
+                TextChar first = firstBoxed(current);
+                float grow = (float) (Math.hypot(first.width(), first.height())
+                        + Math.hypot(c.width(), c.height())) * 0.5f;
+                join = Math.abs(cx - centerX(first)) <= (first.width() + c.width()) * 0.5f + grow
+                        && Math.abs(cy - centerY(first)) <= (first.height() + c.height()) * 0.5f + grow;
+                if (join && (cx != anchorX || cy != anchorY)) {
+                    float len = (float) Math.hypot(cx - anchorX, cy - anchorY);
+                    dirX = (cx - anchorX) / len;
+                    dirY = (cy - anchorY) / len;
+                    hasDir = true;
+                }
+            } else {
+                float vx = cx - anchorX, vy = cy - anchorY;
+                float perp = Math.abs(vx * dirY - vy * dirX);
+                float along = vx * dirX + vy * dirY;
+                float cPerp = perpExtent(c, dirX, dirY);
+                float tol = Math.max(maxPerp, cPerp) * 0.5f + Math.min(maxPerp, cPerp) * 0.25f;
+                join = perp <= tol && along >= -tol;
+                if (join && sawLineBreak && perp > 0.5f) join = false;
+            }
+            sawLineBreak = false;
+            if (!join) {
+                lines.add(buildLine(current));
+                current = new ArrayList<>();
+                anchorX = lastX = cx;
+                anchorY = lastY = cy;
+                dirX = 1; dirY = 0;
+                hasDir = false;
+                maxPerp = perpExtent(c, 1, 0);
+            } else if (hasDir) {
+                if (cx != lastX || cy != lastY) {
+                    float len = (float) Math.hypot(cx - anchorX, cy - anchorY);
+                    if (len > 0) {
+                        dirX = (cx - anchorX) / len;
+                        dirY = (cy - anchorY) / len;
+                    }
+                }
+                maxPerp = Math.max(maxPerp, perpExtent(c, dirX, dirY));
+            }
+            lastX = cx;
+            lastY = cy;
+            current.add(c);
         }
 
-        lines.add(buildLine(currentLineChars));
-
+        if (!current.isEmpty()) lines.add(buildLine(current));
         return lines;
+    }
+
+    private static TextChar firstBoxed(List<TextChar> chars) {
+        for (TextChar c : chars) if (hasBox(c)) return c;
+        return chars.getFirst();
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {
         List<TextWord> words = buildWords(lineChars);
-        if (lineChars.isEmpty()) return new TextLine(words, 0f, 0f, 0f, 0f);
-        float minX = Float.POSITIVE_INFINITY;
-        float minY = Float.POSITIVE_INFINITY;
-        float maxX = Float.NEGATIVE_INFINITY;
-        float maxY = Float.NEGATIVE_INFINITY;
-        for (TextChar textChar : lineChars) {
-            float charX = textChar.x();
-            float charY = textChar.y();
-            if (charX < minX) minX = charX;
-            if (charY < minY) minY = charY;
-            float rightX = charX + textChar.width();
-            float bottomY = charY + textChar.height();
+        float[] box = bbox(lineChars);
+        return new TextLine(words, box[0], box[1], box[2], box[3]);
+    }
+
+    /** [x, y, w, h] over boxed chars only; all-zero when none carry a box */
+    private static float[] bbox(List<TextChar> chars) {
+        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+        for (TextChar c : chars) {
+            if (!hasBox(c)) continue;
+            if (c.x() < minX) minX = c.x();
+            if (c.y() < minY) minY = c.y();
+            float rightX = c.x() + c.width();
+            float bottomY = c.y() + c.height();
             if (rightX > maxX) maxX = rightX;
             if (bottomY > maxY) maxY = bottomY;
         }
-        return new TextLine(words, minX, minY, maxX - minX, maxY - minY);
+        if (minX == Float.POSITIVE_INFINITY) return new float[]{0f, 0f, 0f, 0f};
+        return new float[]{minX, minY, maxX - minX, maxY - minY};
     }
 
     private static List<TextWord> buildWords(List<TextChar> lineChars) {
         List<TextWord> words = new ArrayList<>();
         List<TextChar> currentWord = new ArrayList<>();
+        float dirX = 1, dirY = 0;
+        TextChar first = null, last = null;
+        for (TextChar c : lineChars) {
+            if (!hasBox(c)) continue;
+            if (first == null) first = c;
+            last = c;
+        }
+        if (first != null && last != null && first != last) {
+            float dx = centerX(last) - centerX(first);
+            float dy = centerY(last) - centerY(first);
+            float len = (float) Math.hypot(dx, dy);
+            if (len > 0) { dirX = dx / len; dirY = dy / len; }
+        }
 
-        for (TextChar textChar : lineChars) {
-            if (textChar.isWhitespace() || textChar.isNewline()) {
+        float maxFontSize = 0;
+        for (TextChar c : lineChars) if (hasBox(c)) maxFontSize = Math.max(maxFontSize, c.fontSize());
+
+        TextChar prev = null;
+        for (TextChar c : lineChars) {
+            if (c.isWhitespace() || c.isNewline()) {
                 if (!currentWord.isEmpty()) {
                     words.add(buildWord(currentWord));
                     currentWord = new ArrayList<>();
                 }
-            } else {
-                currentWord.add(textChar);
+                prev = null;
+                continue;
             }
+            if (prev != null && hasBox(c) && hasBox(prev) && prev.fontSize() >= 0.5f * maxFontSize) {
+                float advance = (centerX(c) - centerX(prev)) * dirX + (centerY(c) - centerY(prev)) * dirY;
+                float gap = advance - halfAlong(prev, dirX, dirY) - halfAlong(c, dirX, dirY);
+                float effSize = Math.max(prev.fontSize(), perpExtent(prev, dirX, dirY));
+                effSize = Math.max(effSize, prev.width() * Math.abs(dirX) + prev.height() * Math.abs(dirY));
+                if (gap > 0.4f * effSize
+                        && (advance > 1.05f * effSize || gap > 0.6f * advance)) {
+                    words.add(buildWord(currentWord));
+                    currentWord = new ArrayList<>();
+                }
+            }
+            currentWord.add(c);
+            if (hasBox(c)) prev = c;
         }
 
         if (!currentWord.isEmpty()) {
@@ -323,20 +516,7 @@ public final class PdfTextExtractor {
 
     private static TextWord buildWord(List<TextChar> wordChars) {
         if (wordChars.isEmpty()) return new TextWord(wordChars, 0f, 0f, 0f, 0f);
-        float minX = Float.POSITIVE_INFINITY;
-        float minY = Float.POSITIVE_INFINITY;
-        float maxX = Float.NEGATIVE_INFINITY;
-        float maxY = Float.NEGATIVE_INFINITY;
-        for (TextChar textChar : wordChars) {
-            float charX = textChar.x();
-            float charY = textChar.y();
-            if (charX < minX) minX = charX;
-            if (charY < minY) minY = charY;
-            float rightX = charX + textChar.width();
-            float bottomY = charY + textChar.height();
-            if (rightX > maxX) maxX = rightX;
-            if (bottomY > maxY) maxY = bottomY;
-        }
-        return new TextWord(wordChars, minX, minY, maxX - minX, maxY - minY);
+        float[] box = bbox(wordChars);
+        return new TextWord(wordChars, box[0], box[1], box[2], box[3]);
     }
 }

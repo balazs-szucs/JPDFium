@@ -68,8 +68,8 @@ public final class Pcre2Lib {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
                 JpdfiumLib.check(JpdfiumH.jpdfium_pcre2_match_all(patternHandle, a.allocateFrom(text), ptrSeg), "pcre2MatchAll");
                 MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr);
-                JpdfiumH.jpdfium_free_string(strPtr);
+                String result;
+                try { result = FfmHelper.readNativeString(strPtr); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
                 return result;
             }
         });

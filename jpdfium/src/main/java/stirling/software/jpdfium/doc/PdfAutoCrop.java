@@ -23,7 +23,7 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * to remove excess whitespace/margins. Supports two detection methods:
  * <ul>
  *   <li><b>Text-based</b> (fast): scans character bounding boxes via {@code FPDFText_GetCharBox}</li>
- *   <li><b>Bitmap-based</b> (comprehensive): renders at low DPI and scans for non-white pixels,
+ *   <li><b>Bitmap-based</b> (content scan): renders at low DPI and scans for non-white pixels,
  *       catching images, vectors, and text alike</li>
  * </ul>
  *
@@ -59,7 +59,7 @@ public final class PdfAutoCrop {
      */
     public static Rect detectContentBoundsText(PdfDocument doc, int pageIndex, float margin) {
         try (PdfPage page = doc.page(pageIndex)) {
-            MemorySegment rawPage = page.rawHandle();
+            MemorySegment rawPage = page.rawHandleForRead();
             MemorySegment textPage;
             try {
                 textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
@@ -153,24 +153,33 @@ public final class PdfAutoCrop {
      */
     public static Rect detectContentBoundsBitmap(PdfDocument doc, int pageIndex,
                                                   int dpi, float whiteThreshold, float margin) {
+        if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
         try (PdfPage page = doc.page(pageIndex)) {
-            MemorySegment rawPage = page.rawHandle();
+            MemorySegment rawPage = page.rawHandleForRead();
 
             // Get page dimensions in points
             float pageWidth = page.size().width();
             float pageHeight = page.size().height();
 
-            // Calculate bitmap dimensions
-            int bmpW = (int) (pageWidth * dpi / 72.0f);
-            int bmpH = (int) (pageHeight * dpi / 72.0f);
-            if (bmpW <= 0 || bmpH <= 0) return null;
+            // Calculate bitmap dimensions (floor/truncate like the native
+            // renderer, clamped to at least one pixel)
+            long lw = Math.max(1L, (long) Math.floor(pageWidth * (double) dpi / 72.0));
+            long lh = Math.max(1L, (long) Math.floor(pageHeight * (double) dpi / 72.0));
+            if (lw > Integer.MAX_VALUE || lh > Integer.MAX_VALUE
+                    || lw > 268_435_456L / lh) {
+                throw new JPDFiumException("auto-crop render too large: " + lw + "x" + lh);
+            }
+            int bmpW = (int) lw;
+            int bmpH = (int) lh;
 
             // Create bitmap (BGRx = format 4, no alpha)
             MemorySegment bitmap;
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(bmpW, bmpH, 0);
             } catch (Throwable t) { throw new JPDFiumException("FPDFBitmap_Create failed", t); }
-            if (bitmap.equals(MemorySegment.NULL)) return null;
+            if (bitmap.equals(MemorySegment.NULL)) {
+                throw new JPDFiumException("FPDFBitmap_Create failed for " + bmpW + "x" + bmpH);
+            }
 
             try {
                 // Fill white background
@@ -200,7 +209,10 @@ public final class PdfAutoCrop {
 
                 // Scan for content bounds (non-white pixels)
                 int whiteVal = (int) (whiteThreshold * 255);
-                int minX = bmpW, minY = bmpH, maxX = -1, maxY = -1;
+                int minX = bmpW;
+                int minY = bmpH;
+                int maxX = -1;
+                int maxY = -1;
 
                 // BGRx read as one 32-bit word; little-endian, since the masks assume the low byte is B.
                 ValueLayout.OfInt pixelLayout =
@@ -226,19 +238,50 @@ public final class PdfAutoCrop {
 
                 if (maxX < 0) return null; // all white / blank page
 
-                // Convert pixel coordinates back to PDF points
-                float ptsPerPixel = 72.0f / dpi;
-                float pdfLeft = minX * ptsPerPixel;
-                // PDF y-axis is bottom-up, bitmap is top-down
-                float pdfBottom = (bmpH - 1 - maxY) * ptsPerPixel;
-                float pdfRight = (maxX + 1) * ptsPerPixel;
-                float pdfTop = (bmpH - minY) * ptsPerPixel;
+                // The bitmap is in display space; FPDFPage_SetCropBox wants unrotated user
+                // space, so map corners through the inverse rotation.
+                int quarter;
+                try {
+                    quarter = (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPage);
+                } catch (Throwable ex) {
+                    NativeRuntime.rethrowFatal(ex);
+                    throw new JPDFiumException("FPDFPage_GetRotation failed", ex);
+                }
+                quarter = ((quarter % 4) + 4) % 4;
+                Rect crop = page.getCropBox().orElseGet(page::getMediaBox);
+                float dispW = pageWidth;
+                float dispH = pageHeight;
+                double u0 = (double) minX / bmpW;
+                double u1 = (double) (maxX + 1) / bmpW;
+                double v0 = (double) minY / bmpH;
+                double v1 = (double) (maxY + 1) / bmpH;
+                double[][] corners = {{u0, v0}, {u0, v1}, {u1, v0}, {u1, v1}};
+                double minXn = Double.POSITIVE_INFINITY, maxXn = Double.NEGATIVE_INFINITY;
+                double minYn = Double.POSITIVE_INFINITY, maxYn = Double.NEGATIVE_INFINITY;
+                for (double[] c : corners) {
+                    double xn;
+                    double yn;
+                    switch (quarter) {
+                        case 1 -> { xn = c[1]; yn = c[0]; }
+                        case 2 -> { xn = 1 - c[0]; yn = c[1]; }
+                        case 3 -> { xn = 1 - c[1]; yn = 1 - c[0]; }
+                        default -> { xn = c[0]; yn = 1 - c[1]; }
+                    }
+                    minXn = Math.min(minXn, xn);
+                    maxXn = Math.max(maxXn, xn);
+                    minYn = Math.min(minYn, yn);
+                    maxYn = Math.max(maxYn, yn);
+                }
+                float pdfLeft = (float) (crop.x() + minXn * crop.width());
+                float pdfBottom = (float) (crop.y() + minYn * crop.height());
+                float pdfRight = (float) (crop.x() + maxXn * crop.width());
+                float pdfTop = (float) (crop.y() + maxYn * crop.height());
 
-                // Apply margin
-                pdfLeft = Math.max(0, pdfLeft - margin);
-                pdfBottom = Math.max(0, pdfBottom - margin);
-                pdfRight = Math.min(pageWidth, pdfRight + margin);
-                pdfTop = Math.min(pageHeight, pdfTop + margin);
+                // Apply margin, clamped to the crop box in user space
+                pdfLeft = Math.max(crop.x(), pdfLeft - margin);
+                pdfBottom = Math.max(crop.y(), pdfBottom - margin);
+                pdfRight = Math.min(crop.x() + crop.width(), pdfRight + margin);
+                pdfTop = Math.min(crop.y() + crop.height(), pdfTop + margin);
 
                 return new Rect(pdfLeft, pdfBottom, pdfRight - pdfLeft, pdfTop - pdfBottom);
             } finally {
