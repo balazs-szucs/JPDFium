@@ -3,11 +3,13 @@ package stirling.software.jpdfium.vips;
 import app.photofox.vipsffm.VBlob;
 import app.photofox.vipsffm.VImage;
 import app.photofox.vipsffm.Vips;
+import app.photofox.vipsffm.VipsError;
 import app.photofox.vipsffm.VipsOption;
 import app.photofox.vipsffm.enums.VipsForeignHeifCompression;
 import app.photofox.vipsffm.enums.VipsForeignTiffCompression;
 import app.photofox.vipsffm.enums.VipsForeignTiffPredictor;
 import app.photofox.vipsffm.enums.VipsInterpretation;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.internal.RenderedPageView;
 
 import java.awt.image.BufferedImage;
@@ -62,11 +64,15 @@ public final class VipsEncoder {
     public static byte[] encodeToBytes(RenderedPageView view, VipsEncodeOptions opts) {
         VipsAvailability.require(opts.format());
         byte[][] result = new byte[1][];
-        Vips.run(arena -> {
-            VImage image = wrapView(arena, view);
-            VBlob blob = encodeToBlob(image, opts);
-            result[0] = blob.getBytes();
-        });
+        try {
+            Vips.run(arena -> {
+                VImage image = wrapView(arena, view);
+                VBlob blob = encodeToBlob(image, opts);
+                result[0] = blob.getBytes();
+            });
+        } catch (VipsError e) {
+            throw encodeFailure(e);
+        }
         return result[0];
     }
 
@@ -128,33 +134,42 @@ public final class VipsEncoder {
         int pageBytesInt = (int) pageBytes;
         TiffLayout selected = layout;
         IOException[] writeFailure = new IOException[1];
-        Vips.run(arena -> {
-            MemorySegment pixels = arena.allocate(totalBytes);
-            byte[] row = new byte[width * bands];
-            for (int i = 0; i < images.size(); i++) {
-                copyImageToSegment(images.get(i), pixels, (long) i * pageBytesInt, row, selected);
-            }
-            VImage image = VImage.newFromMemory(
-                    arena, pixels, width, height * images.size(), bands, 0);
-            image = image.copy(
-                    VipsOption.Enum("interpretation", selected.interpretation));
-            VBlob blob = image.tiffsaveBuffer(
-                    encodeMultiPageOptions(opts, height, selected.bitDepth));
-            ByteBuffer bytes = blob.asArenaScopedByteBuffer();
-            byte[] chunk = new byte[64 * 1024];
-            try {
-                while (bytes.hasRemaining()) {
-                    int count = Math.min(bytes.remaining(), chunk.length);
-                    bytes.get(chunk, 0, count);
-                    output.write(chunk, 0, count);
+        try {
+            Vips.run(arena -> {
+                MemorySegment pixels = arena.allocate(totalBytes);
+                byte[] row = new byte[width * bands];
+                for (int i = 0; i < images.size(); i++) {
+                    copyImageToSegment(images.get(i), pixels, (long) i * pageBytesInt, row, selected);
                 }
-            } catch (IOException e) {
-                writeFailure[0] = e;
-            }
-        });
+                VImage image = VImage.newFromMemory(
+                        arena, pixels, width, height * images.size(), bands, 0);
+                image = image.copy(
+                        VipsOption.Enum("interpretation", selected.interpretation));
+                VBlob blob = image.tiffsaveBuffer(
+                        encodeMultiPageOptions(opts, height, selected.bitDepth));
+                ByteBuffer bytes = blob.asArenaScopedByteBuffer();
+                byte[] chunk = new byte[64 * 1024];
+                try {
+                    while (bytes.hasRemaining()) {
+                        int count = Math.min(bytes.remaining(), chunk.length);
+                        bytes.get(chunk, 0, count);
+                        output.write(chunk, 0, count);
+                    }
+                } catch (IOException e) {
+                    writeFailure[0] = e;
+                }
+            });
+        } catch (VipsError e) {
+            throw encodeFailure(e);
+        }
         if (writeFailure[0] != null) {
             throw writeFailure[0];
         }
+    }
+
+    /** Maps native libvips failures to the module's typed exception type */
+    private static JPDFiumException encodeFailure(VipsError e) {
+        return new JPDFiumException("libvips failed to encode image: " + e.getMessage(), e);
     }
 
     private static void copyImageToSegment(
@@ -230,10 +245,14 @@ public final class VipsEncoder {
     public static void encodeToFile(RenderedPageView view, Path output, VipsEncodeOptions opts)
             throws IOException {
         VipsAvailability.require(opts.format());
-        Vips.run(arena -> {
-            VImage image = wrapView(arena, view);
-            writeToFile(image, output.toAbsolutePath().toString(), opts);
-        });
+        try {
+            Vips.run(arena -> {
+                VImage image = wrapView(arena, view);
+                writeToFile(image, output.toAbsolutePath().toString(), opts);
+            });
+        } catch (VipsError e) {
+            throw encodeFailure(e);
+        }
     }
 
     private static VImage wrapView(Arena arena, RenderedPageView view) {

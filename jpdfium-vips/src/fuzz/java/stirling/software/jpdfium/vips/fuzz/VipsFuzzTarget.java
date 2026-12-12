@@ -5,6 +5,7 @@ import stirling.software.jpdfium.vips.VipsAvailability;
 import stirling.software.jpdfium.vips.VipsDecoder;
 import stirling.software.jpdfium.vips.VipsFormat;
 import stirling.software.jpdfium.vips.VipsImageConverter;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.vips.VipsUnavailableException;
 
 import java.util.List;
@@ -57,7 +58,7 @@ public final class VipsFuzzTarget {
             VipsFormat format = VipsFormat.values()[Math.floorMod(data[0], VipsFormat.values().length)];
             int maxDim = 64 + Math.floorMod(data[1], 448);
             VipsImageConverter.thumbnailImage(data, maxDim, format, 80);
-        } catch (VipsUnavailableException | VipsError | IllegalArgumentException expected) {
+        } catch (VipsUnavailableException | VipsError | JPDFiumException | IllegalArgumentException expected) {
             // Malformed images, unsupported codecs, and missing optional
             // operations take this path.
         }
