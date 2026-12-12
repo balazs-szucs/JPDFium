@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.JpdfiumH;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageImportBindings;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
@@ -63,7 +64,7 @@ public final class PdfPageImporter {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment rangeStringSegment = arena.allocate(bytes.length + 1L);
                 rangeStringSegment.copyFrom(MemorySegment.ofArray(bytes));
-                rangeStringSegment.set(ValueLayout.JAVA_BYTE, bytes.length, (byte) 0);
+                rangeStringSegment.set(JAVA_BYTE, bytes.length, (byte) 0);
                 int success = (int) PageImportBindings.FPDF_ImportPages.invokeExact(
                         destinationDocSegment, sourceDocSegment, rangeStringSegment, insertAt);
                 return success != 0;
@@ -85,8 +86,8 @@ public final class PdfPageImporter {
      */
     public static boolean importPagesByIndex(MemorySegment destinationDocSegment, MemorySegment sourceDocSegment,
                                               int[] pageIndices, int insertAt) {
-        if (PageImportBindings.FPDF_ImportPagesByIndex == null) return true;
-        return PdfiumRuntime.execute(() -> {
+        return PageImportBindings.FPDF_ImportPagesByIndex == null
+                || PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment indicesSegment = arena.allocate(
                         ValueLayout.JAVA_INT, pageIndices.length);
@@ -135,6 +136,9 @@ public final class PdfPageImporter {
      * @param cols             number of source-page columns per output page
      * @param rows             number of source-page rows per output page
      * @return PDF bytes of the N-up document
+     * @throws stirling.software.jpdfium.exception.JPDFiumException if the
+     *     serialized result is too large for a {@code byte[]}; use
+     *     {@link NUpLayout#saveTo(java.io.OutputStream)} for larger outputs
      */
     public static byte[] importNPagesToOne(MemorySegment sourceDocSegment,
                                             float outputWidth, float outputHeight,
@@ -145,7 +149,7 @@ public final class PdfPageImporter {
                 MemorySegment lengthSegment = arena.allocate(JAVA_LONG);
                 int returnCode = JpdfiumH.jpdfium_import_n_pages_to_one(
                         sourceDocSegment, outputWidth, outputHeight, cols, rows, pointerSegment, lengthSegment);
-                if (returnCode != 0) throw new JPDFiumException("jpdfium_import_n_pages_to_one failed: " + returnCode);
+                JpdfiumLib.check(returnCode, "importNPagesToOne");
                 MemorySegment nativePtr = pointerSegment.get(ADDRESS, 0);
                 byte[] result = nativePtr.reinterpret(lengthSegment.get(JAVA_LONG, 0)).toArray(JAVA_BYTE);
                 JpdfiumH.jpdfium_free_buffer(nativePtr);
