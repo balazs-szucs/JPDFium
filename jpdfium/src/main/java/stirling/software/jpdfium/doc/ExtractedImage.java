@@ -38,17 +38,32 @@ public record ExtractedImage(
             }
             return new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
         }
+        // Claimed dimensions come from the PDF image dictionary and can be
+        // absurd (e.g. 50000x50000) while decodedBytes stays tiny. Compute
+        // the pixel count and RGBA stride in long: in int they wrap negative
+        // and reach the raster allocation / copy guards as tiny or negative
+        // sizes. A geometry a BufferedImage cannot represent gets the same
+        // 1x1 placeholder as missing data above.
+        long pixels = (long) width * height;
+        if (pixels > Integer.MAX_VALUE) {
+            return new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        }
         int imgType = (bitsPerPixel == 8) ? BufferedImage.TYPE_BYTE_GRAY : BufferedImage.TYPE_INT_ARGB;
+        if (imgType == BufferedImage.TYPE_INT_ARGB && (long) width * 4 > Integer.MAX_VALUE) {
+            return new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        }
         BufferedImage img = new BufferedImage(width, height, imgType);
         if (imgType == BufferedImage.TYPE_BYTE_GRAY) {
-            if (decodedBytes.length >= width * height) {
+            if (decodedBytes.length >= pixels) {
                 img.getRaster().setDataElements(0, 0, width, height, decodedBytes);
             }
         } else {
-            int stride = width * 4;
-            for (int y = 0; y < height && y * stride + stride <= decodedBytes.length; y++) {
+            long stride = (long) width * 4;
+            for (int y = 0; y < height; y++) {
+                long rowOffset = (long) y * stride;
+                if (rowOffset + stride > decodedBytes.length) break;
                 for (int x = 0; x < width; x++) {
-                    int off = y * stride + x * 4;
+                    int off = (int) (rowOffset + (long) x * 4);
                     int b = decodedBytes[off] & 0xFF;
                     int g = decodedBytes[off + 1] & 0xFF;
                     int r = decodedBytes[off + 2] & 0xFF;
