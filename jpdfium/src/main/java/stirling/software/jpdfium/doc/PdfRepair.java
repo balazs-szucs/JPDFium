@@ -147,14 +147,13 @@ public final class PdfRepair {
     public RepairResult execute() {
         byte[] current = inputBytes;
 
-        // Pre-repair: Brotli-Flate transcoding
-        if (transcodeBrotli) {
-            byte[] transcoded = RepairLib.brotliToFlate(current);
-            if (transcoded != null) {
-                current = transcoded;
-            }
-        }
-
+        // Brotli note: the previous pre-stage passed the whole PDF to the
+        // single-stream Brotli-to-Flate codec, which can only fail (a PDF is
+        // not one Brotli stream) or, if it ever succeeded, replace the
+        // document with raw compressed bytes. Brotli object streams are now
+        // handled by the salvage fallback below, which unpacks each Brotli
+        // stream individually. The transcodeBrotli option is retained for
+        // API compatibility and selects that fallback path.
         RepairResult coreResult = RepairLib.repair(current, flags);
 
         if (usePdfioFallback && !coreResult.isUsable()) {
@@ -187,11 +186,98 @@ public final class PdfRepair {
             }
         }
 
+        // Validation stage: a cascade stage can report FIXED/CLEAN while its
+        // output still does not open (or opens with unloadable pages, or drops
+        // encryption and garbles content). Never claim such output usable:
+        // try the structural salvage rebuild of the original input, and fail
+        // closed when that does not validate either. Encrypted results that
+        // need a password this API does not have are left as-is (PASSWORD is
+        // not BROKEN) except when salvage is the only candidate, where a
+        // password-gated rebuild must not be reported as a usable repair.
+        if (coreResult.isUsable()) {
+            Validation validation = validate(coreResult.repairedPdf(), inputBytes);
+            if (validation == Validation.PASSWORD) {
+                // A password-gated candidate cannot be opened here, but it must
+                // still be structurally sound: a rebuildable catalog with the
+                // encryption dictionary carried over. Truncated cascade output
+                // that merely looks password-gated is BROKEN, not usable.
+                byte[] candidateRebuild = PdfSalvage.rebuild(coreResult.repairedPdf());
+                if (candidateRebuild == null
+                        || !containsBytes(candidateRebuild, "/Encrypt")) {
+                    validation = Validation.BROKEN;
+                }
+            }
+            if (validation == Validation.BROKEN) {
+                byte[] salvaged = PdfSalvage.rebuild(inputBytes);
+                if (salvaged != null
+                        && validate(salvaged, inputBytes) == Validation.OK) {
+                    coreResult = new RepairResult(RepairResult.Status.FIXED, salvaged,
+                            coreResult.diagnosticJson());
+                } else {
+                    coreResult = new RepairResult(RepairResult.Status.FAILED, null,
+                            coreResult.diagnosticJson());
+                }
+            }
+        }
+
         if (!writeDiagnostics) {
             return new RepairResult(coreResult.status(), coreResult.repairedPdf(), null);
         }
 
         return coreResult;
+    }
+
+    private enum Validation { OK, PASSWORD, BROKEN }
+
+    /**
+     * Opens the candidate with PDFium and loads its first page. A candidate
+     * that only opens because {@code PdfDocument.open} salvaged it internally
+     * is BROKEN as repair bytes (its retained source bytes differ), so the
+     * salvage stage above can return the actual rebuilt bytes. Dropping the
+     * encryption dictionary while producing empty text is also BROKEN: that
+     * is ciphertext presented as an empty usable document.
+     */
+    private static Validation validate(byte[] pdf, byte[] originalInput) {
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            byte[] retained = doc.sourceBytes();
+            if (retained != null && !java.util.Arrays.equals(retained, pdf)) {
+                return Validation.BROKEN;
+            }
+            if (doc.pageCount() == 0) {
+                return Validation.BROKEN;
+            }
+            String text;
+            try (var page = doc.page(0)) {
+                text = page.extractText();
+            }
+            if ((text == null || text.isBlank())
+                    && containsBytes(originalInput, "/Standard")
+                    && !containsBytes(pdf, "/Encrypt")) {
+                return Validation.BROKEN;
+            }
+            return Validation.OK;
+        } catch (stirling.software.jpdfium.exception.PdfPasswordException _) {
+            return Validation.PASSWORD;
+        } catch (RuntimeException _) {
+            return Validation.BROKEN;
+        }
+    }
+
+    private static boolean containsBytes(byte[] haystack, String needle) {
+        byte[] n = needle.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        if (haystack == null || n.length == 0 || haystack.length < n.length) {
+            return false;
+        }
+        outer:
+        for (int i = 0; i <= haystack.length - n.length; i++) {
+            for (int j = 0; j < n.length; j++) {
+                if (haystack[i + j] != n[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     /**

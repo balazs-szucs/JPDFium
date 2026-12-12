@@ -1537,20 +1537,16 @@ int32_t jpdfium_pdfio_try_repair(const uint8_t*, int64_t, uint8_t** out_ptr, int
 
 int32_t jpdfium_repair_pdf(const uint8_t* in, int64_t in_len, uint8_t** out_ptr, int64_t* out_len,
                            int32_t) {
-    if (out_ptr && out_len && in && in_len >= 4 && std::memcmp(in, "%PDF", 4) == 0) {
-        if (auto* p = dup_bytes(in, static_cast<std::size_t>(in_len))) {
-            *out_ptr = p;
-            *out_len = in_len;
-            return 0;
-        }
-    }
+    // No qpdf in the stub build: never copy damaged bytes through as CLEAN (0).
+    (void)in;
+    (void)in_len;
     if (out_ptr) *out_ptr = nullptr;
     if (out_len) *out_len = 0;
     return -1;
 }
 
 int32_t jpdfium_repair_inspect(const uint8_t*, int64_t, char** json_out) {
-    if (json_out) *json_out = dup_cstring("{\"status\":\"clean\",\"issues\":[]}");
+    if (json_out) *json_out = dup_cstring("{\"status\":\"unavailable\",\"message\":\"qpdf not linked\"}");
     return 0;
 }
 
