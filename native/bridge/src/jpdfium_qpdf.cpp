@@ -2141,19 +2141,26 @@ std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
         return true;
     };
 
+    // Blocks apply in document order, later definitions winning (the same
+    // resolution extraction uses): scanning every bfchar block before every
+    // bfrange block would let an earlier bfrange silently override a later
+    // bfchar for the same code and remap the CID to the wrong glyph.
     size_t pos = 0;
-    while ((pos = text.find("beginbfchar", pos)) != std::string::npos) {
-        pos += std::strlen("beginbfchar");
-        size_t end = text.find("endbfchar", pos);
-        if (end == std::string::npos || !parseChars(pos, end)) return {};
-        pos = end + std::strlen("endbfchar");
-    }
-    pos = 0;
-    while ((pos = text.find("beginbfrange", pos)) != std::string::npos) {
-        pos += std::strlen("beginbfrange");
-        size_t end = text.find("endbfrange", pos);
-        if (end == std::string::npos || !parseRanges(pos, end)) return {};
-        pos = end + std::strlen("endbfrange");
+    while (pos < text.size()) {
+        size_t charPos = text.find("beginbfchar", pos);
+        size_t rangePos = text.find("beginbfrange", pos);
+        if (charPos == std::string::npos && rangePos == std::string::npos) break;
+        if (rangePos == std::string::npos || (charPos != std::string::npos && charPos < rangePos)) {
+            size_t begin = charPos + std::strlen("beginbfchar");
+            size_t end = text.find("endbfchar", begin);
+            if (end == std::string::npos || !parseChars(begin, end)) return {};
+            pos = end + std::strlen("endbfchar");
+        } else {
+            size_t begin = rangePos + std::strlen("beginbfrange");
+            size_t end = text.find("endbfrange", begin);
+            if (end == std::string::npos || !parseRanges(begin, end)) return {};
+            pos = end + std::strlen("endbfrange");
+        }
     }
     return map;
 }

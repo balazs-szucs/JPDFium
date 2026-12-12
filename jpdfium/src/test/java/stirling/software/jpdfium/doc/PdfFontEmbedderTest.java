@@ -497,6 +497,30 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    void cidRemapUsesDocumentOrderForConflictingBlocks() throws Exception {
+        // A later bfchar overrides an earlier bfrange for the same CID, as in
+        // extraction; scanning all bfchars before all bfranges would remap
+        // CID 1 to C (gid 38) instead of A (gid 36).
+        assertCidRemap("""
+                1 beginbfrange
+                <0001> <0001> <0043>
+                endbfrange
+                1 beginbfchar
+                <0001> <0041>
+                endbfchar
+                """);
+        // And a later bfrange overrides an earlier bfchar.
+        assertCidRemapGid("""
+                1 beginbfchar
+                <0001> <0041>
+                endbfchar
+                1 beginbfrange
+                <0001> <0001> <0043>
+                endbfrange
+                """, 38);
+    }
+
+    @Test
     void cidRemapSkipsCmapComments() throws Exception {
         assertCidRemap("1 beginbfchar\n% inherits nothing\n<0001> <0041>\nendbfchar");
     }
@@ -614,6 +638,15 @@ class PdfFontEmbedderTest {
 
     private static void assertCidRemap(String toUnicodeBody, PdfEdit edit, int... widthCids)
             throws Exception {
+        assertCidRemapGid(toUnicodeBody, edit, 36, widthCids);
+    }
+
+    private static void assertCidRemapGid(String toUnicodeBody, int expectedGid) throws Exception {
+        assertCidRemapGid(toUnicodeBody, pdf -> pdf, expectedGid);
+    }
+
+    private static void assertCidRemapGid(String toUnicodeBody, PdfEdit edit, int expectedGid,
+            int... widthCids) throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         FontProgram source = findEmbeddedFont(
                 Files.readAllBytes(Path.of(PdfFontEmbedderTest.class
@@ -642,7 +675,7 @@ class PdfFontEmbedderTest {
                 }
                 assertEquals(4, bytes.length, "CID 1 needs a two-byte glyph entry");
                 int gid = ((bytes[2] & 0xFF) << 8) | (bytes[3] & 0xFF);
-                assertEquals(36, gid, "CID 1 must select A in ArialMT");
+                assertEquals(expectedGid, gid, "CID 1 must select the winning glyph in ArialMT");
             }
         } finally {
             try (var files = Files.list(dir)) {
