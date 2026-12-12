@@ -16,6 +16,10 @@ import java.util.List;
  *
  * <p>Merges page object graphs directly, preserving bookmarks, forms,
  * and structure trees while deduplicating shared resources.
+ *
+ * <p>Any signed input is refused ({@link PdfSignatureGuard}): merging
+ * rewrites the whole document, so the merged output would carry a stale
+ * {@code /ByteRange} and silently invalidate the signature.
  */
 public final class PdfMerger {
 
@@ -45,6 +49,9 @@ public final class PdfMerger {
         }
         if (outputPath == null) {
             throw new IllegalArgumentException("outputPath must not be null");
+        }
+        for (Path input : inputPaths) {
+            PdfSignatureGuard.requireUnsigned(input, "merge");
         }
 
         if (QpdfLib.mergeFiles(inputPaths, outputPath)) {
@@ -77,6 +84,9 @@ public final class PdfMerger {
     public static byte[] mergeBytes(List<byte[]> inputs) {
         if (inputs == null || inputs.isEmpty()) {
             return null;
+        }
+        for (byte[] input : inputs) {
+            PdfSignatureGuard.requireUnsigned(input, "merge");
         }
         return QpdfLib.merge(inputs);
     }

@@ -65,7 +65,11 @@ public final class PdfXConverter {
         if (doc == null) {
             throw new JPDFiumException("PDF/X metadata application requires a document");
         }
-        try (PdfDocument copy = PdfDocument.open(doc.saveBytes())) {
+        byte[] sourceBytes = doc.saveBytes();
+        // Raw scan in addition to prepare()'s PDFium check: an orphan signature
+        // dictionary PDFium does not enumerate would otherwise slip through.
+        requireNotSignedByRawScan(sourceBytes);
+        try (PdfDocument copy = PdfDocument.open(sourceBytes)) {
             return applyMetadataToCopy(copy, options);
         }
     }
@@ -99,6 +103,9 @@ public final class PdfXConverter {
             throw new IllegalArgumentException("input and output paths are required");
         }
         requireSupported(options);
+        // Streaming raw scan: prepare()'s PDFium check misses orphan signature
+        // dictionaries (no AcroForm field), which the rewrite would invalidate.
+        PdfSignatureGuard.requireUnsigned(input, "PDF/X conversion");
         Path parent = Objects.requireNonNull(
                 output.toAbsolutePath().getParent(), "output must not be a filesystem root");
         Path staging = null;

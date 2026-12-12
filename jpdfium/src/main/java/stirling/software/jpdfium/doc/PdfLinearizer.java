@@ -27,6 +27,9 @@ public final class PdfLinearizer {
      */
     public static void linearize(Path input, Path output) {
         try {
+            // PdfOptimizer.optimize(Path, Path) guards signed input too; check
+            // here first so the refusal names linearization.
+            PdfSignatureGuard.requireUnsigned(input, "linearization");
             PdfOptimizer.optimize(input, output,
                     PdfOptimizer.LINEARIZE,
                     PdfOptimizer.DEFAULT,

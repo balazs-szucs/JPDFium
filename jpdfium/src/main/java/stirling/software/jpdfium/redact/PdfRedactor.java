@@ -39,6 +39,10 @@ import java.util.regex.Pattern;
  *   <li>Page flatten + optional image conversion</li>
  * </ol>
  *
+ * <p>Signed documents are refused on every entry point: redaction rewrites
+ * page content, which would silently invalidate the signature in the saved
+ * result.
+ *
  * <p><b>Usage Example</b></p>
  * <pre>{@code
  * RedactOptions opts = RedactOptions.builder()
@@ -72,6 +76,11 @@ public final class PdfRedactor {
      * @return result containing the modified document and statistics
      */
     public static RedactResult redact(Path inputPath, RedactOptions options) {
+        try {
+            stirling.software.jpdfium.doc.PdfSignatureGuard.requireUnsigned(inputPath, "redaction");
+        } catch (java.io.IOException e) {
+            throw new JPDFiumException("failed to inspect " + inputPath + " before redaction", e);
+        }
         PdfDocument doc = PdfDocument.open(inputPath);
         boolean success = false;
         try {
@@ -93,6 +102,7 @@ public final class PdfRedactor {
      * @return result containing the modified document and statistics
      */
     public static RedactResult redact(byte[] pdfBytes, RedactOptions options) {
+        stirling.software.jpdfium.doc.PdfSignatureGuard.requireUnsigned(pdfBytes, "redaction");
         PdfDocument doc = PdfDocument.open(pdfBytes);
         boolean success = false;
         try {
@@ -120,6 +130,7 @@ public final class PdfRedactor {
 
     static RedactResult redact(PdfDocument doc, RedactOptions options,
                                RedactionPipelineProfiler profiler) {
+        requireNotSigned(doc);
         long t0 = System.nanoTime();
         int totalPages = doc.pageCount();
         doc.setSanitizeOnSave(options.sanitizeStructure());
@@ -334,6 +345,42 @@ public final class PdfRedactor {
         return new RedactResult(doc, pageResults, durationMs, options.incrementalSave(),
                 fontResult, allPatternMatches, allEntityMatches,
                 totalGlyphMatches, metadataRedacted, allSemanticTargets);
+    }
+
+    /**
+     * Redaction rewrites page content, so a signed document's signature would
+     * be silently invalidated by the result the caller saves. Refuse typed,
+     * before any mutation: remove the signature first (e.g. a deliberate
+     * form-drop sanitize) if a redacted unsigned copy is acceptable.
+     * Detection mirrors {@code PdfXConverter}: byte scan of the open-time
+     * snapshot plus PDFium's enumerated signatures with a /ByteRange.
+     */
+    private static void requireNotSigned(PdfDocument doc) {
+        // Path-opened documents may retain no byte snapshot, and PDFium's
+        // signature count misses /Perms-only signatures (see PdfCompressor),
+        // so fall back to the source file, mirroring the compressor.
+        byte[] openBytes = doc.sourceBytes();
+        if (openBytes == null && doc.sourcePath() != null) {
+            try {
+                openBytes = java.nio.file.Files.readAllBytes(doc.sourcePath());
+            } catch (java.io.IOException ignored) {
+                openBytes = null;
+            }
+        }
+        if (stirling.software.jpdfium.doc.PdfSignatureGuard.inspect(openBytes).signed()) {
+            throw signedRefusal();
+        }
+        int count = stirling.software.jpdfium.doc.PdfSignatures.count(doc.rawHandleForRead());
+        for (int i = 0; i < count; i++) {
+            if (stirling.software.jpdfium.doc.PdfSignatures.details(doc.nativeHandle(), i).byteRange() != null) {
+                throw signedRefusal();
+            }
+        }
+    }
+
+    private static JPDFiumException signedRefusal() {
+        return new JPDFiumException("redaction would rewrite the document and invalidate "
+                + "its digital signature; remove the signature first");
     }
 
     private static FontNormalizer.Result runFontNormalization(
