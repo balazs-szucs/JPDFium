@@ -175,6 +175,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
 #include <qpdf/Buffer.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFExc.hh>
+#include <qpdf/QPDFLogger.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFWriter.hh>
 
@@ -454,11 +455,22 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
 
     try {
         QPDF pdf;
-        pdf.setSuppressWarnings(true);
+        // Discard qpdf's stderr logging (as the structural inspector does)
+        // instead of setSuppressWarnings(true): suppressing warnings also
+        // kept linearization-check warnings out of getWarnings(), so a file
+        // with lying /O, /E, /N, /T or /H entries inspected clean here while
+        // qpdf --check and the structural inspector both reported it.
+        {
+            auto logger = QPDFLogger::create();
+            auto discard = logger->discard();
+            logger->setInfo(discard);
+            logger->setWarn(discard);
+            logger->setError(discard);
+            pdf.setLogger(logger);
+        }
         pdf.processMemoryFile("inspect", reinterpret_cast<const char*>(input),
                               static_cast<size_t>(inputLen));
 
-        auto warnings = pdf.getWarnings();
         int pageCount = 0;
         try {
             QPDFObjectHandle root = pdf.getRoot();
@@ -472,11 +484,43 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
             pageCount = 0;  // Page tree may be broken
         }
 
+        // Mirror the structural inspector: validate the linearization
+        // dictionary (/L, /O, /E, /N, /T, /H and the hint table) via qpdf.
+        // checkLinearization also forces the first-page objects to load, so
+        // first-page xref damage surfaces in getWarnings() below.
+        bool linearized = false;
+        bool linearizationValid = true;
+        try {
+            linearized = pdf.isLinearized();
+            if (linearized) {
+                linearizationValid = pdf.checkLinearization();
+            }
+        } catch (...) {
+            linearizationValid = false;
+        }
+
+        auto warnings = pdf.getWarnings();
+        bool xrefValid = true;
+        bool trailerValid = true;
+        for (const auto& warning : warnings) {
+            std::string message = warning.what();
+            if (message.find("reconstruct") != std::string::npos
+                || message.find("invalid xref") != std::string::npos
+                || message.find("file is damaged") != std::string::npos) {
+                xrefValid = false;
+            }
+            if (message.find("trailer") != std::string::npos) {
+                trailerValid = false;
+            }
+        }
+
         os << "\"status\":\"loaded\",";
         os << "\"warning_count\":" << warnings.size() << ",";
         os << "\"page_count\":" << pageCount << ",";
-        os << "\"xref_valid\":true,";
-        os << "\"trailer_valid\":true,";
+        os << "\"linearized\":" << (linearized ? "true" : "false") << ",";
+        os << "\"linearization_valid\":" << (linearizationValid ? "true" : "false") << ",";
+        os << "\"xref_valid\":" << (xrefValid ? "true" : "false") << ",";
+        os << "\"trailer_valid\":" << (trailerValid ? "true" : "false") << ",";
         os << "\"issues\":" << warnings_to_json(warnings);
 
     } catch (QPDFExc& e) {
