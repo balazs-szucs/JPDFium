@@ -94,18 +94,38 @@ public final class PdfPage implements AutoCloseable {
     }
 
     /**
-     * Page size in PDF points (1/72 inch), as PDFium reports it: the crop box
-     * intersected with the media box, with the width and height swapped on a page
-     * rotated by 90 or 270 degrees. Use {@link #getMediaBox()} for the unrotated
-     * media box and {@link #getCropBox()} for the crop box.
+     * Displayed page size in PDF points (1/72 inch): the crop box intersected
+     * with the media box, scaled by the page's /UserUnit (one user unit is
+     * that many points), with the width and height swapped on a page rotated
+     * by 90 or 270 degrees. {@link #renderAt(int)} honours the same scale, so
+     * pixels at {@code dpi} are {@code size() * dpi / 72}. Use
+     * {@link #getMediaBox()} for the unrotated media box in user units and
+     * {@link #getCropBox()} for the crop box.
      *
      * @return width and height in points
      */
     public PageSize size() {
         ensureOpen();
-        // One coarse domain admission for both dimensions, not two leaf dispatches.
-        JpdfiumLib.PageInfo info = JpdfiumLib.pageInfo(handle);
-        return new PageSize(info.width(), info.height());
+        // One coarse domain admission for both dimensions and the unit.
+        JpdfiumLib.PageInfo info = JpdfiumLib.pageInfo(handle, rawDocSegment, pageIndex);
+        return new PageSize(info.width() * info.userUnit(), info.height() * info.userUnit());
+    }
+
+    /**
+     * DPI to hand the native renderer for a requested display DPI: PDFium
+     * renders in user units and ignores /UserUnit, so the request scales by
+     * it. A UserUnit of 1 (the overwhelmingly common case) is unchanged.
+     */
+    private int effectiveDpi(int dpi) {
+        float unit = getUserUnit();
+        if (unit == 1f) {
+            return dpi;
+        }
+        double scaled = (double) dpi * unit;
+        if (scaled >= Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return Math.max(1, (int) Math.round(scaled));
     }
 
     /**
@@ -116,7 +136,7 @@ public final class PdfPage implements AutoCloseable {
      */
     RenderResult renderAtFlags(int dpi, int flags) {
         ensureOpen();
-        return JpdfiumLib.renderPage(handle, dpi, false, flags);
+        return JpdfiumLib.renderPage(handle, effectiveDpi(dpi), false, flags);
     }
 
     public RenderResult renderAt(int dpi) {
@@ -157,7 +177,7 @@ public final class PdfPage implements AutoCloseable {
         ensureOpen();
         requirePositiveDpi(dpi);
         int flags = quality != null ? quality.flags() : 0;
-        return JpdfiumLib.renderPage(handle, dpi, transparent, flags);
+        return JpdfiumLib.renderPage(handle, effectiveDpi(dpi), transparent, flags);
     }
 
     /**
@@ -216,7 +236,7 @@ public final class PdfPage implements AutoCloseable {
         // byte[] plus an int[] and no Java pack loop). Stub: keep the RGBA path.
         if (NativeRuntime.isFull()) {
             int flags = quality != null ? quality.flags() : 0;
-            return JpdfiumLib.renderPageImage(handle, dpi, transparent, flags);
+            return JpdfiumLib.renderPageImage(handle, effectiveDpi(dpi), transparent, flags);
         }
         RenderResult result = renderAt(dpi, transparent, quality);
         return result.toBufferedImage(transparent);
@@ -1240,13 +1260,39 @@ public final class PdfPage implements AutoCloseable {
     }
 
     /**
-     * Get all five page boxes for this page.
+     * Get all five page boxes for this page, in PDF user units as stored.
+     * Inheritable boxes the page does not carry itself (MediaBox, CropBox
+     * from a Pages ancestor) are filled in from the document-level lookup,
+     * matching {@link #getCropBox()} and {@link #getMediaBox()}; boxes that
+     * are unset everywhere stay empty (their spec defaults are the CropBox,
+     * then the MediaBox). Inverted boxes are normalized to a
+     * lower-left origin with positive width and height, and boxes with no
+     * positive area read as unset.
      *
      * @return {@link PageBoxes} containing MediaBox, CropBox, BleedBox, TrimBox, and ArtBox
      */
     public PageBoxes boxes() {
         ensureOpen();
-        return PdfPageBoxes.getAll(rawPageSegment);
+        PageBoxes direct = PdfPageBoxes.getAll(rawPageSegment);
+        if (ownerDoc == null) {
+            return direct;
+        }
+        PageBoxes inherited = null;
+        Optional<Rect> crop = direct.cropBox();
+        if (crop.isEmpty()) {
+            inherited = ownerDoc.getPageBoxes(pageIndex);
+            crop = inherited.cropBox();
+        }
+        Rect media = direct.mediaBox();
+        if (PdfPageBoxes.getMediaBox(rawPageSegment).isEmpty()) {
+            if (inherited == null) {
+                inherited = ownerDoc.getPageBoxes(pageIndex);
+            }
+            if (inherited.mediaBox() != null) {
+                media = inherited.mediaBox();
+            }
+        }
+        return new PageBoxes(media, crop, direct.bleedBox(), direct.trimBox(), direct.artBox());
     }
 
     /**
@@ -1325,8 +1371,9 @@ public final class PdfPage implements AutoCloseable {
         }
         int rot = rotation();
         PageSize sz = size();
-        float w = sz.width();
-        float h = sz.height();
+        float unit = getUserUnit();
+        float w = sz.width() / unit;
+        float h = sz.height() / unit;
         if (rot == 1 || rot == 3) {
             return new Rect(0, 0, h, w);
         }

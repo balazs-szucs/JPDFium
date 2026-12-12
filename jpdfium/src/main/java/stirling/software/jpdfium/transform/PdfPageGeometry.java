@@ -744,7 +744,10 @@ public final class PdfPageGeometry {
         try (PdfPage page = doc.page(pageIndex)) {
             float[] box = PdfPageEditor.getCropBox(page.rawHandle());
             if (box == null) return null;
-            return new Rect(box[0], box[1], box[2] - box[0], box[3] - box[1]);
+            float width = Math.abs(box[2] - box[0]);
+            float height = Math.abs(box[3] - box[1]);
+            if (!(width > 0) || !(height > 0)) return null;
+            return new Rect(Math.min(box[0], box[2]), Math.min(box[1], box[3]), width, height);
         }
     }
 
