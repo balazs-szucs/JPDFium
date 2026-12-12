@@ -29,8 +29,12 @@ final class PdfSalvage {
     /** Salvage materialises the whole document on the heap; refuse absurd inputs. */
     static final long MAX_SALVAGE_BYTES = 256L << 20;
 
-    private static final Pattern OBJECT_HEADER = Pattern.compile("(\\d+) (\\d+) obj\\b");
+    private static final Pattern OBJECT_HEADER = Pattern.compile("(\\d+)\\s+(\\d+)\\s+obj\\b");
     private static final Pattern CATALOG_TYPE = Pattern.compile("/Type\\s*/Catalog(?![A-Za-z])");
+    private static final Pattern STANDARD_FILTER = Pattern.compile("/Filter\\s*/Standard(?![A-Za-z0-9])");
+
+    /** Object numbers at or above this bound are treated as scan accidents, not objects. */
+    private static final int MAX_OBJECT_NUMBER = 8_000_000;
     private static final Pattern TRAILER_REF =
             Pattern.compile("/(Encrypt|Info)\\s+(\\d+)\\s+(\\d+)\\s+R");
     private static final Pattern TRAILER_ID =
@@ -56,6 +60,7 @@ final class PdfSalvage {
 
         Map<Integer, ObjRef> objects = new LinkedHashMap<>();
         ObjRef catalog = null;
+        ObjRef encryptCandidate = null;
         Matcher matcher = OBJECT_HEADER.matcher(text);
         int skipUntil = -1;
         int pos = 0;
@@ -72,7 +77,7 @@ final class PdfSalvage {
             } catch (NumberFormatException ignored) {
                 continue;
             }
-            if (number <= 0) {
+            if (number <= 0 || number >= MAX_OBJECT_NUMBER || generation < 0 || generation >= 65535) {
                 continue;
             }
             int bodyStart = matcher.end();
@@ -82,8 +87,12 @@ final class PdfSalvage {
             int dictEnd = streamKw == -1 ? bodyEnd : streamKw;
             ObjRef ref = new ObjRef(number, generation, shift + matcher.start());
             objects.put(number, ref);
-            if (CATALOG_TYPE.matcher(text.substring(bodyStart, Math.min(dictEnd, bodyStart + 65536))).find()) {
+            String head = text.substring(bodyStart, Math.min(dictEnd, bodyStart + 65536));
+            if (CATALOG_TYPE.matcher(head).find()) {
                 catalog = ref;
+            }
+            if (STANDARD_FILTER.matcher(head).find()) {
+                encryptCandidate = ref;
             }
             if (streamKw != -1) {
                 int endstream = text.indexOf("endstream", streamKw);
@@ -102,7 +111,16 @@ final class PdfSalvage {
         StringBuilder trailer = new StringBuilder();
         trailer.append("<< /Size ").append(max + 1)
                 .append(" /Root ").append(catalog.number()).append(' ').append(catalog.generation()).append(" R");
-        appendTrailerRef(text, objects, "Encrypt", trailer);
+        if (!appendTrailerRef(text, objects, "Encrypt", trailer) && encryptCandidate != null
+                && objects.get(encryptCandidate.number()) == encryptCandidate) {
+            // No surviving trailer names the encryption dictionary (for example the
+            // file was truncated before its xref section): writers emit that
+            // dictionary among the last objects, so the last Standard-filter
+            // dictionary the scan saw is the one to name. Without it the rebuilt
+            // file would open as plain text over still-encrypted strings.
+            trailer.append(" /Encrypt ").append(encryptCandidate.number())
+                    .append(' ').append(encryptCandidate.generation()).append(" R");
+        }
         appendTrailerRef(text, objects, "Info", trailer);
         String[] idParts = lastId(text);
         if (idParts != null) {
@@ -175,24 +193,39 @@ final class PdfSalvage {
             last = new String[] {
                 matcher.group(1).replaceAll("\\s", ""), matcher.group(2).replaceAll("\\s", "")};
         }
+        if (last != null && (last[0].isEmpty() || last[1].isEmpty()
+                || last[0].length() % 2 != 0 || last[1].length() % 2 != 0)) {
+            return null;
+        }
         return last;
     }
 
-    private static void appendTrailerRef(String text, Map<Integer, ObjRef> objects, String name,
+    private static boolean appendTrailerRef(String text, Map<Integer, ObjRef> objects, String name,
             StringBuilder trailer) {
         Matcher matcher = TRAILER_REF.matcher(text);
         String found = null;
         while (matcher.find()) {
             if (matcher.group(1).equals(name)) {
-                int number = Integer.parseInt(matcher.group(2));
-                int generation = Integer.parseInt(matcher.group(3));
-                if (objects.containsKey(number)) {
-                    found = " /" + name + " " + number + " " + generation + " R";
+                int number;
+                try {
+                    number = Integer.parseInt(matcher.group(2));
+                    // The bare generation is validated for range only; the scanned
+                    // object's generation is what gets emitted, so a trailer that
+                    // lies about the generation cannot poison the rebuilt trailer.
+                    Integer.parseInt(matcher.group(3));
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                ObjRef ref = objects.get(number);
+                if (ref != null) {
+                    found = " /" + name + " " + number + " " + ref.generation() + " R";
                 }
             }
         }
         if (found != null) {
             trailer.append(found);
+            return true;
         }
+        return false;
     }
 }
