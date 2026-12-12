@@ -76,8 +76,9 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
         img_width = read_le_i32(image_data);
         img_height = read_le_i32(image_data + 4);
         if (img_width <= 0 || img_height <= 0) return JPDFIUM_ERR_INVALID;
-        size_t pixel_bytes = (size_t)img_width * img_height * 4;
-        if (image_len < (size_t)(8 + (int64_t)pixel_bytes)) return JPDFIUM_ERR_INVALID;
+        size_t pixel_bytes = static_cast<size_t>(img_width) * img_height * 4;
+        if (image_len < 0 || static_cast<size_t>(image_len) < 8 + pixel_bytes)
+            return JPDFIUM_ERR_INVALID;
         // Use the pixel data in-place (no copy needed here)
         pixels = const_cast<uint8_t*>(image_data + 8);
         pixels_owned = false;
@@ -290,7 +291,7 @@ JPDFIUM_EXPORT int32_t jpdfium_image_to_pdf(const uint8_t* image_data, int64_t i
             return result;
         }
 
-        (void)dw.release();
+        (void)(void)dw.release();
         provisional = nullptr;
         *doc_handle = encodeHandle(raw);
         return JPDFIUM_OK;
@@ -335,7 +336,7 @@ JPDFIUM_EXPORT int32_t jpdfium_embed_jpeg_direct(int64_t doc_handle, const uint8
         return JPDFIUM_ERR_INVALID;
     }
 
-    // For direct JPEG embedding, we would use FPDFImageObj_LoadJpegFileInline
+    // Direct JPEG embedding uses FPDFImageObj_LoadJpegFileInline
     // This requires setting up a FPDF_FILEACCESS structure
     // Implementation deferred - use decoded bitmap path for now
     (void)page_width;

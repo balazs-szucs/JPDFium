@@ -1,0 +1,50 @@
+{
+  "attachment-multi-af.pdf": {
+    "a-source.txt": {
+      "sha256": "79f4ceedc1a170532bfa820896ccf8d78fdb25d18cc87bf11b93491885a789ec",
+      "len": 136,
+      "af": "Source",
+      "size_override": null
+    },
+    "b-data.bin": {
+      "sha256": "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9",
+      "len": 1024,
+      "af": "Data",
+      "size_override": null
+    },
+    "c-alt.txt": {
+      "sha256": "36babf0000b2f4cc7da7170a712d736ddd93b2a399f1c847ad741dd127682398",
+      "len": 22,
+      "af": "Alternative",
+      "size_override": null
+    },
+    "d-supp.txt": {
+      "sha256": "c62076abf188984947173c0a893d1afdbac40313afec434a9ee984b56b99d7f3",
+      "len": 21,
+      "af": "Supplement",
+      "size_override": null
+    },
+    "e-unspec.txt": {
+      "sha256": "641cec7fb2d2fbecd9be19154b33e8fe45db3bc07e0c0d8f17df995388694c6e",
+      "len": 22,
+      "af": "Unspecified",
+      "size_override": 29
+    }
+  },
+  "attachment-dup-uf.pdf": {
+    "one.txt": {
+      "uf": "dup.txt",
+      "sha256": "48a601807ec482141fe7e6b18d927fe73eddb1427ec15fbee83a3150f45afb84"
+    },
+    "two.txt": {
+      "uf": "dup.txt",
+      "sha256": "2b016169ec875bc884f9a6def1fdeb90b4e013d83bb271e2d200562f589e3d05"
+    }
+  },
+  "attachment-annot-linked.pdf": {
+    "linked.txt": {
+      "sha256": "6bbe82b782bf24a0f9d502e6cb83feab3bdd0b64fffabef7be7a91878d772aef",
+      "af": "Data"
+    }
+  }
+}

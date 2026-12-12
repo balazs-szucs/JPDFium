@@ -46,6 +46,13 @@ public class S11_Attachments {
                 for (Attachment att : atts) {
                     System.out.printf("  [%d] \"%s\" (%d bytes)%n",
                             att.index(), att.name(), att.data().length);
+                    att.key().ifPresent(k -> System.out.printf("      key=%s%n", k));
+                    att.afRelationship().ifPresent(r -> System.out.printf("      AFRelationship=%s%n", r.pdfName()));
+                    att.mimeType().ifPresent(m -> System.out.printf("      MIME=%s%n", m));
+                    att.modDate().ifPresent(d -> System.out.printf("      ModDate=%s%n", d));
+                    att.paramSize().ifPresent(s -> System.out.printf("      Params.Size=%d%n", s));
+                    att.checkSumHex().ifPresent(c -> System.out.printf("      CheckSum=%s (matches=%s)%n",
+                            c, att.checkSumMatchesData()));
                 }
             }
         }
