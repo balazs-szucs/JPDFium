@@ -6,6 +6,7 @@ import stirling.software.jpdfium.internal.PixelFormat;
 import stirling.software.jpdfium.internal.RenderedPageView;
 import stirling.software.jpdfium.model.ColorScheme;
 import stirling.software.jpdfium.model.RenderResult;
+import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.RenderBindings;
 
@@ -85,6 +86,8 @@ public final class RenderOptions {
         if (w <= 0 || h <= 0) {
             return emptyView();
         }
+        // Refuse oversize declared images before FPDF decodes them at declared size.
+        JpdfiumLib.checkImageSizesForRawPage(rawPage, JpdfiumLib.renderPixelCap());
         try {
             MemorySegment bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(w, h, 1);
             if (bitmap.equals(MemorySegment.NULL)) {
