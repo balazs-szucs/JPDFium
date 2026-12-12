@@ -293,6 +293,127 @@ class MetadataRoundTripTest {
         }
     }
 
+    // JREL11 write-path findings (see subagents/jrel11-metawrite/REPORT.md):
+    // /Trapped via setMetadata wrote a String and forked lowercase keys,
+    // leading slashes forked keys on the PDFium path, calendar-impossible
+    // dates passed the grammar check, and unpaired surrogates were silently
+    // replaced by '?' (editor) / U+FFFD (PDFium) instead of rejected.
+
+    @Test
+    void trappedViaSetMetadataIsTypedAndCanonical() throws Exception {
+        byte[] input = basePdf(null);
+        String[][] cases = {
+            {"Trapped", "True", "True"},
+            {"trapped", "false", "False"},
+            {"/TRAPPED", "Unknown", "Unknown"},
+            {"//Trapped", "/True", "True"},
+        };
+        int[] expected = {
+            DocBindings.PDFTRAPPED_TRUE,
+            DocBindings.PDFTRAPPED_FALSE,
+            DocBindings.PDFTRAPPED_UNKNOWN,
+            DocBindings.PDFTRAPPED_TRUE,
+        };
+        for (int i = 0; i < cases.length; i++) {
+            byte[] saved;
+            try (PdfDocument doc = PdfDocument.open(input)) {
+                doc.setMetadata(cases[i][0], cases[i][1]);
+                assertEquals(expected[i], doc.getTrapped(), cases[i][0]);
+                saved = doc.saveBytes();
+            }
+            try (PdfDocument doc = PdfDocument.open(saved)) {
+                assertEquals(expected[i], doc.getTrapped(), cases[i][0] + "=" + cases[i][1]);
+                assertEquals(cases[i][2], doc.metadata("Trapped").orElseThrow());
+            }
+        }
+        for (String bad : new String[] {"garbage", "", "yes"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> PdfMetadataEditor.update(input, Map.of("Trapped", bad)), bad);
+            try (PdfDocument doc = PdfDocument.open(input)) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> doc.setMetadata("Trapped", bad), bad);
+            }
+        }
+    }
+
+    @Test
+    void calendarImpossibleDatesAreRejected() throws Exception {
+        byte[] input = basePdf(null);
+        for (String bad : new String[] {
+            "D:20230229", "D:20230230", "D:20240431", "D:20240101120000+24'00'", "D:20240101120000+99'59'"
+        }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> PdfMetadataEditor.update(input, Map.of("CreationDate", bad)), bad);
+            try (PdfDocument doc = PdfDocument.open(input)) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> doc.setMetadata("ModDate", bad), bad);
+            }
+        }
+        byte[] edited = PdfMetadataEditor.update(input, Map.of("CreationDate", "D:20240229"));
+        assertNotNull(edited);
+        try (PdfDocument doc = PdfDocument.open(edited)) {
+            assertEquals("D:20240229", doc.metadata("CreationDate").orElseThrow());
+        }
+    }
+
+    @Test
+    void leadingSlashesCanonicalizeOnBothWriters() throws Exception {
+        byte[] input = basePdf(null);
+        byte[] saved;
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            doc.setMetadata("//Title", "Slash Title");
+            doc.setMetadata("/MyCustom", "slash-custom");
+            saved = doc.saveBytes();
+        }
+        try (PdfDocument doc = PdfDocument.open(saved)) {
+            assertEquals("Slash Title", doc.metadata("Title").orElseThrow());
+            assertEquals("slash-custom", doc.metadata("MyCustom").orElseThrow());
+            assertEquals("slash-custom", doc.metadata("//MyCustom").orElseThrow());
+        }
+        byte[] edited = PdfMetadataEditor.update(input, Map.of("//Title", "Editor Slash"));
+        assertNotNull(edited);
+        try (PdfDocument doc = PdfDocument.open(edited)) {
+            assertEquals("Editor Slash", doc.metadata("Title").orElseThrow());
+        }
+        // All-slash tags are not keys at all; slash-prefixed date keys must
+        // not bypass date validation by forking a second field.
+        assertThrows(IllegalArgumentException.class,
+                () -> PdfMetadataEditor.update(input, Map.of("/", "v")));
+        assertThrows(IllegalArgumentException.class,
+                () -> PdfMetadataEditor.update(input, Map.of("//CreationDate", "bogus")));
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            assertThrows(IllegalArgumentException.class, () -> doc.setMetadata("/", "v"));
+            assertThrows(IllegalArgumentException.class, () -> doc.setMetadata("///", "v"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> doc.setMetadata("//CreationDate", "bogus"));
+        }
+    }
+
+    @Test
+    void unpairedSurrogatesAreRejectedNotReplaced() throws Exception {
+        byte[] input = basePdf(null);
+        assertThrows(IllegalArgumentException.class,
+                () -> PdfMetadataEditor.update(input, Map.of("Title", "lone\ud800x")));
+        assertThrows(IllegalArgumentException.class,
+                () -> PdfMetadataEditor.update(input, Map.of("bad\ud800key", "v")));
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> doc.setMetadata("Title", "lone\ud800x"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> doc.setMetadata("Title", "unpaired\udc00x"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> doc.setMetadata("bad\ud800key", "v"));
+        }
+    }
+
+    @Test
+    void editorCorruptInputThrowsInsteadOfReturningNull() {
+        assertThrows(JPDFiumException.class,
+                () -> PdfMetadataEditor.update(
+                        "not a pdf".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        Map.of("Title", "x")));
+    }
+
     @Test
     void fileBackedEditorRoundTrips() throws Exception {
         byte[] input = basePdf(null);

@@ -1733,29 +1733,58 @@ public final class PdfDocument implements AutoCloseable {
      *
      * <p>Standard tag names are matched case-insensitively and written with
      * their canonical spelling ({@code "title"} writes {@code /Title}).
-     * Custom keys are accepted and stay readable via {@link #metadata(String)}.
-     * {@code /Info} only: any XMP packet is left untouched, so XMP copies of
-     * the field (e.g. {@code dc:title}) are <em>not</em> kept in sync.
+     * Leading {@code /}s are dropped for every tag, so {@code "/MyCustom"},
+     * {@code "//Title"} and {@code "MyCustom"} name the keys a PDF reader
+     * would show for them. Custom keys are accepted and stay readable via
+     * {@link #metadata(String)}. {@code /Trapped} is name-typed in PDF, so
+     * this method routes it to the typed setter (values {@code True},
+     * {@code False}, {@code Unknown}, any case) instead of writing a
+     * string; anything else is rejected. {@code /Info} only: any XMP
+     * packet is left untouched, so XMP copies of the field (e.g.
+     * {@code dc:title}) are <em>not</em> kept in sync.
      *
-     * @throws IllegalArgumentException if {@code tag} is null/empty or contains
-     *         NUL, if {@code value} is null (use {@code PdfMetadataEditor} to
-     *         remove a key) or contains NUL (the native C string would
-     *         silently truncate it), or if {@code tag} is a date field and
-     *         {@code value} is not a valid PDF date
+     * @throws IllegalArgumentException if {@code tag} is null/empty,
+     *         all-slashes, or contains NUL or an unpaired surrogate, if
+     *         {@code value} is null (use {@code PdfMetadataEditor} to
+     *         remove a key) or contains NUL or an unpaired surrogate (the
+     *         native encoders would silently truncate/replace them), if
+     *         {@code tag} is a date field and {@code value} is not a valid
+     *         PDF date, or if {@code tag} is {@code Trapped} and {@code
+     *         value} is not True/False/Unknown
      */
     public void setMetadata(String tag, String value) {
         ensureOpen();
-        if (tag == null || tag.isEmpty() || tag.indexOf('\0') >= 0) {
-            throw new IllegalArgumentException("metadata tag must not be null, empty, or contain NUL");
+        if (tag == null || tag.isEmpty() || tag.indexOf('\0') >= 0
+                || MetadataTag.containsUnpairedSurrogate(tag)) {
+            throw new IllegalArgumentException(
+                    "metadata tag must not be null, empty, or contain NUL or an unpaired surrogate");
         }
         if (value == null) {
             throw new IllegalArgumentException(
                     "metadata value must not be null; use PdfMetadataEditor to remove a key");
         }
-        if (value.indexOf('\0') >= 0) {
-            throw new IllegalArgumentException("metadata value must not contain NUL");
+        if (value.indexOf('\0') >= 0 || MetadataTag.containsUnpairedSurrogate(value)) {
+            throw new IllegalArgumentException(
+                    "metadata value must not contain NUL or an unpaired surrogate");
         }
-        String canonicalTag = MetadataTag.canonicalKey(tag);
+        String bareTag = MetadataTag.stripLeadingSlashes(tag);
+        if (bareTag.isEmpty()) {
+            throw new IllegalArgumentException("metadata tag must not consist only of '/'");
+        }
+        if (MetadataTag.isTrappedKey(bareTag)) {
+            String trapped = MetadataTag.canonicalTrapped(value);
+            if (trapped == null) {
+                throw new IllegalArgumentException(
+                        "invalid /Trapped value: " + value + " (expected True, False, or Unknown)");
+            }
+            setTrappedStatus(switch (trapped) {
+                case "True" -> DocBindings.PDFTRAPPED_TRUE;
+                case "False" -> DocBindings.PDFTRAPPED_FALSE;
+                default -> DocBindings.PDFTRAPPED_UNKNOWN;
+            });
+            return;
+        }
+        String canonicalTag = MetadataTag.canonicalKey(bareTag);
         if (MetadataTag.isDateKey(canonicalTag) && !MetadataTag.isValidPdfDate(value)) {
             throw new IllegalArgumentException(
                     "invalid PDF date for " + canonicalTag + ": " + value
@@ -1794,13 +1823,16 @@ public final class PdfDocument implements AutoCloseable {
 
     /** Set /Trapped to false. */
     public void setTrappedFalse() {
+        setTrappedStatus(DocBindings.PDFTRAPPED_FALSE);
+    }
+
+    private void setTrappedStatus(int status) {
         ensureOpen();
         if (DocBindings.EPDF_SetMetaTrapped == null) {
             throw new JPDFiumException("EPDF_SetMetaTrapped is not available in this PDFium build");
         }
         try {
-            int ok = (int) DocBindings.EPDF_SetMetaTrapped.invokeExact(
-                    rawHandle(), DocBindings.PDFTRAPPED_FALSE);
+            int ok = (int) DocBindings.EPDF_SetMetaTrapped.invokeExact(rawHandle(), status);
             if (ok == 0) throw new JPDFiumException("EPDF_SetMetaTrapped failed");
             markContentModified();
         } catch (Throwable t) {
@@ -1859,13 +1891,16 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Get a specific metadata value by tag (e.g., "Title", "Author", "Creator").
-     * Standard tags match case-insensitively; any other {@code /Info} key
-     * (custom keys, {@code "GTS_PDFXVersion"}) is looked up verbatim.
+     * Standard tags match case-insensitively with leading {@code /}s
+     * ignored; any other {@code /Info} key (custom keys,
+     * {@code "GTS_PDFXVersion"}) is looked up verbatim after the same
+     * leading-slash stripping the writers apply.
      */
     public Optional<String> metadata(String tag) {
         if (tag == null) return Optional.empty();
+        String bare = MetadataTag.stripLeadingSlashes(tag);
         for (MetadataTag metadataTag : MetadataTag.values()) {
-            if (metadataTag.pdfKey().equalsIgnoreCase(tag)) {
+            if (metadataTag.pdfKey().equalsIgnoreCase(bare)) {
                 return PdfMetadata.of(rawHandleForRead()).get(metadataTag);
             }
         }

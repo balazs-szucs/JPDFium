@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.panama;
 
+import stirling.software.jpdfium.doc.MetadataTag;
 import stirling.software.jpdfium.doc.PdfSecurity;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -684,9 +685,10 @@ public final class QpdfLib {
             return null;
         }
         for (String key : fields.keySet()) {
-            if (key == null || key.isEmpty() || key.indexOf('\0') >= 0) {
+            if (key == null || key.isEmpty() || key.indexOf('\0') >= 0
+                    || MetadataTag.containsUnpairedSurrogate(key)) {
                 throw new IllegalArgumentException(
-                        "metadata key must not be empty or contain NUL");
+                        "metadata key must not be empty, contain NUL, or hold an unpaired surrogate");
             }
         }
         Semaphore held = acquireSlotOrThrow("metadata update");
@@ -699,6 +701,12 @@ public final class QpdfLib {
                 valuesSeg = call.arena.allocate(ADDRESS, fields.size());
                 int i = 0;
                 for (Map.Entry<String, String> entry : fields.entrySet()) {
+                    if (entry.getValue() != null
+                            && MetadataTag.containsUnpairedSurrogate(entry.getValue())) {
+                        throw new IllegalArgumentException(
+                                "metadata value for " + entry.getKey()
+                                        + " must not contain an unpaired surrogate");
+                    }
                     keysSeg.setAtIndex(ADDRESS, i, call.cString(entry.getKey()));
                     valuesSeg.setAtIndex(ADDRESS, i, call.cString(entry.getValue()));
                     i++;
@@ -724,9 +732,10 @@ public final class QpdfLib {
         }
         if (!Files.isReadable(input)) return false;
         for (String key : fields.keySet()) {
-            if (key == null || key.isEmpty() || key.indexOf('\0') >= 0) {
+            if (key == null || key.isEmpty() || key.indexOf('\0') >= 0
+                    || MetadataTag.containsUnpairedSurrogate(key)) {
                 throw new IllegalArgumentException(
-                        "metadata key must not be empty or contain NUL");
+                        "metadata key must not be empty, contain NUL, or hold an unpaired surrogate");
             }
         }
         Semaphore held = acquireSlotOrThrow("metadata update");
@@ -744,6 +753,12 @@ public final class QpdfLib {
                 valuesSeg = call.arena.allocate(ADDRESS, fields.size());
                 int i = 0;
                 for (Map.Entry<String, String> entry : fields.entrySet()) {
+                    if (entry.getValue() != null
+                            && MetadataTag.containsUnpairedSurrogate(entry.getValue())) {
+                        throw new IllegalArgumentException(
+                                "metadata value for " + entry.getKey()
+                                        + " must not contain an unpaired surrogate");
+                    }
                     keysSeg.setAtIndex(ADDRESS, i, call.cString(entry.getKey()));
                     valuesSeg.setAtIndex(ADDRESS, i, call.cString(entry.getValue()));
                     i++;

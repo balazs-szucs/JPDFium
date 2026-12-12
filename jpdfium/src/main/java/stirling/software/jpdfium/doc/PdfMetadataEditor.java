@@ -16,12 +16,16 @@ import java.util.Map;
  * Existing digital signatures are not preserved.
  *
  * <p>Standard keys are canonicalized case-insensitively ({@code "title"}
- * writes {@code /Title}); custom keys are passed through. Validation runs
- * before the native call: null/empty/NUL keys, NUL values (they would
- * silently truncate at the C string boundary), non-PDF-grammar
+ * writes {@code /Title}); leading {@code /}s on any key are dropped, so
+ * {@code "/MyCustom"} and {@code "MyCustom"} name the same key. Validation
+ * runs before the native call: null/empty/all-slash/NUL keys, NUL or
+ * unpaired-surrogate values (they would silently truncate or be replaced
+ * at the C string boundary), non-PDF-grammar
  * {@code CreationDate}/{@code ModDate} values, and {@code /Trapped} values
  * other than {@code True}/{@code False}/{@code Unknown} are rejected with
  * {@link IllegalArgumentException}. A {@code null} value removes the key.
+ * A native failure (corrupt input, wrong password, unsupported build)
+ * throws instead of returning {@code null} bytes.
  */
 public final class PdfMetadataEditor {
 
@@ -59,7 +63,12 @@ public final class PdfMetadataEditor {
         if (input == null || input.length == 0) {
             throw new IllegalArgumentException("input PDF bytes must not be null or empty");
         }
-        return QpdfLib.setDocInfo(input, validate(fields), password);
+        byte[] result = QpdfLib.setDocInfo(input, validate(fields), password);
+        if (result == null) {
+            throw new JPDFiumException("qpdf metadata update failed"
+                    + " (unsupported native build, invalid input, or wrong password)");
+        }
+        return result;
     }
 
     /** Update or remove {@code /Info} entries file-to-file. */
@@ -96,21 +105,27 @@ public final class PdfMetadataEditor {
         for (Map.Entry<String, String> entry : fields.entrySet()) {
             String key = entry.getKey();
             String value = entry.getValue();
-            if (key == null || key.isEmpty() || key.indexOf('\0') >= 0) {
+            if (key == null || key.isEmpty() || key.indexOf('\0') >= 0
+                    || MetadataTag.containsUnpairedSurrogate(key)) {
                 throw new IllegalArgumentException(
-                        "metadata key must not be null, empty, or contain NUL");
+                        "metadata key must not be null, empty, contain NUL, or hold an unpaired surrogate");
             }
-            if (value != null && value.indexOf('\0') >= 0) {
-                throw new IllegalArgumentException("metadata value for " + key + " must not contain NUL");
+            if (value != null && (value.indexOf('\0') >= 0
+                    || MetadataTag.containsUnpairedSurrogate(value))) {
+                throw new IllegalArgumentException(
+                        "metadata value for " + key + " must not contain NUL or an unpaired surrogate");
             }
-            String canonical = MetadataTag.canonicalKey(key);
-            String bare = canonical.startsWith("/") ? canonical.substring(1) : canonical;
+            String bareKey = MetadataTag.stripLeadingSlashes(key);
+            if (bareKey.isEmpty()) {
+                throw new IllegalArgumentException("metadata key must not consist only of '/'");
+            }
+            String canonical = MetadataTag.canonicalKey(bareKey);
             if (value != null && MetadataTag.isDateKey(canonical) && !MetadataTag.isValidPdfDate(value)) {
                 throw new IllegalArgumentException(
-                        "invalid PDF date for " + bare + ": " + value
+                        "invalid PDF date for " + canonical + ": " + value
                                 + " (expected D:YYYYMMDDHHmmSS with optional zone, e.g. D:20240101120000+01'00')");
             }
-            if (bare.equalsIgnoreCase("Trapped")) {
+            if (MetadataTag.isTrappedKey(bareKey)) {
                 canonical = "Trapped";
                 if (value != null) {
                     value = canonicalTrapped(value);
@@ -122,11 +137,11 @@ public final class PdfMetadataEditor {
     }
 
     private static String canonicalTrapped(String value) {
-        String bare = value.startsWith("/") ? value.substring(1) : value;
-        for (String allowed : new String[] {"True", "False", "Unknown"}) {
-            if (allowed.equalsIgnoreCase(bare)) return allowed;
+        String normalized = MetadataTag.canonicalTrapped(value);
+        if (normalized == null) {
+            throw new IllegalArgumentException(
+                    "invalid /Trapped value: " + value + " (expected True, False, or Unknown)");
         }
-        throw new IllegalArgumentException(
-                "invalid /Trapped value: " + value + " (expected True, False, or Unknown)");
+        return normalized;
     }
 }
