@@ -98,6 +98,13 @@ public final class JpdfiumLib {
      */
     private static final long DEFAULT_MAX_RENDER_PIXELS = 0L;
 
+     /**
+      * Hard render ceiling, matching kMaxRenderPixelsInt in the bridge.
+      * Render paths must not allocate beyond it; callers can lower it via
+      * jpdfium.maxRenderPixels.
+      */
+    public static final long HARD_MAX_RENDER_PIXELS = 268_435_456L;
+
     static {
         NativeLoader.ensureLoaded();
         // Renderer selection is fixed for the JVM lifetime. Skia is the default
@@ -258,68 +265,9 @@ public final class JpdfiumLib {
     static void checkAbiCompatible(int version, long ptrSize, long rectfSize, long rightOff,
             long ulongSize, long leftOff, long bottomOff, long topOff, long matrixSize,
             long fileWriteSize, long fileWriteVersion, long hasSkia, long hasQpdf) {
-        if (version != EXPECTED_ABI_VERSION) {
-            throw new JPDFiumException(
-                    "Unsupported native bridge ABI version " + version + " (expected "
-                            + EXPECTED_ABI_VERSION + " on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (ptrSize != EXPECTED_PTR_SIZE) {
-            throw new JPDFiumException("Unsupported native pointer width " + ptrSize + " (expected "
-                    + EXPECTED_PTR_SIZE + " on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (rectfSize != EXPECTED_RECTF_SIZE) {
-            throw new JPDFiumException("Unsupported FS_RECTF size " + rectfSize + " (expected "
-                    + EXPECTED_RECTF_SIZE + " on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (rightOff != EXPECTED_RECTF_RIGHT_OFFSET) {
-            throw new JPDFiumException("Unsupported FS_RECTF.right offset " + rightOff + " (expected "
-                    + EXPECTED_RECTF_RIGHT_OFFSET + " on " + NativeLoader.detectPlatform() + ")");
-        }
-        // Unsigned long is platform-dependent (LP64 vs LLP64): PDFium uses it
-        // in FPDF_FILEACCESS/FPDF_FILEWRITE and signature string lengths. The
-        // probe must equal the host canonical C long width that the Java FFM
-        // mappings assume (see PdfVersionConverter): accepting either width
-        // would pass a bridge whose C layouts disagree with this JVM, and the
-        // callback would then read a truncated or over-wide size on Windows.
-        long expectedUlong = Linker.nativeLinker().canonicalLayouts().get("long").byteSize();
-        if (ulongSize != expectedUlong) {
-            throw new JPDFiumException("Unsupported native unsigned long width " + ulongSize
-                    + " (expected " + expectedUlong + " on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (leftOff != 0) {
-            throw new JPDFiumException("Unsupported FS_RECTF.left offset " + leftOff
-                    + " (expected 0 on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (topOff != 4) {
-            throw new JPDFiumException("Unsupported FS_RECTF.top offset " + topOff
-                    + " (expected 4 on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (bottomOff != 12) {
-            throw new JPDFiumException("Unsupported FS_RECTF.bottom offset " + bottomOff
-                    + " (expected 12 on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (matrixSize != 24) {
-            throw new JPDFiumException("Unsupported FS_MATRIX size " + matrixSize
-                    + " (expected 24 on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (fileWriteVersion != 1) {
-            throw new JPDFiumException("Unsupported FPDF_FILEWRITE version " + fileWriteVersion
-                    + " (expected 1 per fpdf_save.h on " + NativeLoader.detectPlatform() + ")");
-        }
-        if (fileWriteSize != EXPECTED_FILEWRITE_SIZE) {
-            throw new JPDFiumException("Unsupported FPDF_FILEWRITE size " + fileWriteSize
-                    + " (expected " + EXPECTED_FILEWRITE_SIZE + " on "
-                    + NativeLoader.detectPlatform() + ")");
-        }
-        // Feature identity is informational at handshake time (Skia/QPDF
-        // absence surfaces as ERR_NOT_FOUND or renderer fallback at use time),
-        // but unknown probe values (-1) mean an old bridge that predates the
-        // probe and must be rejected.
-        if (hasSkia < 0 || hasSkia > 1 || hasQpdf < 0 || hasQpdf > 1) {
-            throw new JPDFiumException("Unsupported feature-identity probe hasSkia=" + hasSkia
-                    + " hasQpdf=" + hasQpdf + " on " + NativeLoader.detectPlatform()
-                    + " (bridge predates feature probes; rebuild natives)");
-        }
+        // Comparison lives in BridgeAbi (see there); delegate kept for callers.
+        BridgeAbi.check(version, ptrSize, rectfSize, rightOff, ulongSize, leftOff, bottomOff,
+                topOff, matrixSize, fileWriteSize, fileWriteVersion, hasSkia, hasQpdf);
     }
 
     static void checkAbiCompatible(int version, long ptrSize, long rectfSize, long rightOff) {
@@ -344,7 +292,7 @@ public final class JpdfiumLib {
             case ERR_PASSWORD          -> new PdfPasswordException("Password required/incorrect - " + ctx);
             case ERR_IO                -> new JPDFiumException("IO error - " + ctx);
             case ERR_INVALID           -> new PdfCorruptException("Invalid/corrupt PDF - " + ctx);
-            case ERR_NOT_FOUND         -> new JPDFiumException("Resource not found - " + ctx);
+            case ERR_NOT_FOUND         -> new JPDFiumException("Resource not found - " + ctx, rc);
             case ERR_REDACTED_SAVE     -> new RedactedSaveException(
                     "Incremental save refused after content redaction (use full save) - " + ctx);
             case ERR_UNCOMMITTED_MARKS -> new UncommittedMarksException(
@@ -360,7 +308,7 @@ public final class JpdfiumLib {
                     "Content was modified before the operation failed - " + ctx, ERR_CONTENT_MUTATED);
             case ERR_ALLOC             -> new JPDFiumException(
                     "Native output allocation failed - " + ctx, ERR_ALLOC);
-            default                    -> new JPDFiumException("Native error " + rc + " - " + ctx);
+            default                    -> new JPDFiumException("Native error " + rc + " - " + ctx, rc);
         };
     }
 
@@ -969,8 +917,9 @@ public final class JpdfiumLib {
         float ph = pageHeight0(page);
         long w = Math.max(1, (long) Math.floor(pw * scale));
         long h = Math.max(1, (long) Math.floor(ph * scale));
-        long pixels = w * h;
-        if (pixels > maxPixels) {
+        // Overflow-safe comparison: w*h itself can wrap for absurd page
+        // boxes, which would read as under-budget.
+        if (w > maxPixels / h) {
             throw new JPDFiumException(String.format(
                     "refusing to render %dx%d pixels (page %.1fx%.1f pt at %d dpi) - "
                             + "exceeds jpdfium.maxRenderPixels=%d. Reduce the DPI or raise "
@@ -1048,13 +997,22 @@ public final class JpdfiumLib {
                 check(JpdfiumH.jpdfium_rust_svg_to_rgba(cSvg, svg.length, width, height,
                         ADDR_SCRATCH, LONG_SCRATCH, INT_SCRATCH, INT2_SCRATCH), "svgToNative");
                 MemorySegment ptr = ADDR_SCRATCH.get(ADDRESS, 0);
-                long len = checkNativeBuffer(ptr, LONG_SCRATCH.get(JAVA_LONG, 0), "svgToNative", false);
-                int w = INT_SCRATCH.get(JAVA_INT, 0);
-                int h = INT2_SCRATCH.get(JAVA_INT, 0);
-                if (ptr == null) {
-                    throw new JPDFiumException("svgToNative returned no buffer");
+                try {
+                    long len = checkNativeBuffer(ptr, LONG_SCRATCH.get(JAVA_LONG, 0), "svgToNative", false);
+                    int w = INT_SCRATCH.get(JAVA_INT, 0);
+                    int h = INT2_SCRATCH.get(JAVA_INT, 0);
+                    if (ptr == null) {
+                        throw new JPDFiumException("svgToNative returned no buffer");
+                    }
+                    return new SvgRaster(ptr.reinterpret(len), w, h);
+                } catch (Throwable failure) {
+                    // checkNativeBuffer/reinterpret failure must not leak the
+                    // Rust-owned raster buffer.
+                    if (ptr != null && !ptr.equals(MemorySegment.NULL)) {
+                        JpdfiumH.jpdfium_rust_free(ptr);
+                    }
+                    throw failure;
                 }
-                return new SvgRaster(ptr.reinterpret(len), w, h);
             });
         }
     }
@@ -1155,8 +1113,13 @@ public final class JpdfiumLib {
             // first: without a pixel cap a huge page at high dpi would overflow int unchecked.
             long lw = Math.max(1L, (long) Math.floor(pageWidth0(page) * (double) dpi / 72.0));
             long lh = Math.max(1L, (long) Math.floor(pageHeight0(page) * (double) dpi / 72.0));
-            if (lw > Integer.MAX_VALUE / 4 || lw * lh > Integer.MAX_VALUE - 8) {
-                throw new JPDFiumException("render too large: " + lw + "x" + lh);
+            // Same hard ceiling as the native bridge (docs/rendering.md):
+            // side checks first so the product below cannot overflow long.
+            if (lw > HARD_MAX_RENDER_PIXELS || lh > HARD_MAX_RENDER_PIXELS
+                    || lw * lh > HARD_MAX_RENDER_PIXELS
+                    || lw > Integer.MAX_VALUE / 4 || lw * lh > Integer.MAX_VALUE - 8) {
+                throw new JPDFiumException("render too large: " + lw + "x" + lh
+                        + " (ceiling " + HARD_MAX_RENDER_PIXELS + " pixels)");
             }
             int w = (int) lw;
             int h = (int) lh;
@@ -1332,8 +1295,8 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_doc_sanitize_report(doc, ADDR_SCRATCH), "docSanitizeReport");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
+            String result;
+            try { result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
             return result;
         });
     }
@@ -1381,8 +1344,8 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_text_get_chars(page, ADDR_SCRATCH), "textGetChars");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
+            String result;
+            try { result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
             return result;
         });
     }
@@ -1393,8 +1356,8 @@ public final class JpdfiumLib {
             return PdfiumRuntime.execute(() -> {
                 check(JpdfiumH.jpdfium_text_find(page, cQuery, ADDR_SCRATCH), "textFind");
                 MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-                String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-                JpdfiumH.jpdfium_free_string(strPtr);
+                String result;
+                try { result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
                 return result;
             });
         }
@@ -1621,8 +1584,8 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_text_get_char_positions(page, ADDR_SCRATCH), "textGetCharPositions");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
+            String result;
+            try { result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
             return result;
         });
     }
@@ -1749,8 +1712,8 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_annot_get_redacts_json(page, ADDR_SCRATCH), "annotGetRedactsJson");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
+            String result;
+            try { result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
             return result;
         });
     }
@@ -1904,8 +1867,8 @@ public final class JpdfiumLib {
         return PdfiumRuntime.execute(() -> {
             check(JpdfiumH.jpdfium_signature_info(doc, index, ADDR_SCRATCH), "signatureInfo");
             MemorySegment strPtr = ADDR_SCRATCH.get(ADDRESS, 0);
-            String result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8);
-            JpdfiumH.jpdfium_free_string(strPtr);
+            String result;
+            try { result = FfmHelper.readNativeString(strPtr, StandardCharsets.UTF_8); } finally { JpdfiumH.jpdfium_free_string(strPtr); }
             return result;
         });
     }

@@ -1,6 +1,7 @@
 // jpdfium_repair.cpp - PDF structural repair pipeline.
 
 #if !defined(_WIN32) && !defined(_FILE_OFFSET_BITS)
+// NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp)
 #define _FILE_OFFSET_BITS 64
 #endif
 
@@ -159,6 +160,11 @@ bool publish_staged(const std::string& staging, const char* destination) {
     std::string staging;
     FILE* f = open_staging_sibling(path, staging);
     if (!f) return false;
+    if (len < 0) {
+        std::fclose(f);
+        std::remove(staging.c_str());
+        return false;
+    }
     const size_t wrote = std::fwrite(data, 1, static_cast<size_t>(len), f);
     const bool flushed = std::fclose(f) == 0;
     if (!flushed || wrote != static_cast<size_t>(len) || !publish_staged(staging, path)) {
@@ -498,11 +504,24 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
         os << "\"xref_valid\":false,";
         os << "\"trailer_valid\":false,";
         os << "\"issues\":[{\"message\":\"" << escaped << "\"}]";
+    } catch (...) {
+        // Non-QPDF exceptions (bad_alloc, std::exception from qpdf internals)
+        // must not cross the FFI boundary either.
+        os.str("");
+        os.clear();
+        os << "{";
+        os << "\"status\":\"fatal\",";
+        os << "\"warning_count\":0,";
+        os << "\"page_count\":0,";
+        os << "\"xref_valid\":false,";
+        os << "\"trailer_valid\":false,";
+        os << "\"issues\":[{\"message\":\"inspect failed with unknown error\"}]";
     }
 
     os << "}";
 
     *diagnosticJson = strdup(os.str().c_str());
+    if (!*diagnosticJson) return JPDFIUM_ERR_NATIVE;
     return 0;
 }
 

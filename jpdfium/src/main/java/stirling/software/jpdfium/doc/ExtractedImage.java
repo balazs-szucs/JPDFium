@@ -30,10 +30,12 @@ public record ExtractedImage(
     public BufferedImage toBufferedImage() {
         if (decodedBytes == null || decodedBytes.length == 0 || width <= 0 || height <= 0) {
             // Decode raw bytes through the active codec (libvips when
-            // present, ImageIO otherwise) as a last resort.
+            // present, ImageIO otherwise) as a last resort. Stored pixels:
+            // rawBytes are PDF-contained codestreams, where EXIF inside a
+            // DCT stream is not honoured by PDF viewers.
             if (rawBytes != null && rawBytes.length > 0) {
                 try {
-                    return ImageCodecs.decodeImage(rawBytes);
+                    return ImageCodecs.decodeImageStored(rawBytes);
                 } catch (IOException | RuntimeException _) {}
             }
             return new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);

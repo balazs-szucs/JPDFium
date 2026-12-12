@@ -152,7 +152,7 @@ bool compilePcre2(const std::u32string& pattern, bool caseless, Pcre2Pattern& ou
     pcre2_set_match_limit(mctx, kPcre2MatchLimit);
     pcre2_set_depth_limit(mctx, kPcre2DepthLimit);
     // JIT stack 32KB initial / 512KB max; freed by the Pcre2Pattern destructor.
-    pcre2_jit_stack* jst = pcre2_jit_stack_create(32 * 1024, 512 * 1024, nullptr);
+    pcre2_jit_stack* jst = pcre2_jit_stack_create(32ull * 1024, 512ull * 1024, nullptr);
     if (jst) pcre2_jit_stack_assign(mctx, nullptr, jst);
     out.code = code;
     out.md = md;
@@ -398,8 +398,10 @@ static void coverOutlineLessGlyph(FPDF_TEXTPAGE textPage, int index, double* l, 
     if (em <= 0 || !FPDFText_GetCharOrigin(textPage, index, &ox, &oy)) return;
     double thin = kOutlineLessThicknessEm * em;
     double margin = kOriginMarginEm * em;
+    // NOLINTBEGIN(clang-analyzer-core.UndefinedBinaryOperatorResult)
     bool upright =
         m.d > 0 && std::fabs(m.b) <= 0.01f * std::fabs(m.a) && std::fabs(m.c) <= 0.01f * m.d;
+    // NOLINTEND(clang-analyzer-core.UndefinedBinaryOperatorResult)
     if (upright && m.a > 0) {
         if (*t - *b >= thin) return;
         *l = ox - margin;
@@ -823,7 +825,7 @@ static void appendMatchChars(CharBoxCache& chars, const std::vector<int>& idxMap
 #ifdef JPDFIUM_HAS_PCRE2
 // Run a compiled PCRE2 pattern over the search buffer -> TextMatch vector.
 // Non-overlapping matches (same iteration model as wsregex_iterator).
-static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
+static bool collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
                                 const std::vector<int>& idxMap, const Pcre2Pattern& pc,
                                 float padding, std::vector<TextMatch>& out) {
     size_t offset = 0;
@@ -831,7 +833,7 @@ static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
         int rc = pcre2_match(pc.code, reinterpret_cast<PCRE2_SPTR>(text.data()), text.size(),
                              offset, 0, pc.md, pc.mctx);
         if (rc == PCRE2_ERROR_NOMATCH) break;
-        if (rc < 0) break;  // error (limit exceeded): report what matched so far
+        if (rc < 0) return false;  // limit/other error: partial matches are not a complete scan
         PCRE2_SIZE* ov = pcre2_get_ovector_pointer(pc.md);
         PCRE2_SIZE start = ov[0];
         PCRE2_SIZE end = ov[1];
@@ -844,13 +846,14 @@ static void collectPcre2Matches(CharBoxCache& chars, const std::u32string& text,
                          padding, out);
         offset = end;
     }
+    return true;
 }
 
-void collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
+bool collectPcre2Matches(FPDF_TEXTPAGE textPage, const std::u32string& text,
                          const std::vector<int>& idxMap, const Pcre2Pattern& pc, float padding,
                          std::vector<TextMatch>& out) {
     CharBoxCache chars(textPage);
-    collectPcre2Matches(chars, text, idxMap, pc, padding, out);
+    return collectPcre2Matches(chars, text, idxMap, pc, padding, out);
 }
 
 // Must stay in sync with FastKeywordIndex.isKeywordSpace(), the prefilter that
@@ -909,14 +912,14 @@ static bool buildLiteralAlternation(const char** words, int32_t wordCount, bool 
     std::u32string body;
     for (const auto& esc : escaped) {
         body += esc;
-        body += U"|";
+        body += U'|';
     }
     body.pop_back();  // trailing '|'
     pattern.clear();
     if (wholeWord) pattern += U"\\b";
     pattern += U"(?:";
     pattern += body;
-    pattern += U")";
+    pattern += U')';
     if (wholeWord) pattern += U"\\b";
     return true;
 }
@@ -926,7 +929,7 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                       bool wholeWord, bool caseSensitive, bool useRegex, float padding,
                       std::vector<TextMatch>& matches,
                       std::vector<Pcre2Pattern>* outCompiledPatterns, int& rejectedPatterns,
-                      int& compiledCount) {
+                      int& compiledCount, int& matchLimitErrors) {
     CharBoxCache chars(tp);
     uint64_t sig = computePatternSignature(words, wordCount, wholeWord, caseSensitive, useRegex);
     std::string key = buildCanonicalKey(words, wordCount, wholeWord, caseSensitive, useRegex);
@@ -971,7 +974,10 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                 int rc = pcre2_match(pc.code, reinterpret_cast<PCRE2_SPTR>(wtext.data()),
                                      wtext.size(), offset, 0, pc.md, pc.mctx);
                 if (rc == PCRE2_ERROR_NOMATCH) break;
-                if (rc < 0) break;
+                if (rc < 0) {
+                    ++matchLimitErrors;
+                    break;
+                }
                 PCRE2_SIZE* ov = pcre2_get_ovector_pointer(pc.md);
                 PCRE2_SIZE start = ov[0];
                 PCRE2_SIZE end = ov[1];
@@ -993,7 +999,8 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                 Pcre2Pattern pc;
                 if (createPatternFromCode(cached->codes[wi], cached->jst, pc)) {
                     compiledCount++;
-                    collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches);
+                    if (!collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches))
+                        ++matchLimitErrors;
                     if (outCompiledPatterns) outCompiledPatterns->push_back(std::move(pc));
                 } else {
                     // Wrapper allocation (match data/context) failed under
@@ -1028,7 +1035,8 @@ void scanPagePatterns(DocCore* core, FPDF_TEXTPAGE tp, const std::u32string& wte
                     pc.jst = sharedJst;
                     pcre2_jit_stack_assign(pc.mctx, nullptr, sharedJst);
                 }
-                collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches);
+                if (!collectPcre2Matches(chars, wtext, idxMap, pc, padding, matches))
+                    ++matchLimitErrors;
                 if (cache) {
                     newCodes.push_back(pc.code);
                     if (!sharedJst && pc.jst) sharedJst = pc.jst;
@@ -1287,6 +1295,7 @@ void alignMatchesToShapedClusters(FPDF_TEXTPAGE tp, std::vector<TextMatch>& matc
             if (!lastPos.count(o) || pos > lastPos[o]) lastPos[o] = pos;
         }
         bool extended = false;
+        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
         for (auto& [o, fp] : firstPos) {
             const ShapeRun& run = runs[o];
             int lp = lastPos[o];
