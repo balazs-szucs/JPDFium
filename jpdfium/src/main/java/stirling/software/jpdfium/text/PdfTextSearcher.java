@@ -3,9 +3,15 @@ package stirling.software.jpdfium.text;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Structured text search across PDF pages.
@@ -44,16 +50,35 @@ public final class PdfTextSearcher {
     /**
      * Search for text on a specific page.
      *
+     * <p>The query is also tried in its Hangul-composed form
+     * ({@link HangulComposer}) and its NFD-decomposed form, and the results
+     * are merged (exact duplicates removed, ordered by start index), so a
+     * composed-syllable query finds decomposed-jamo text and vice versa.
+     * Match start/length stay in the page's own character indexes: a match
+     * found via the decomposed form reports the decomposed length.
+     *
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @param query     text to search for
      * @return list of matches on this page
      */
     public static List<SearchMatch> searchPage(PdfDocument doc, int pageIndex, String query) {
+        Set<String> variants = new LinkedHashSet<>();
+        variants.add(query);
+        variants.add(HangulComposer.composeHangul(query));
+        if (query != null) variants.add(Normalizer.normalize(query, Normalizer.Form.NFD));
+        Map<String, SearchMatch> byKey = new LinkedHashMap<>();
         try (PdfPage page = doc.page(pageIndex)) {
-            String json = page.findTextJson(query);
-            return parseMatchesJson(json, pageIndex);
+            for (String variant : variants) {
+                if (variant == null) continue;
+                for (SearchMatch match : parseMatchesJson(page.findTextJson(variant), pageIndex)) {
+                    byKey.putIfAbsent(match.startIndex() + ":" + match.length(), match);
+                }
+            }
         }
+        List<SearchMatch> results = new ArrayList<>(byKey.values());
+        results.sort(Comparator.comparingInt(SearchMatch::startIndex).thenComparingInt(SearchMatch::length));
+        return Collections.unmodifiableList(results);
     }
 
     /**

@@ -756,6 +756,8 @@ public final class PdfPage implements AutoCloseable {
      * <p>Uses high-fidelity UTF-16LE text extraction ({@code EPDFText_GetTextFull})
      * with emoji and surrogate pair preservation when available in the native runtime,
      * and falls back cleanly to standard {@code FPDFText_GetText}.
+     * Conjoining Hangul jamo clusters are composed into precomposed
+     * syllables (see {@link stirling.software.jpdfium.text.HangulComposer}).
      *
      * @return extracted plain text from the page
      */
@@ -782,7 +784,8 @@ public final class PdfPage implements AutoCloseable {
                         MemorySegment buf = arena.allocate(ValueLayout.JAVA_SHORT, req);
                         int written = (int) fullText.invokeExact(textPage, buf, req);
                         if (written > 1) {
-                            return FfmHelper.fromWideString(buf, written * 2L);
+                            return stirling.software.jpdfium.text.HangulComposer.composeHangul(
+                                    FfmHelper.fromWideString(buf, written * 2L));
                         }
                     } else {
                         return "";
@@ -801,7 +804,8 @@ public final class PdfPage implements AutoCloseable {
                 MemorySegment buf = arena.allocate(ValueLayout.JAVA_SHORT, count + 1);
                 int written = (int) TextPageBindings.FPDFText_GetText.invokeExact(textPage, 0, count, buf);
                 if (written <= 1) return "";
-                return FfmHelper.fromWideString(buf, written * 2L);
+                return stirling.software.jpdfium.text.HangulComposer.composeHangul(
+                        FfmHelper.fromWideString(buf, written * 2L));
             }
         } catch (Throwable t) {
             throw new JPDFiumException("Failed to extract text from page", t);

@@ -167,6 +167,9 @@ public final class PageEditBindings {
     public static final MethodHandle FPDFPageObj_NewTextObj = downcall("FPDFPageObj_NewTextObj",
             FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_FLOAT));
 
+    public static final MethodHandle FPDFPageObj_CreateTextObj = downcall("FPDFPageObj_CreateTextObj",
+            FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_FLOAT));
+
     public static final MethodHandle FPDFText_SetText = downcall("FPDFText_SetText",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
 

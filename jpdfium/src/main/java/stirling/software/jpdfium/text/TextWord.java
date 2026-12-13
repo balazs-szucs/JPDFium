@@ -24,13 +24,17 @@ public record TextWord(
         chars = Collections.unmodifiableList(chars);
     }
 
-    /** Returns the word text as a String. */
+    /**
+     * Returns the word text as a String. Conjoining Hangul jamo clusters
+     * (L+V, LV+T) are composed into precomposed syllables; {@link #chars()}
+     * keeps the raw extracted codepoints and positions.
+     */
     public String text() {
         // appendCodePoint avoids the per-char String allocation that toText() would incur.
         StringBuilder sb = new StringBuilder(chars.size());
         for (TextChar c : chars) {
             sb.appendCodePoint(c.unicode());
         }
-        return sb.toString();
+        return HangulComposer.composeHangul(sb.toString());
     }
 }

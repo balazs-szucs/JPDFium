@@ -2,7 +2,9 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.FfmHelper;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
+import stirling.software.jpdfium.text.HangulComposer;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -189,7 +191,42 @@ public final class PdfPageEditor {
     }
 
     /**
+     * Create a new text object using an already loaded font
+     * (see {@link #loadFont(MemorySegment, byte[], int, boolean)}), for
+     * scripts such as Hangul that the standard fonts do not cover.
+     *
+     * @param rawDocSegment raw FPDF_DOCUMENT
+     * @param fontSegment   raw FPDF_FONT from {@code loadFont}
+     * @param fontSize      font size in points
+     * @return raw FPDF_PAGEOBJECT (text type)
+     */
+    public static MemorySegment createTextObject(MemorySegment rawDocSegment,
+                                                   MemorySegment fontSegment, float fontSize) {
+        if (PageEditBindings.FPDFPageObj_CreateTextObj == null) {
+            throw new JPDFiumException("FPDFPageObj_CreateTextObj not available in this native build");
+        }
+        try {
+            MemorySegment pageObject = (MemorySegment) PageEditBindings.FPDFPageObj_CreateTextObj
+                    .invokeExact(rawDocSegment, fontSegment, fontSize);
+            if (pageObject == null || pageObject.equals(MemorySegment.NULL)) {
+                throw new JPDFiumException("FPDFPageObj_CreateTextObj returned null");
+            }
+            return pageObject;
+        } catch (Throwable t) {
+            if (t instanceof JPDFiumException je) throw je;
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
+    }
+
+    /**
      * Set the text content of a text page object.
+     *
+     * <p>Conjoining Hangul jamo clusters are composed into precomposed
+     * syllables first ({@link HangulComposer}): the sequence is canonically
+     * equivalent, and Korean fonts commonly provide syllable glyphs without
+     * conjoining-jamo glyphs, so decomposed input would otherwise render
+     * as missing glyphs. Orphan jamo pass through unchanged.
      *
      * @param textObject raw FPDF_PAGEOBJECT (text type)
      * @param text       the text content
@@ -197,7 +234,7 @@ public final class PdfPageEditor {
      */
     public static boolean setText(MemorySegment textObject, String text) {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment wideText = FfmHelper.toWideString(arena, text);
+            MemorySegment wideText = FfmHelper.toWideString(arena, HangulComposer.composeHangul(text));
             int success;
             try {
                 success = (int) PageEditBindings.FPDFText_SetText.invokeExact(textObject, wideText);

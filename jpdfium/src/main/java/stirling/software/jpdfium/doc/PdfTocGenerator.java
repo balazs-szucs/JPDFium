@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.panama.PageEditBindings;
+import stirling.software.jpdfium.text.HangulComposer;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.TextChar;
@@ -152,6 +153,7 @@ public final class PdfTocGenerator {
 
     private static void addText(MemorySegment rawDoc, MemorySegment rawPage,
                                  String text, float x, float y, float fontSize) {
+        text = HangulComposer.composeHangul(text);
         try (var arena = Arena.ofConfined()) {
             var fontName = arena.allocateFrom("Helvetica");
             MemorySegment textObj = (MemorySegment) PageEditBindings.FPDFPageObj_NewTextObj.invokeExact(
