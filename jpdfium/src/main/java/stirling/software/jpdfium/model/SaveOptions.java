@@ -19,11 +19,13 @@ public final class SaveOptions {
     private final long maxOutputBytes;
     private final boolean verifyReopen;
     private final boolean durable;
+    private final boolean linearized;
 
     private SaveOptions(Builder b) {
         this.maxOutputBytes = b.maxOutputBytes;
         this.verifyReopen = b.verifyReopen;
         this.durable = b.durable;
+        this.linearized = b.linearized;
     }
 
     /** Maximum accepted output size in bytes; {@code 0} disables the bound. */
@@ -42,6 +44,23 @@ public final class SaveOptions {
      */
     public boolean durable() {
         return durable;
+    }
+
+    /**
+     * Whether the staged save output is linearized ("fast web view") before it is
+     * published or returned. PDFium's {@code FPDF_SaveAsCopy} has no linearization
+     * flag (only incremental/no-incremental), so this is a Java-side qpdf post-pass
+     * over the staged file ({@code QPDFWriter.setLinearization(true)}), the same
+     * pass {@code PdfLinearizer} runs. It regenerates object streams, preserves
+     * stream data, and applies the size budget and reopen validation to the final
+     * linearized bytes. The pass fails the save rather than silently publishing
+     * unlinearized output when qpdf is unavailable or cannot process the staged
+     * file (for example an encrypted document, which this pass cannot open without
+     * a password, or a document with no pages). Default: {@code false}; a plain
+     * save never preserves an input's linearization.
+     */
+    public boolean linearized() {
+        return linearized;
     }
 
     /** Low-overhead file save without reopen validation. */
@@ -64,19 +83,21 @@ public final class SaveOptions {
         return builder().maxOutputBytes(maxBytes).build();
     }
 
+
     public static Builder builder() {
         return new Builder();
     }
 
     public Builder toBuilder() {
         return new Builder().maxOutputBytes(maxOutputBytes).verifyReopen(verifyReopen)
-                .durable(durable);
+                .durable(durable).linearized(linearized);
     }
 
     public static final class Builder {
         private long maxOutputBytes;
         private boolean verifyReopen;
         private boolean durable = true;
+        private boolean linearized;
 
         private Builder() {}
 
@@ -103,6 +124,12 @@ public final class SaveOptions {
          */
         public Builder durable(boolean durable) {
             this.durable = durable;
+            return this;
+        }
+
+        /** Linearize the staged output for fast web view. See {@link SaveOptions#linearized()}. */
+        public Builder linearized(boolean linearized) {
+            this.linearized = linearized;
             return this;
         }
 

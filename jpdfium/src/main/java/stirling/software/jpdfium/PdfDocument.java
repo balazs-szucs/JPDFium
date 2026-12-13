@@ -1316,6 +1316,21 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
+     * Serialise the document to a byte array with an explicit output policy.
+     * Unlike {@link #saveBytes()}, this honours {@code linearized} (qpdf
+     * post-pass over the saved bytes), {@code maxOutputBytes}, and
+     * {@code verifyReopen}. A requested linearization that qpdf cannot produce
+     * fails the save instead of silently returning unlinearized bytes.
+     *
+     * @param options save policy; null uses {@link SaveOptions#fast()}
+     * @return PDF bytes
+     */
+    public byte[] saveBytes(SaveOptions options) {
+        ensureOpen();
+        return JpdfiumLib.docSaveBytes(handle, options == null ? SaveOptions.fast() : options);
+    }
+
+    /**
      * Get all five page boxes for the page at the given index without requiring the page to be loaded.
      *
      * @param pageIndex zero-based page index
@@ -1460,6 +1475,13 @@ public final class PdfDocument implements AutoCloseable {
      *
      * <p>This is the recommended save mode during annotation-based redaction
      * workflows where the document stays open between mark/commit cycles.
+     *
+     * <p>An incremental save of a linearized ("fast web view") document
+     * appends a new revision and so delinearizes the file: the result is a
+     * valid PDF that readers open from the last cross-reference, but it is
+     * no longer linearized (the stale linearization dictionary's {@code /L}
+     * no longer matches the file length). Run {@code PdfLinearizer} on the
+     * result when linearized output is required.
      *
      * @return byte array containing the incrementally-saved PDF
      */

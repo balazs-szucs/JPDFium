@@ -16,6 +16,7 @@ import stirling.software.jpdfium.model.RenderResult;
 import stirling.software.jpdfium.model.SaveOptions;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -27,8 +28,12 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.locks.Lock;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
@@ -616,6 +621,9 @@ public final class JpdfiumLib {
             } finally {
                 QpdfLib.releaseSaveLock(saveLock);
             }
+            if (opts.linearized()) {
+                linearizeStaged(tx.staging());
+            }
             tx.publish(opts);
         } catch (IOException e) {
             throw new JPDFiumException("docSaveToFile failed", e);
@@ -651,6 +659,9 @@ public final class JpdfiumLib {
                 docSaveNative(doc, tmp.toAbsolutePath().toString(), opts.maxOutputBytes());
             } finally {
                 QpdfLib.releaseSaveLock(saveLock);
+            }
+            if (opts.linearized()) {
+                linearizeStaged(tmp);
             }
             OutputTransaction.validateStaged(tmp, opts);
             return tmp;
@@ -690,6 +701,150 @@ public final class JpdfiumLib {
                 JpdfiumH.jpdfium_free_buffer(nativePtr);
             }
         });
+    }
+
+    /**
+     * Save to bytes with an explicit {@link SaveOptions} policy. The plain
+     * {@link #docSaveBytes(long)} route takes no policy; this overload honours
+     * {@code linearized} (qpdf post-pass over the saved bytes),
+     * {@code maxOutputBytes}, and {@code verifyReopen} (bytes reopen probe).
+     * A requested linearization that qpdf cannot produce fails the save instead
+     * of silently returning unlinearized bytes.
+     */
+    public static byte[] docSaveBytes(long doc, SaveOptions options) {
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        byte[] bytes = docSaveBytes(doc);
+        if (!opts.linearized()) {
+            if (opts.maxOutputBytes() > 0 && bytes.length > opts.maxOutputBytes()) {
+                throw new JPDFiumException("save output " + bytes.length
+                        + " bytes exceeds limit " + opts.maxOutputBytes());
+            }
+            if (opts.verifyReopen()) {
+                verifyReopenBytes(bytes);
+            }
+            return bytes;
+        }
+        byte[] linearized = QpdfLib.optimize(bytes, QPDF_FLAG_LINEARIZE, QPDF_DEFAULT,
+                QPDF_OBJECT_STREAMS_GENERATE, QPDF_DEFAULT, QPDF_DEFAULT);
+        if (linearized == null || linearized.length == 0
+                || !linearizedHeaderMatches(
+                        Arrays.copyOf(linearized, Math.min(linearized.length, 2048)),
+                        linearized.length)) {
+            throw new JPDFiumException("linearized save failed: qpdf could not "
+                    + "linearize the saved output (qpdf unavailable, or the "
+                    + "document cannot be linearized)");
+        }
+        if (opts.maxOutputBytes() > 0 && linearized.length > opts.maxOutputBytes()) {
+            throw new JPDFiumException("save output " + linearized.length
+                    + " bytes exceeds limit " + opts.maxOutputBytes());
+        }
+        if (opts.verifyReopen()) {
+            verifyReopenBytes(linearized);
+        }
+        return linearized;
+    }
+
+    private static void verifyReopenBytes(byte[] bytes) {
+        long probe = docOpenBytes(bytes);
+        try {
+            if (docPageCount(probe) < 0) {
+                throw new JPDFiumException("reopen validation failed for saved bytes");
+            }
+        } finally {
+            docClose(probe);
+        }
+    }
+
+    // qpdf writer flags (native JPDFIUM_QPDF_* in jpdfium.h; mirror PdfOptimizer).
+    private static final int QPDF_FLAG_LINEARIZE = 0x01;
+    private static final int QPDF_OBJECT_STREAMS_GENERATE = 2;
+    private static final int QPDF_DEFAULT = -1;
+
+    // The linearization dictionary's file-length entry, searched only after
+    // the /Linearized key so /Length and friends cannot shadow it.
+    private static final Pattern LINEARIZED_LENGTH = Pattern.compile("/L\\s+(\\d+)");
+
+    /** True when the head bytes carry a linearization dict whose /L matches {@code totalSize}. */
+    private static boolean linearizedHeaderMatches(byte[] head, long totalSize) {
+        if (head == null || head.length == 0 || totalSize <= 0) return false;
+        String header = new String(head, StandardCharsets.US_ASCII);
+        int dictStart = header.indexOf("/Linearized");
+        if (dictStart < 0 || dictStart >= 1024) return false;
+        Matcher length = LINEARIZED_LENGTH.matcher(header);
+        if (!length.find(dictStart + "/Linearized".length())) return false;
+        try {
+            return Long.parseLong(length.group(1)) == totalSize;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Replace a staged save file with its linearized rewrite (qpdf post-pass),
+     * keeping the staged file's permissions where the platform allows. Runs
+     * after the PDFium save lock is released; {@code OutputTransaction.publish}
+     * / {@code validateStaged} then apply the size budget and reopen validation
+     * to the final bytes. Any failure throws and leaves the staged file (owned
+     * by the caller's transaction/temp handling) to be discarded, never a
+     * silently unlinearized publish.
+     */
+    private static void linearizeStaged(Path staged) throws IOException {
+        Path parent = staged.toAbsolutePath().getParent();
+        Path linTmp;
+        try {
+            linTmp = Files.createTempFile(parent, ".jpdfium-lin-", ".pdf",
+                    PosixFilePermissions.asFileAttribute(
+                            PosixFilePermissions.fromString("rw-------")));
+        } catch (UnsupportedOperationException e) {
+            linTmp = Files.createTempFile(parent, ".jpdfium-lin-", ".pdf");
+        }
+        boolean moved = false;
+        try {
+            boolean produced;
+            try {
+                produced = QpdfLib.optimizeFile(staged, linTmp, QPDF_FLAG_LINEARIZE,
+                        QPDF_DEFAULT, QPDF_OBJECT_STREAMS_GENERATE, QPDF_DEFAULT,
+                        QPDF_DEFAULT, -1);
+                if (!produced) {
+                    produced = QpdfLib.optimizeFile(staged, linTmp, QPDF_FLAG_LINEARIZE,
+                            QPDF_OBJECT_STREAMS_GENERATE, QPDF_DEFAULT, QPDF_DEFAULT);
+                }
+            } catch (JPDFiumException e) {
+                throw new JPDFiumException("linearized save failed: qpdf could not "
+                        + "process the staged output (encrypted or page-less "
+                        + "documents cannot be linearized by this pass)", e);
+            }
+            if (!produced) {
+                byte[] out = QpdfLib.optimize(Files.readAllBytes(staged),
+                        QPDF_FLAG_LINEARIZE, QPDF_DEFAULT,
+                        QPDF_OBJECT_STREAMS_GENERATE, QPDF_DEFAULT, QPDF_DEFAULT);
+                if (out == null || out.length == 0) {
+                    throw new JPDFiumException("linearized save failed: the qpdf "
+                            + "file optimize route is unavailable in this build");
+                }
+                Files.write(linTmp, out);
+            }
+            long size = Files.size(linTmp);
+            byte[] head;
+            try (InputStream in = Files.newInputStream(linTmp)) {
+                head = in.readNBytes(2048);
+            }
+            if (!linearizedHeaderMatches(head, size)) {
+                throw new JPDFiumException("linearized save failed: qpdf output "
+                        + "has no valid linearization dictionary");
+            }
+            try {
+                Files.setPosixFilePermissions(linTmp, Files.getPosixFilePermissions(staged));
+            } catch (UnsupportedOperationException | IOException ignored) {
+                // Best effort: the bytes are what matter; publish fixes final perms.
+            }
+            Files.move(linTmp, staged, StandardCopyOption.REPLACE_EXISTING);
+            moved = true;
+        } finally {
+            if (!moved) {
+                OutputTransaction.deleteQuietly(linTmp);
+            }
+        }
     }
 
     /**

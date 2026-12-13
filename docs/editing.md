@@ -177,9 +177,9 @@ Whether an existing signature remains valid across a save is not determined by J
 - Zero-byte output is treated as a failure.
 - Saving over the document's own source file is refused.
 - Metadata, structure tree, and outlines are not removed by a plain save. Removal requires an explicit request through `PdfSanitizer`, `PdfSecurity`, or `RedactOptions`.
-- Linearization is not retained. If you need a linearized file, run `PdfLinearizer.linearize` as a separate step after saving.
+- Linearization is not retained by a plain save. Request `SaveOptions.builder().linearized(true)` for a linearized save (a Java-side qpdf post-pass over the staged output; PDFium's save itself has no linearization flag), or run `PdfLinearizer.linearize` as a separate step after saving.
 
-`SaveOptions` exposes `maxOutputBytes` and `verifyReopen`. There are no flags for encryption, PDF version, linearization, or signature handling.
+`SaveOptions` exposes `maxOutputBytes`, `verifyReopen`, and `linearized`. There are no flags for encryption, PDF version, or signature handling.
 
 ## Color conversion
 

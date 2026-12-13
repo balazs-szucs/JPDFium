@@ -100,7 +100,7 @@ class LifecycleTest {
         assertThrows(IllegalStateException.class, page::size);
         assertDoesNotThrow(page::close);
         PdfPage replacement = doc.page(0);
-        byte[] saved = assertDoesNotThrow(doc::saveBytes);
+        byte[] saved = assertDoesNotThrow(() -> doc.saveBytes());
         assertTrue(saved.length > 0);
         assertDoesNotThrow(replacement::close);
         assertDoesNotThrow(doc::close);

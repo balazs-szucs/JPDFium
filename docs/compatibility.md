@@ -55,7 +55,7 @@ Redaction removes content. It is never a drawing operation.
 - `FlattenMode.FULL` rasterizes pages and replaces all content with an image. Nothing remains extractable.
 - `PdfSelectiveFlatten` removes targeted annotations without baking their appearance, so the removed elements no longer appear. Use it to drop elements, not to preserve them.
 - `save()` writes a full new file. Incremental save is available through `saveBytesIncremental()`, but is refused after content redaction.
-- Linearization is not retained by a save. Run `PdfLinearizer.linearize` separately if you need it.
+- Linearization is not retained by a plain save. Pass `SaveOptions.builder().linearized(true)` for a linearized save, or run `PdfLinearizer.linearize` separately if you need it.
 - Metadata, structure tree, and outlines are preserved by a plain save and removed only when explicitly requested.
 - Saving over the document's own source file is refused.
 
