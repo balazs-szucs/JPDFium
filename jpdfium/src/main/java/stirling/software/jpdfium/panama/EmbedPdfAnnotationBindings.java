@@ -221,6 +221,13 @@ public final class EmbedPdfAnnotationBindings {
     public static final MethodHandle EPDFAnnot_UpdateAppearanceToRect = downcall("EPDFAnnot_UpdateAppearanceToRect",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
 
+    /** Set an annotation's normal appearance from a page of another (or the same)
+     *  document, deep-cloned as a Form XObject. Used to synthesise stamp appearances
+     *  Java-side. Optional: not every PDFium build exports this symbol. */
+    public static final MethodHandle EPDFAnnot_SetAppearanceFromPage = downcallOptional(
+            "EPDFAnnot_SetAppearanceFromPage",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+
     /** Create annotation as indirect object. */
     public static final MethodHandle EPDFPage_CreateAnnot = downcall("EPDFPage_CreateAnnot",
             FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));

@@ -1019,6 +1019,9 @@ public final class PdfDocument implements AutoCloseable {
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
         switch (mode) {
             case ANNOTATIONS -> {
+                try (PdfPage open = page(pageIndex)) {
+                    open.ensureStampAppearancesSynthesized();
+                }
                 long pageHandle = JpdfiumLib.pageOpen(handle, pageIndex);
                 try {
                     JpdfiumLib.pageFlatten(pageHandle);
@@ -1081,6 +1084,7 @@ public final class PdfDocument implements AutoCloseable {
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
         switch (mode) {
             case ANNOTATIONS -> {
+                synthesizeStampAppearancesOnAllPages();
                 // Flatten rewrites page content in place and keeps every open page
                 // valid, so a partial pass only needs the content flag.
                 try {
@@ -1100,6 +1104,7 @@ public final class PdfDocument implements AutoCloseable {
                 // rasterizing. FPDF_ANNOT alone does not draw widgets; they only
                 // reach the bitmap after FPDFPage_Flatten bakes their appearances.
                 boolean hadAnnotations = hasAnnotations();
+                synthesizeStampAppearancesOnAllPages();
                 try {
                     JpdfiumLib.docFlattenAnnotations(handle);
                 } finally {
@@ -1160,6 +1165,20 @@ public final class PdfDocument implements AutoCloseable {
             return baos.toByteArray();
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to encode flattened page as JPEG", e);
+        }
+    }
+
+    /**
+     * Synthesise appearances for AP-less Stamp annotations on every page, so the
+     * flatten bake below consumes real appearance streams instead of dropping
+     * {@code /Name}-only stamps PDFium cannot draw on its own.
+     */
+    private void synthesizeStampAppearancesOnAllPages() {
+        int pages = pageCount();
+        for (int i = 0; i < pages; i++) {
+            try (PdfPage open = page(i)) {
+                open.ensureStampAppearancesSynthesized();
+            }
         }
     }
 

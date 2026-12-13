@@ -8,6 +8,7 @@ import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfLink;
 import stirling.software.jpdfium.doc.PdfLinks;
 import stirling.software.jpdfium.doc.PdfPageEditor;
+import stirling.software.jpdfium.doc.PdfStampAppearances;
 import stirling.software.jpdfium.doc.PdfStructureTree;
 import stirling.software.jpdfium.doc.PdfThumbnails;
 import stirling.software.jpdfium.doc.StructElement;
@@ -156,6 +157,7 @@ public final class PdfPage implements AutoCloseable {
     public RenderResult renderAt(int dpi, boolean transparent, RenderQuality quality) {
         ensureOpen();
         requirePositiveDpi(dpi);
+        ensureStampAppearancesSynthesized();
         int flags = quality != null ? quality.flags() : 0;
         return JpdfiumLib.renderPage(handle, dpi, transparent, flags);
     }
@@ -212,6 +214,7 @@ public final class PdfPage implements AutoCloseable {
     public BufferedImage renderImage(int dpi, boolean transparent, RenderQuality quality) {
         ensureOpen();
         requirePositiveDpi(dpi);
+        ensureStampAppearancesSynthesized();
         // Real native: render straight into the raster (one int[] instead of a
         // byte[] plus an int[] and no Java pack loop). Stub: keep the RGBA path.
         if (NativeRuntime.isFull()) {
@@ -275,6 +278,7 @@ public final class PdfPage implements AutoCloseable {
     public byte[] renderToBytes(int dpi, ImageFormat format, int quality, ColorType colorType) throws IOException {
         ensureOpen();
         requirePositiveDpi(dpi);
+        ensureStampAppearancesSynthesized();
         boolean transparent = (colorType == ColorType.ARGB);
         boolean keepAlpha = transparent && format.supportsTransparency();
         if (ImageCodecs.canEncode(format) && (colorType == null || colorType == ColorType.RGB || colorType == ColorType.ARGB)) {
@@ -441,6 +445,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public ProgressiveSession startProgressiveRender(MemorySegment targetBitmap, int width, int height, int flags) {
         ensureOpen();
+        ensureStampAppearancesSynthesized();
         JpdfiumLib.checkRenderIntoArgs(targetBitmap, width, height);
         int stride = Math.multiplyExact(width, 4);
         // PDFium keeps a single progressive context per page; a second pending
@@ -493,6 +498,7 @@ public final class PdfPage implements AutoCloseable {
             PdfiumBuffers.SharedRenderBuffer buffer, int flags) {
         if (buffer == null) throw new IllegalArgumentException("buffer must not be null");
         ensureOpen();
+        ensureStampAppearancesSynthesized();
         JpdfiumLib.checkRenderIntoArgs(buffer.pixels(), buffer.width(), buffer.height());
         synchronized (this) {
             ensureOpen();
@@ -1187,6 +1193,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten() {
         ensureOpen();
+        ensureStampAppearancesSynthesized();
         JpdfiumLib.pageFlatten(handle);
         ownerDoc.markContentModified();
     }
@@ -1194,8 +1201,32 @@ public final class PdfPage implements AutoCloseable {
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
+        ensureStampAppearancesSynthesized();
         JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
+    }
+
+    /**
+     * Synthesise normal appearances for AP-less Stamp annotations on this page
+     * ({@code /Name}-only stamps PDFium cannot draw), so the next native render
+     * or flatten sees them. Best-effort: failures leave the page unchanged.
+     *
+     * @return number of appearances synthesised by this call
+     */
+    int ensureStampAppearancesSynthesized() {
+        if (!NativeRuntime.isFull()) {
+            return 0;
+        }
+        int made = 0;
+        try {
+            made = PdfStampAppearances.synthesizeMissingAppearances(rawDocSegment, rawPageSegment);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+        }
+        if (made > 0) {
+            ownerDoc.markContentModified();
+        }
+        return made;
     }
 
     /**
