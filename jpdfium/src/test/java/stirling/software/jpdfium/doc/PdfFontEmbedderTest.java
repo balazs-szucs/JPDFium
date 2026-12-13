@@ -1080,6 +1080,51 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    void japaneseFamilyAliasesResolveToBundledCjkFace(@TempDir Path empty) {
+        // MS/Yu/Hiragino/Noto JP families had no metric-compatible group, so every
+        // bare Japanese family name was unresolved against both indexes (probe-verified).
+        for (String name : List.of(
+                "MS-Mincho", "MSPMincho", "MS-Gothic", "MSPGothic", "MS-UIGothic",
+                "YuMincho", "YuGothic", "YuGothicUI",
+                "HiraginoMincho", "HiraginoMinchoProN", "HiraginoGothic",
+                "HiraginoKakuGothicProN", "HiraginoSans",
+                "NotoSerifJP", "NotoSansJP", "HiraMinProN-W3", "HiraKakuProN-W3",
+                "HiraginoMinchoPro-W3", "HiraginoKakuGothicPro-W3")) {
+            PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose(name, empty);
+            assertTrue(status.resolved(), name + ": " + status.reason());
+            assertTrue(status.source().endsWith("DroidSansFallbackFull.ttf.xz"),
+                    name + ": " + status.source());
+        }
+        // Styled/weight variants stay unresolved without a matching styled face, as with
+        // Verdana-Bold: the bundled CJK face is regular-only and W6 is not regular weight.
+        for (String name : List.of(
+                "MS-Mincho-Bold", "YuMincho-Bold", "YuGothic-Bold", "YuGothicUI-Semibold",
+                "NotoSerifJP-Bold", "NotoSansJP-Bold", "HiraMinProN-W6")) {
+            PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose(name, empty);
+            assertFalse(status.resolved(), name + ": " + status);
+        }
+    }
+
+    @Test
+    void japaneseSynthFontsEmbedViaFamilyAliases(@TempDir Path empty) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        byte[] input = Files.readAllBytes(Path.of(
+                PdfFontEmbedderTest.class.getResource("/synth/jp-fonts/input.pdf").toURI()));
+        PdfFontEmbedder.Result result = PdfFontEmbedder.embedMissing(input, empty);
+        assertTrue(result.unresolved().isEmpty(), "unresolved: " + result.unresolved());
+        assertTrue(result.embedded().contains("MS-Mincho"), result.toString());
+        assertTrue(result.embedded().contains("YuGothic"), result.toString());
+        String expected = Files.readString(Path.of(
+                PdfFontEmbedderTest.class.getResource("/synth/jp-fonts/output.txt").toURI()));
+        try (PdfDocument doc = PdfDocument.open(result.pdf())) {
+            String text = doc.page(0).extractText();
+            for (String line : expected.split("\\R")) {
+                if (!line.isBlank()) assertTrue(text.contains(line.strip()), text);
+            }
+        }
+    }
+
+    @Test
     void safeIdentityCidFontsEmbedWithBundledFallbacks() throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         byte[] input = identityCidPdf("ArialMT", "<0001> <0041>");

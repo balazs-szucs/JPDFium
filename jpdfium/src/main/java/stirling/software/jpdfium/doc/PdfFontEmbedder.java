@@ -154,7 +154,18 @@ public final class PdfFontEmbedder {
             List.of("droidsansfallbackfull", "notosanssc", "arialunicode", "arialunicodems"),
             List.of("notosansarabic", "traditionalarabic"),
             List.of("liberationsans", "swiss742"),
-            List.of("droidsansfallbackfull", "notosanssc", "gonotocurrent"));
+            List.of("droidsansfallbackfull", "notosanssc", "gonotocurrent"),
+            // Japanese serif (Mincho) families; the W3 members are the regular-weight
+            // Hiragino faces, whose indexed names always carry the weight suffix.
+            List.of("droidsansfallbackfull", "notoserifjp", "yumincho", "msmincho", "mspmincho",
+                    "hiraginominchopron", "hiraginomincho", "hiraminpron", "hiraminpro",
+                    "hiraminpronw3", "hiraminprow3", "hiraginominchopronw3", "hiraginominchoprow3"),
+            // Japanese sans (Gothic) families, with the same regular-weight Hiragino faces.
+            List.of("droidsansfallbackfull", "notosansjp", "yugothicui", "yugothic", "msgothic",
+                    "mspgothic", "msuigothic", "hiraginokakugothicpron", "hiraginokakugothicpro",
+                    "hiraginokakugothic", "hiraginogothic", "hirakakupron", "hirakakupro",
+                    "hiraginosans", "hirakakupronw3", "hiraginosansw3", "hirakakuprow3",
+                    "hiraginokakugothicpronw3", "hiraginokakugothicprow3"));
     private static final String FONT_MANIFEST = "/fonts/manifest.tsv";
     private static final String FONT_RESOURCE_ROOT = "/fonts/";
     private static volatile Map<String, Face> BUNDLED_FACES;
