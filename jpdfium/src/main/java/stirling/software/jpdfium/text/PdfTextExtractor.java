@@ -363,26 +363,155 @@ public final class PdfTextExtractor {
         return new TextLine(words, minX, minY, maxX - minX, maxY - minY);
     }
 
-    private static List<TextWord> buildWords(List<TextChar> lineChars) {
-        List<TextWord> words = new ArrayList<>();
-        List<TextChar> currentWord = new ArrayList<>();
+    // Word-boundary model for buildWords. Char boxes from PDFium are ink
+    // boxes, so inter-char gaps include side bearings; thresholds are in em
+    // (gap / reference font size). Justified layout expands word gaps first
+    // and only falls back to uniform letter expansion (Chrome inter-word /
+    // inter-character, LibreOffice word-then-character spacing), always
+    // leaving kerned pairs tightened relative to their neighbours. PDFium
+    // inserts a synthetic space when an advance gap passes its own
+    // threshold, which fires both at justified word gaps and inside words
+    // expanded by uniform TJ letter-spacing, so synthetic spaces are
+    // re-decided from neighbourhood geometry instead of trusted. Gaps with
+    // no separator glyph at all (justified TJ word gaps below PDFium's
+    // threshold, or Tm/Td-positioned word fragments) break only on a
+    // line-relative outlier rule, which keeps uniformly tracked words and
+    // ordinary bearings intact.
+    private static final double TRACK_MIN_EM = 0.18;
+    private static final double TRACK_SIMILARITY = 0.6;
+    private static final double JUSTIFIED_GAP_MIN_EM = 0.15;
+    private static final double JUSTIFIED_GAP_MEDIAN_FACTOR = 2.5;
+    private static final double EGREGIOUS_GAP_EM = 0.5;
+    private static final double EGREGIOUS_MEDIAN_FACTOR = 2.0;
 
+    private static List<TextWord> buildWords(List<TextChar> lineChars) {
+        // Glyphs only, plus for each glyph how it was separated from its
+        // predecessor: none, by a real whitespace glyph (hard break), or
+        // only by synthetic space(s) PDFium inserted for a TJ/Tm/Td gap.
+        List<TextChar> glyphs = new ArrayList<>(lineChars.size());
+        List<Boolean> hardBefore = new ArrayList<>(lineChars.size());
+        List<Boolean> syntheticBefore = new ArrayList<>(lineChars.size());
+        boolean pendingHard = false;
+        boolean pendingSynthetic = false;
         for (TextChar textChar : lineChars) {
-            if (textChar.isWhitespace() || textChar.isNewline()) {
-                if (!currentWord.isEmpty()) {
-                    words.add(buildWord(currentWord));
-                    currentWord = new ArrayList<>();
-                }
+            if (isSyntheticSpace(textChar)) {
+                pendingSynthetic = true;
+            } else if (textChar.isWhitespace() || textChar.isNewline()) {
+                pendingHard = true;
             } else {
-                currentWord.add(textChar);
+                boolean first = glyphs.isEmpty();
+                glyphs.add(textChar);
+                hardBefore.add(!first && pendingHard);
+                syntheticBefore.add(!first && pendingSynthetic && !pendingHard);
+                pendingHard = false;
+                pendingSynthetic = false;
             }
         }
+        if (glyphs.isEmpty()) return List.of();
 
-        if (!currentWord.isEmpty()) {
-            words.add(buildWord(currentWord));
+        int n = glyphs.size();
+        double[] gapEm = new double[n];
+        gapEm[0] = Double.NaN;
+        for (int i = 1; i < n; i++) {
+            gapEm[i] = gapEmBetween(glyphs.get(i - 1), glyphs.get(i));
         }
+        double[] plainStats = plainGapStats(gapEm, hardBefore, syntheticBefore);
 
+        List<TextWord> words = new ArrayList<>();
+        List<TextChar> currentWord = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            if (i > 0 && isWordBreak(i, gapEm, hardBefore, syntheticBefore, plainStats)) {
+                words.add(buildWord(currentWord));
+                currentWord = new ArrayList<>();
+            }
+            currentWord.add(glyphs.get(i));
+        }
+        if (!currentWord.isEmpty()) words.add(buildWord(currentWord));
         return words;
+    }
+
+    /** PDFium-inserted spaces carry no glyph box (width and height both zero); real spaces report their advance width. */
+    private static boolean isSyntheticSpace(TextChar c) {
+        return c.unicode() == ' ' && c.width() == 0f && c.height() == 0f;
+    }
+
+    /** Ink gap between two glyphs in em, or NaN when neither carries a usable size. */
+    private static double gapEmBetween(TextChar prev, TextChar curr) {
+        float ref = Math.max(prev.fontSize(), curr.fontSize());
+        if (!(ref > 0f)) ref = Math.max(prev.height(), curr.height());
+        if (!(ref > 0f) || !Float.isFinite(ref)) return Double.NaN;
+        double gap = (double) curr.x() - ((double) prev.x() + prev.width());
+        return gap / ref;
+    }
+
+    /**
+     * Returns {median, count} over boundaries with no separator glyph: the
+     * line's intra-word baseline. The median is NaN when there are no such
+     * boundaries.
+     */
+    private static double[] plainGapStats(double[] gapEm, List<Boolean> hardBefore,
+                                          List<Boolean> syntheticBefore) {
+        double[] plain = new double[gapEm.length];
+        int count = 0;
+        for (int i = 1; i < gapEm.length; i++) {
+            if (!hardBefore.get(i) && !syntheticBefore.get(i) && Double.isFinite(gapEm[i])) {
+                plain[count++] = gapEm[i];
+            }
+        }
+        if (count == 0) return new double[] {Double.NaN, 0};
+        java.util.Arrays.sort(plain, 0, count);
+        int mid = count / 2;
+        double median = count % 2 == 1 ? plain[mid] : (plain[mid - 1] + plain[mid]) / 2.0;
+        return new double[] {median, count};
+    }
+
+    private static boolean isWordBreak(int boundary, double[] gapEm,
+                                       List<Boolean> hardBefore, List<Boolean> syntheticBefore,
+                                       double[] plainStats) {
+        if (hardBefore.get(boundary)) return true;
+        double gap = gapEm[boundary];
+        if (syntheticBefore.get(boundary)) {
+            return !isTrackingGap(boundary, gapEm, hardBefore);
+        }
+        if (!Double.isFinite(gap)) return false;
+        double median = plainStats[0];
+        int plainCount = (int) plainStats[1];
+        // Justified word gap with no separator glyph: a clear outlier over
+        // the line's own intra-word gaps. The absolute floor keeps ordinary
+        // side bearings (and uniformly tracked words, whose median rises
+        // with them) from breaking.
+        boolean justifiedGap = plainCount >= 3 && gap >= JUSTIFIED_GAP_MIN_EM
+                && gap >= JUSTIFIED_GAP_MEDIAN_FACTOR * median;
+        // Separator-less gap too large to be bearings or uniform tracking.
+        boolean egregiousGap = gap > EGREGIOUS_GAP_EM
+                && (Double.isNaN(median) || gap > EGREGIOUS_MEDIAN_FACTOR * median);
+        return justifiedGap || egregiousGap;
+    }
+
+    /**
+     * A synthetic-space gap is letter expansion inside one word when the
+     * gaps immediately before and after it are themselves wide and of
+     * similar size; at the edge of a run one such neighbour suffices. A
+     * word-sized gap next to ordinary intra-word gaps stays a break, and
+     * kerned pairs (tight or overlapping ink) never qualify as wide
+     * neighbours, so justification cannot distort them into breaks.
+     */
+    private static boolean isTrackingGap(int boundary, double[] gapEm, List<Boolean> hardBefore) {
+        double gap = gapEm[boundary];
+        if (!Double.isFinite(gap)) return false;
+        boolean hasLeft = boundary >= 2 && !hardBefore.get(boundary - 1);
+        boolean hasRight = boundary + 1 < gapEm.length && !hardBefore.get(boundary + 1);
+        boolean leftTracked = hasLeft && isSimilarTrackingGap(gapEm[boundary - 1], gap);
+        boolean rightTracked = hasRight && isSimilarTrackingGap(gapEm[boundary + 1], gap);
+        if (hasLeft && hasRight) return leftTracked && rightTracked;
+        if (hasLeft) return leftTracked;
+        if (hasRight) return rightTracked;
+        return false;
+    }
+
+    private static boolean isSimilarTrackingGap(double neighbour, double gap) {
+        return Double.isFinite(neighbour) && neighbour >= TRACK_MIN_EM
+                && neighbour >= TRACK_SIMILARITY * gap;
     }
 
     private static TextWord buildWord(List<TextChar> wordChars) {
