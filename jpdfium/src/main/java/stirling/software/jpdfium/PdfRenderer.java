@@ -43,6 +43,15 @@ import java.util.List;
  *     renderer.renderToMultiPageTiff(Path.of("all-pages.tiff"), 150);
  * }
  * }</pre>
+ *
+ * <p>Repeated renders of the same page at the same DPI and options are
+ * served from a bounded per-document cache (see RenderCache in the
+ * implementation): hits return defensive copies with identical pixels,
+ * any document or page mutation invalidates the cache, and closing the
+ * document drops it. The bound is {@code jpdfium.renderCache.maxBytes}
+ * (default 64 MiB charged by raster bytes; {@code 0} disables caching).
+ * Direct-to-bytes/file/stream renders ({@code renderToBytes},
+ * {@code renderToFile}, {@code renderToStream}) are not cached.
  */
 public final class PdfRenderer {
 
@@ -131,9 +140,14 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImageWithDPI(int pageIndex, float dpi, boolean transparent) {
-        try (PdfPage page = document.page(pageIndex)) {
-            return page.renderImage(Math.max(1, Math.round(dpi)), transparent);
-        }
+        int dpiInt = Math.max(1, Math.round(dpi));
+        RenderCache.Key key = new RenderCache.Key(pageIndex, dpiInt, 0,
+                transparent ? ColorType.ARGB : ColorType.RGB, RenderCache.Path.IMAGE_FLAGS);
+        return document.renderCached(key, () -> {
+            try (PdfPage page = document.page(pageIndex)) {
+                return page.renderImageUncached(dpiInt, transparent, null);
+            }
+        });
     }
 
     /**
@@ -147,9 +161,14 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImageWithDPI(int pageIndex, float dpi, ColorType colorType) {
-        try (PdfPage page = document.page(pageIndex)) {
-            return page.renderImage(Math.max(1, Math.round(dpi)), colorType);
-        }
+        int dpiInt = Math.max(1, Math.round(dpi));
+        RenderCache.Key key = new RenderCache.Key(pageIndex, dpiInt, 0,
+                colorType != null ? colorType : ColorType.RGB, RenderCache.Path.COLOR_TYPE);
+        return document.renderCached(key, () -> {
+            try (PdfPage page = document.page(pageIndex)) {
+                return page.renderImageUncached(dpiInt, colorType);
+            }
+        });
     }
 
     /**

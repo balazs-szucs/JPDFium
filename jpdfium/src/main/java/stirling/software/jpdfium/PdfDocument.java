@@ -66,6 +66,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.ObjIntConsumer;
+import java.util.function.Supplier;
 
 /**
  * Represents an open PDF document backed by native PDFium.
@@ -94,6 +95,14 @@ public final class PdfDocument implements AutoCloseable {
      * opened with, so retained open-time source bytes stay valid.
      */
     private final AtomicInteger contentGeneration = new AtomicInteger(0);
+
+    /**
+     * Per-document rendered-page cache. Every content mutation bumps
+     * {@link #contentGeneration} and invalidates this cache, and {@link #close()}
+     * drops it, so a hit can only serve pixels produced from the current
+     * document bytes. Bounded by {@code jpdfium.renderCache.maxBytes}.
+     */
+    private final RenderCache renderCache = new RenderCache(RenderCache.configuredMaxBytes());
 
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
@@ -153,7 +162,7 @@ public final class PdfDocument implements AutoCloseable {
     public void refreshRawHandle() {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
-        contentGeneration.incrementAndGet();
+        renderCache.invalidate(contentGeneration.incrementAndGet());
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -177,8 +186,25 @@ public final class PdfDocument implements AutoCloseable {
 
     /** Records a content mutation so retained open-time bytes are not reused. */
     public void markContentModified() {
-        contentGeneration.incrementAndGet();
+        renderCache.invalidate(contentGeneration.incrementAndGet());
         contentModified = true;
+    }
+
+    /**
+     * Renders through the per-document cache (internal use by {@link PdfPage}
+     * and {@link PdfRenderer}). The generation snapshot is taken here so a
+     * mutation landing while the supplier renders prevents the stale result
+     * from being stored. A closed document never serves a hit: the cache is
+     * cleared on close and this check rejects before any lookup.
+     */
+    BufferedImage renderCached(RenderCache.Key key, Supplier<BufferedImage> renderer) {
+        ensureOpen();
+        return renderCache.getOrRender(key, contentGeneration.get(), renderer);
+    }
+
+    /** Cache counters for tests and diagnostics (internal). */
+    RenderCache.Stats renderCacheStats() {
+        return renderCache.stats();
     }
 
     /**
@@ -1821,6 +1847,7 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        renderCache.invalidate(contentGeneration.incrementAndGet());
         try {
             JpdfiumLib.docClose(handle);
         } finally {

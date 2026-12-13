@@ -212,6 +212,16 @@ public final class PdfPage implements AutoCloseable {
     public BufferedImage renderImage(int dpi, boolean transparent, RenderQuality quality) {
         ensureOpen();
         requirePositiveDpi(dpi);
+        int flags = quality != null ? quality.flags() : 0;
+        RenderCache.Key key = new RenderCache.Key(pageIndex, dpi, flags,
+                transparent ? ColorType.ARGB : ColorType.RGB, RenderCache.Path.IMAGE_FLAGS);
+        return ownerDoc.renderCached(key, () -> renderImageUncached(dpi, transparent, quality));
+    }
+
+    /** Uncached render backing {@link #renderImage(int, boolean, RenderQuality)}; also the cache-miss supplier. */
+    BufferedImage renderImageUncached(int dpi, boolean transparent, RenderQuality quality) {
+        ensureOpen();
+        requirePositiveDpi(dpi);
         // Real native: render straight into the raster (one int[] instead of a
         // byte[] plus an int[] and no Java pack loop). Stub: keep the RGBA path.
         if (NativeRuntime.isFull()) {
@@ -230,6 +240,15 @@ public final class PdfPage implements AutoCloseable {
      * @return rendered image
      */
     public BufferedImage renderImage(int dpi, ColorType colorType) {
+        ensureOpen();
+        requirePositiveDpi(dpi);
+        RenderCache.Key key = new RenderCache.Key(pageIndex, dpi, 0,
+                colorType != null ? colorType : ColorType.RGB, RenderCache.Path.COLOR_TYPE);
+        return ownerDoc.renderCached(key, () -> renderImageUncached(dpi, colorType));
+    }
+
+    /** Uncached render backing {@link #renderImage(int, ColorType)}; also the cache-miss supplier. */
+    BufferedImage renderImageUncached(int dpi, ColorType colorType) {
         ensureOpen();
         boolean transparent = (colorType == ColorType.ARGB);
         RenderResult result = renderAt(dpi, transparent);
@@ -1473,7 +1492,11 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
-        return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        int removed = EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        // A successful apply always changes page content, even when no
+        // side-effect annotations were removed.
+        ownerDoc.markContentModified();
+        return removed;
     }
 
     /**
@@ -1483,7 +1506,9 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
-        return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        boolean applied = EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        if (applied) ownerDoc.markContentModified();
+        return applied;
     }
 
     /**
