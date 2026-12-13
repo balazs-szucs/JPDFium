@@ -1729,7 +1729,8 @@ bool loadProgram(FT_Library lib, std::span<const uint8_t> data, FontProgram& p) 
     return true;
 }
 
-std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs) {
+std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs,
+                          std::set<FT_UInt>* keptGlyphs = nullptr) {
 #ifdef JPDFIUM_HAS_RUST_HARFBUZZ
     std::vector<uint32_t> gids;
     gids.reserve(glyphs.size());
@@ -1751,6 +1752,9 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
     std::string out;
     if (rc == JPDFIUM_OK && subset.ptr && outLen > 0) {
         out.assign(reinterpret_cast<const char*>(subset.ptr), static_cast<size_t>(outLen));
+        // The Rust subsetter reports no closure, so its kept set is the
+        // requested glyph set.
+        if (keptGlyphs) *keptGlyphs = glyphs;
     }
     // An empty result makes the caller keep the original program, which is
     // the required fallback for bare CFF/Type1 fonts skera cannot parse.
@@ -1779,6 +1783,10 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
             out.assign(data, length);
             hb_blob_destroy(result);
             hb_face_destroy(subset);
+            // The input old-to-new mapping stays empty through
+            // hb_subset_or_fail here, so the kept set is the requested
+            // glyph set (the same set the subset tag is hashed from).
+            if (keptGlyphs && !out.empty()) *keptGlyphs = glyphs;
         }
         hb_subset_input_destroy(input);
     }
@@ -1938,6 +1946,56 @@ std::map<FT_UInt, FT_ULong> unicodeByGlyph(FT_Face face, bool symbolic) {
             it->second = u;
     }
     return unicodeOf;
+}
+
+// Glyph name for one CharSet entry, or empty when the glyph cannot be named
+// exactly. A name the embedded program itself carries wins; otherwise the
+// preferred Unicode scalar is spelled as its AGL name or uniXXXX form.
+std::string charSetGlyphName(FT_Face face, FT_UInt gid,
+                             std::map<FT_UInt, FT_ULong> const& unicodeOf) {
+    char name[128];
+    if (FT_HAS_GLYPH_NAMES(face) && !FT_Get_Glyph_Name(face, gid, name, sizeof name) && name[0] &&
+        std::strchr(name, '/') == nullptr) {
+        return name;
+    }
+    auto it = unicodeOf.find(gid);
+    if (it == unicodeOf.end() || !it->second) return {};
+    uint32_t u = static_cast<uint32_t>(it->second);
+    for (auto const& entry : kAdobeGlyphNames) {
+        if (entry.unicode == u) return entry.name;
+    }
+    char buf[16];
+    if (u <= 0xFFFF) {
+        std::snprintf(buf, sizeof buf, "uni%04X", u);
+    } else {
+        std::snprintf(buf, sizeof buf, "u%04X", u);
+    }
+    return buf;
+}
+
+// The /CharSet string for exactly these glyphs, or empty when any glyph
+// cannot be named (the caller then drops /CharSet rather than listing a
+// subset that does not match the embedded program).
+std::string charSetString(FT_Face face, std::set<FT_UInt> const& glyphs, bool symbolic) {
+    auto unicodeOf = unicodeByGlyph(face, symbolic);
+    std::string out;
+    std::set<std::string> seen;
+    for (FT_UInt gid : glyphs) {
+        std::string name = charSetGlyphName(face, gid, unicodeOf);
+        if (name.empty()) return {};
+        if (!seen.insert(name).second) continue;
+        out += '/';
+        out += name;
+    }
+    return out;
+}
+
+// The /CIDSet bitmap: bit n (MSB first) is set when CID n is present.
+std::string cidSetBytes(std::set<uint32_t> const& cids) {
+    if (cids.empty()) return {};
+    std::string bytes((*cids.rbegin() + 8) / 8, '\0');
+    for (uint32_t cid : cids) bytes[cid / 8] = char(bytes[cid / 8] | (0x80 >> (cid % 8)));
+    return bytes;
 }
 
 void setToUnicode(QPDF& qpdf, QPDFObjectHandle font, std::map<uint32_t, FT_ULong> const& codes,
@@ -2483,6 +2541,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             if (!cid && !target.getKey("/Widths").isArray())
                 addWidths(target, program.face, symbolic);
             std::set<FT_UInt> glyphs;
+            std::set<FT_UInt> keptGlyphs;
             std::string subset;
             if (!hasProgram && !cid && !symbolic && !program.noSubsetting &&
                 program.kind != ProgramKind::BareCff && program.kind != ProgramKind::Type1) {
@@ -2499,9 +2558,12 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                         glyphs.insert(
                             FT_Get_Char_Index(program.face, baseEncodingUnicode(base, code)));
                 }
-                if (resolvable) subset = subsetProgram(program, glyphs);
+                if (resolvable) subset = subsetProgram(program, glyphs, &keptGlyphs);
                 if (!reachesSameGlyphs(lib, subset, program.face, enc)) subset.clear();
-                if (subset.empty()) glyphs.clear();
+                if (subset.empty())
+                    glyphs.clear();
+                else if (keptGlyphs.empty())
+                    keptGlyphs = glyphs;
             }
             std::string current = subtype.isName() ? subtype.getName() : "";
             auto wrapper = descriptor.getKey("/FontFile3");
@@ -2521,6 +2583,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             }
             // Identity CID fonts need a CIDToGIDMap that follows the donor's
             // glyph order plus a ToUnicode CMap that keeps extraction stable.
+            std::set<uint32_t> embeddedCids;
+            bool embeddedCidsKnown = false;
             if (cid && glyf && !hasProgram &&
                 (font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
                  font.getKey("/Encoding").isNameAndEquals("/Identity-V")) &&
@@ -2535,6 +2599,10 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                         maxCid = std::max(maxCid, code);
                     }
                 }
+                for (auto const& [code, gid] : gidByCid) {
+                    if (gid) embeddedCids.insert(code);
+                }
+                embeddedCidsKnown = true;
                 if (cidRemap && !gidByCid.empty()) {
                     std::vector<uint8_t> map(2 * (size_t(maxCid) + 1), 0);
                     for (auto [code, gid] : gidByCid) {
@@ -2567,6 +2635,86 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                                   : kind == ProgramKind::Type1  ? "/FontFile"
                                                                 : "/FontFile3",
                                   stream);
+            // /CharSet and /CIDSet describe the program that was there
+            // before this replacement, so a copied or source descriptor
+            // would state glyphs the new program does not contain (and
+            // miss the ones it does). Regenerate each set from the glyphs
+            // or CIDs actually embedded, and drop an entry whose set
+            // cannot be stated exactly instead of leaving a stale lie.
+            if (cid) {
+                if (descriptor.hasKey("/CharSet")) {
+                    std::fprintf(stderr, "jpdfium qpdf: dropped stale /CharSet on CID font %s\n",
+                                 fontName.c_str());
+                    descriptor.removeKey("/CharSet");
+                }
+                std::set<uint32_t> presentCids;
+                bool presentKnown = embeddedCidsKnown;
+                if (presentKnown) {
+                    presentCids = embeddedCids;
+                } else if (hasProgram && glyf) {
+                    auto mapObj = target.getKey("/CIDToGIDMap");
+                    if (mapObj.isNull() || mapObj.isNameAndEquals("/Identity")) {
+                        for (uint32_t c = 0; c < static_cast<uint32_t>(program.face->num_glyphs);
+                             ++c)
+                            presentCids.insert(c);
+                        presentKnown = true;
+                    } else if (mapObj.isStream()) {
+                        try {
+                            auto data = mapObj.getStreamData(qpdf_dl_generalized);
+                            if (data) {
+                                auto const* bytes =
+                                    reinterpret_cast<uint8_t const*>(data->getBuffer());
+                                for (size_t cid = 0; 2 * cid + 1 < data->getSize(); ++cid) {
+                                    uint32_t gid = (bytes[2 * cid] << 8) | bytes[2 * cid + 1];
+                                    if (gid &&
+                                        gid < static_cast<uint32_t>(program.face->num_glyphs))
+                                        presentCids.insert(static_cast<uint32_t>(cid));
+                                }
+                                presentKnown = true;
+                            }
+                        } catch (std::exception const&) {
+                        }
+                    }
+                }
+                std::string bytes = presentKnown ? cidSetBytes(presentCids) : std::string{};
+                if (!bytes.empty()) {
+                    descriptor.replaceKey("/CIDSet",
+                                          QPDFObjectHandle::newStream(qpdf.get(), bytes));
+                } else {
+                    if (descriptor.hasKey("/CIDSet")) {
+                        std::fprintf(stderr, "jpdfium qpdf: dropped stale /CIDSet on CID font %s\n",
+                                     fontName.c_str());
+                        descriptor.removeKey("/CIDSet");
+                    }
+                }
+            } else {
+                if (descriptor.hasKey("/CIDSet")) {
+                    std::fprintf(stderr, "jpdfium qpdf: dropped stale /CIDSet on simple font %s\n",
+                                 fontName.c_str());
+                    descriptor.removeKey("/CIDSet");
+                }
+                if (!subset.empty()) {
+                    std::string charSet = charSetString(program.face, keptGlyphs, symbolic);
+                    if (!charSet.empty()) {
+                        descriptor.replaceKey("/CharSet", QPDFObjectHandle::newString(charSet));
+                    } else {
+                        if (descriptor.hasKey("/CharSet")) {
+                            std::fprintf(stderr,
+                                         "jpdfium qpdf: dropped /CharSet on subset font %s: "
+                                         "a glyph could not be named\n",
+                                         fontName.c_str());
+                            descriptor.removeKey("/CharSet");
+                        }
+                    }
+                } else if (descriptor.hasKey("/CharSet")) {
+                    // A whole-program replacement or embed: the set listed
+                    // glyphs of the previous program. Absence is valid for
+                    // a non-subset font, so drop it rather than restate it.
+                    std::fprintf(stderr, "jpdfium qpdf: dropped stale /CharSet on font %s\n",
+                                 fontName.c_str());
+                    descriptor.removeKey("/CharSet");
+                }
+            }
             openType |= kind == ProgramKind::OpenType;
             ++embedded;
         }
