@@ -38,7 +38,38 @@ public final class PdfTextExtractor {
 
     private static final int PACKED_RECORD_BYTES = 32;
 
+    // WinAnsi (Windows-1252) readings of the C1 controls U+0080..U+009F, indexed by
+    // (codepoint - 0x80); 0 marks the five slots WinAnsi leaves undefined.
+    private static final int[] WIN_ANSI_C1 = {
+            0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+            0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+    };
+
     private PdfTextExtractor() {}
+
+    /**
+     * Synthesises the character a code in the C1 control range stands for.
+     *
+     * <p>PDFium reports the raw byte as the unicode for simple fonts that carry no
+     * {@code /Encoding} (and no {@code /ToUnicode}): WinAnsi bytes 0x80..0x9F come
+     * back as the controls U+0080..U+009F instead of the characters WinAnsi assigns
+     * them (€, “ and so on). Those controls are never printable text, a declared
+     * {@code /ToUnicode} that maps to one is invalid for the same reason, so map
+     * each defined WinAnsi slot to its character, matching the synthesis other
+     * extractors apply to absent-{@code /ToUnicode} simple fonts. Undefined slots
+     * and every other codepoint pass through unchanged.
+     */
+    static int synthesiseUnicode(int unicode) {
+        if (unicode >= 0x80 && unicode <= 0x9F) {
+            int mapped = WIN_ANSI_C1[unicode - 0x80];
+            if (mapped != 0) {
+                return mapped;
+            }
+        }
+        return unicode;
+    }
 
     /**
      * Extract structured text from a single page.
@@ -135,7 +166,7 @@ public final class PdfTextExtractor {
             if (fontId < 0 || fontId >= fontCount) {
                 throw new IllegalArgumentException("font id " + fontId + " out of range");
             }
-            chars.add(new TextChar(index, unicode, x, y, w, h, fonts[fontId], size));
+            chars.add(new TextChar(index, synthesiseUnicode(unicode), x, y, w, h, fonts[fontId], size));
         }
         return chars;
     }
@@ -215,7 +246,7 @@ public final class PdfTextExtractor {
                         cursor = valueEnd;
                     }
                 }
-                if (complete) characters.add(new TextChar(index, unicode, x, y, width, height, fontName, fontSize));
+                if (complete) characters.add(new TextChar(index, synthesiseUnicode(unicode), x, y, width, height, fontName, fontSize));
             } catch (NumberFormatException _) {
                 // Skip malformed entries
             }

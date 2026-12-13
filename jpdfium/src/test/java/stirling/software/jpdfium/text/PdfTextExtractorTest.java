@@ -62,6 +62,42 @@ class PdfTextExtractorTest {
     }
 
     @Test
+    void synthesiseUnicodeMapsDefinedWinAnsiC1Slots() {
+        // Bytes 0x80..0x9F of a simple font without /Encoding come back from PDFium
+        // as the C1 controls; WinAnsi assigns them printable characters.
+        assertEquals(0x20AC, PdfTextExtractor.synthesiseUnicode(0x80)); // Euro
+        assertEquals(0x201C, PdfTextExtractor.synthesiseUnicode(0x93)); // quotedblleft
+        assertEquals(0x2019, PdfTextExtractor.synthesiseUnicode(0x92)); // quoteright
+        assertEquals(0x2122, PdfTextExtractor.synthesiseUnicode(0x99)); // trademark
+        assertEquals(0x0152, PdfTextExtractor.synthesiseUnicode(0x8C)); // OE
+    }
+
+    @Test
+    void synthesiseUnicodeLeavesUndefinedAndOtherCodepointsAlone() {
+        for (int undefined : new int[] {0x81, 0x8D, 0x8F, 0x90, 0x9D}) {
+            assertEquals(undefined, PdfTextExtractor.synthesiseUnicode(undefined));
+        }
+        assertEquals('A', PdfTextExtractor.synthesiseUnicode('A'));
+        assertEquals(0x3B1, PdfTextExtractor.synthesiseUnicode(0x3B1));
+        assertEquals(0x01, PdfTextExtractor.synthesiseUnicode(0x01));
+        assertEquals(0x7F, PdfTextExtractor.synthesiseUnicode(0x7F));
+        assertEquals(0xA0, PdfTextExtractor.synthesiseUnicode(0xA0));
+    }
+
+    @Test
+    void parseCharsJsonSynthesisesC1Controls() {
+        String json = "[{\"i\":0,\"u\":128,\"x\":10.0,\"y\":20.0,\"w\":8.0,\"h\":12.0,"
+                + "\"font\":\"DejaVuSerif\",\"size\":12.0},"
+                + "{\"i\":1,\"u\":147,\"x\":20.0,\"y\":20.0,\"w\":8.0,\"h\":12.0,"
+                + "\"font\":\"DejaVuSerif\",\"size\":12.0}]";
+        List<TextChar> chars = PdfTextExtractor.parseCharsJson(json);
+        assertEquals(2, chars.size());
+        assertEquals(0x20AC, chars.get(0).unicode());
+        assertEquals("€", chars.get(0).toText());
+        assertEquals(0x201C, chars.get(1).unicode());
+    }
+
+    @Test
     void parseWhitespaceAndNewline() {
         TextChar space = new TextChar(0, 32, 0, 0, 5, 12, "Arial", 12);
         assertTrue(space.isWhitespace());
