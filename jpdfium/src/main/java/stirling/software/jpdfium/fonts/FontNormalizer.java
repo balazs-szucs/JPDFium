@@ -132,7 +132,85 @@ public final class FontNormalizer {
      */
     public static FontClassification classify(byte[] fontData) {
         String json = FontLib.classify(fontData);
-        return parseClassificationJson(json);
+        FontClassification parsed = parseClassificationJson(json);
+        // FreeType's has_kerning only reports the legacy driver kerning
+        // interface ('kern' table / Type1 AFM). OpenType-CFF fonts carry
+        // kerning in the GPOS 'kern' feature instead, which FreeType does
+        // not surface there, so OR in a direct sfnt table scan.
+        if (!parsed.hasKerning() && sfntHasKerningData(fontData)) {
+            return new FontClassification(parsed.type(), parsed.sfnt(), parsed.hasCmap(),
+                    parsed.numGlyphs(), parsed.unitsPerEm(), true, parsed.isSubset(),
+                    parsed.family());
+        }
+        return parsed;
+    }
+
+    /**
+     * True when an sfnt program (including each face of a {@code ttc})
+     * carries kerning data: a legacy {@code kern} table, or a GPOS
+     * {@code kern} feature. Bare CFF/Type1 programs have no sfnt directory
+     * and carry no kerning data, so they report false.
+     */
+    static boolean sfntHasKerningData(byte[] fontData) {
+        if (fontData == null || fontData.length < 12) return false;
+        if (fontData[0] == 't' && fontData[1] == 't' && fontData[2] == 'c' && fontData[3] == 'f') {
+            long numFonts = u32(fontData, 8);
+            if (numFonts < 0 || numFonts > 255) return false;
+            for (int i = 0; i < numFonts; i++) {
+                long face = u32(fontData, 12 + 4L * i);
+                if (face >= 0 && sfntFaceHasKerningData(fontData, face)) return true;
+            }
+            return false;
+        }
+        return sfntFaceHasKerningData(fontData, 0);
+    }
+
+    private static boolean sfntFaceHasKerningData(byte[] fontData, long face) {
+        long numTables = u16(fontData, face + 4);
+        if (numTables < 0 || face + 12 + numTables * 16 > fontData.length) return false;
+        for (int i = 0; i < numTables; i++) {
+            long record = face + 12 + 16L * i;
+            long tableOff = u32(fontData, record + 8);
+            long tableLen = u32(fontData, record + 12);
+            if (tableOff < 0 || tableLen < 0 || tableOff + tableLen > fontData.length) continue;
+            if (tagEquals(fontData, record, new byte[] {'k', 'e', 'r', 'n'})) return true;
+            if (tagEquals(fontData, record, new byte[] {'G', 'P', 'O', 'S'})
+                    && gposHasKernFeature(fontData, tableOff, tableLen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** GPOS header feature-list offset (0x00010000 and 0x00010001 share the layout prefix). */
+    private static boolean gposHasKernFeature(byte[] fontData, long gposOff, long gposLen) {
+        if (gposLen < 10) return false;
+        long featureList = u16(fontData, gposOff + 6);
+        if (featureList < 0 || featureList + 2 > gposLen) return false;
+        long count = u16(fontData, gposOff + featureList);
+        if (count < 0 || featureList + 2 + count * 6 > gposLen) return false;
+        for (int i = 0; i < count; i++) {
+            long record = gposOff + featureList + 2 + 6L * i;
+            if (tagEquals(fontData, record, new byte[] {'k', 'e', 'r', 'n'})) return true;
+        }
+        return false;
+    }
+
+    private static boolean tagEquals(byte[] data, long off, byte[] tag) {
+        return off + 4 <= data.length
+                && data[(int) off] == tag[0] && data[(int) off + 1] == tag[1]
+                && data[(int) off + 2] == tag[2] && data[(int) off + 3] == tag[3];
+    }
+
+    private static int u16(byte[] data, long off) {
+        if (off < 0 || off + 2 > data.length) return -1;
+        return ((data[(int) off] & 0xff) << 8) | (data[(int) off + 1] & 0xff);
+    }
+
+    private static long u32(byte[] data, long off) {
+        if (off < 0 || off + 4 > data.length) return -1;
+        return ((data[(int) off] & 0xffL) << 24) | ((data[(int) off + 1] & 0xffL) << 16)
+                | ((data[(int) off + 2] & 0xffL) << 8) | (data[(int) off + 3] & 0xffL);
     }
 
     /**
@@ -181,7 +259,10 @@ public final class FontNormalizer {
      * @param hasCmap     true if font has a character map
      * @param numGlyphs   number of glyphs in the font
      * @param unitsPerEm  font design units per em
-     * @param hasKerning  true if font has kerning data
+     * @param hasKerning  true if font has kerning data: a legacy {@code kern}
+     *                    table, or a GPOS {@code kern} feature (the usual
+     *                    carrier in OpenType-CFF). Bare CFF/Type1 programs
+     *                    carry no kerning data and report false here.
      * @param isSubset    true if font has a subset prefix (e.g., ABCDEF+Arial)
      * @param family      font family name
      */

@@ -95,6 +95,14 @@ public final class FontLib {
      * <p>Shapes one run: HarfBuzz guesses a single direction and script for the
      * whole string, so mixed-direction or mixed-script text must be split by
      * the caller and shaped run by run.
+     *
+     * <p>The font program must be an sfnt container (TrueType or OpenType,
+     * including OTTO/CFF): shaping preserves the font's own kerning (the
+     * legacy {@code kern} table, or the GPOS {@code kern} feature in OTTO).
+     * Bare CFF programs (PDF {@code Type1C}/{@code CIDFontType0C} payloads)
+     * and Type1 programs cannot be shaped here - HarfBuzz needs an sfnt
+     * face - and are rejected; they carry no kerning data in any case, only
+     * CharString widths.
      */
     public static List<ShapedGlyph> shapeText(
             byte[] fontData, String text, float fontSize) {
