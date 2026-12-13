@@ -5,6 +5,7 @@ import stirling.software.jpdfium.PdfPage;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -44,6 +45,13 @@ public final class PdfTextSearcher {
     /**
      * Search for text on a specific page.
      *
+     * <p>The native find is an exact codepoint match, so a query written
+     * with precomposed Hangul syllables would miss text stored as
+     * decomposed jamo (and vice versa). When the query contains Hangul,
+     * the alternate composed/decomposed form is searched as well and the
+     * matches are merged in page order. Match start and length stay in
+     * native text-page character units for whichever form matched.
+     *
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @param query     text to search for
@@ -52,8 +60,39 @@ public final class PdfTextSearcher {
     public static List<SearchMatch> searchPage(PdfDocument doc, int pageIndex, String query) {
         try (PdfPage page = doc.page(pageIndex)) {
             String json = page.findTextJson(query);
-            return parseMatchesJson(json, pageIndex);
+            List<SearchMatch> matches = parseMatchesJson(json, pageIndex);
+            String composed = HangulJamoComposer.compose(query);
+            if (composed != null && !composed.equals(query)) {
+                matches = mergeMatches(matches,
+                        parseMatchesJson(page.findTextJson(composed), pageIndex));
+            }
+            String decomposed = HangulJamoComposer.decompose(query);
+            if (decomposed != null && !decomposed.equals(query)) {
+                matches = mergeMatches(matches,
+                        parseMatchesJson(page.findTextJson(decomposed), pageIndex));
+            }
+            return matches;
         }
+    }
+
+    /**
+     * Merges two match lists into page order, dropping exact duplicates
+     * (same page, start and length) that arise when both Hangul forms of
+     * a query match the same native span.
+     */
+    static List<SearchMatch> mergeMatches(List<SearchMatch> first, List<SearchMatch> second) {
+        List<SearchMatch> merged = new ArrayList<>(first.size() + second.size());
+        merged.addAll(first);
+        merged.addAll(second);
+        merged.sort(Comparator.comparingInt(SearchMatch::startIndex)
+                .thenComparingInt(SearchMatch::length));
+        List<SearchMatch> deduped = new ArrayList<>(merged.size());
+        for (SearchMatch match : merged) {
+            if (deduped.isEmpty() || !deduped.getLast().equals(match)) {
+                deduped.add(match);
+            }
+        }
+        return deduped;
     }
 
     /**

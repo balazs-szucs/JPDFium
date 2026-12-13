@@ -11,7 +11,9 @@ import java.lang.foreign.MemorySegment;
  * Extract text within a bounded rectangle on a PDF page.
  *
  * <p>Uses FPDFText_GetBoundedText to retrieve text that falls within
- * a specified rectangular region of the page.
+ * a specified rectangular region of the page. Decomposed Hangul jamo
+ * sequences in the result are composed into syllables; see
+ * {@link HangulJamoComposer}.
  */
 public final class PdfBoundedText {
 
@@ -59,7 +61,7 @@ public final class PdfBoundedText {
             int written = (int) TextPageBindings.FPDFText_GetBoundedText.invokeExact(
                     textPage, left, top, right, bottom, buf, charCount + 1);
             if (written <= 0) return "";
-            return FfmHelper.fromWideString(buf, (long) written * 2);
+            return HangulJamoComposer.compose(FfmHelper.fromWideString(buf, (long) written * 2));
         } catch (Throwable t) { return ""; }
     }
 
@@ -87,7 +89,7 @@ public final class PdfBoundedText {
                         textPage, 0, charCount, buf);
             } catch (Throwable t) { return ""; }
             if (written <= 0) return "";
-            return FfmHelper.fromWideString(buf, (long) written * 2);
+            return HangulJamoComposer.compose(FfmHelper.fromWideString(buf, (long) written * 2));
         } finally {
             try { TextPageBindings.FPDFText_ClosePage.invokeExact(textPage); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }

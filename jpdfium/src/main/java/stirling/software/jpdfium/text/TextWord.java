@@ -24,13 +24,19 @@ public record TextWord(
         chars = Collections.unmodifiableList(chars);
     }
 
-    /** Returns the word text as a String. */
+    /**
+     * Returns the word text as a String.
+     *
+     * <p>Decomposed Hangul jamo sequences are composed into syllables (see
+     * {@link HangulJamoComposer}); the underlying {@link #chars()} keep
+     * their per-glyph codepoints and positions.
+     */
     public String text() {
         // appendCodePoint avoids the per-char String allocation that toText() would incur.
         StringBuilder sb = new StringBuilder(chars.size());
         for (TextChar c : chars) {
             sb.appendCodePoint(c.unicode());
         }
-        return sb.toString();
+        return HangulJamoComposer.compose(sb.toString());
     }
 }

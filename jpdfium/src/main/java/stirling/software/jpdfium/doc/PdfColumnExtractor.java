@@ -4,6 +4,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.panama.TextPageBindings;
+import stirling.software.jpdfium.text.HangulJamoComposer;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.TextChar;
@@ -168,7 +169,7 @@ public final class PdfColumnExtractor {
             for (int i = 0; i < written; i++) {
                 chars[i] = (char) buf.getAtIndex(ValueLayout.JAVA_SHORT, i);
             }
-            return new String(chars).replace("\0", "");
+            return HangulJamoComposer.compose(new String(chars).replace("\0", ""));
         }
     }
 }
