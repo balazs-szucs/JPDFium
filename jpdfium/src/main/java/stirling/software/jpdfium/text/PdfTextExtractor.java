@@ -326,13 +326,13 @@ public final class PdfTextExtractor {
         List<TextLine> lines = new ArrayList<>();
         List<TextChar> currentLineChars = new ArrayList<>();
         float currentLineY = characters.getFirst().y();
-        float lineThreshold = characters.getFirst().height() * 0.5f;
+        float lineThreshold = lineThresholdFor(characters.getFirst());
 
         for (TextChar textChar : characters) {
             if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
                 lines.add(buildLine(currentLineChars));
                 currentLineChars.clear();
-                lineThreshold = textChar.height() * 0.5f;
+                lineThreshold = lineThresholdFor(textChar);
             }
             currentLineChars.add(textChar);
             currentLineY = textChar.y();
@@ -341,6 +341,22 @@ public final class PdfTextExtractor {
         lines.add(buildLine(currentLineChars));
 
         return lines;
+    }
+
+    /**
+     * Half the reference height used to decide whether a glyph left the current line.
+     * PDFium sometimes reports a degenerate near-zero ink height for a glyph (for
+     * example the merged ffi/ffl ligature glyphs of a base-14 font, expanded into
+     * component chars sharing one h=0.01 box). Taking the threshold from that box
+     * alone collapses it to ~0, so the following glyph - whose ink bottom differs
+     * by a fraction of a point of overshoot - spuriously starts a new line and
+     * splits the word at the ligature boundary. Floor the reference at half the
+     * font size; for ordinary glyphs the ink height already exceeds that, so
+     * their threshold is unchanged.
+     */
+    private static float lineThresholdFor(TextChar textChar) {
+        float reference = Math.max(textChar.height(), textChar.fontSize() * 0.5f);
+        return reference * 0.5f;
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {

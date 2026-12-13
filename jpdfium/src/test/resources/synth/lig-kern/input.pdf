@@ -1,0 +1,89 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 899 >>
+stream
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 720 Tm (oice) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 700 Tm [(o)150()150(ice)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 680 Tm [(o)-80()-80(i)-80(ce)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 660 Tm [(o)-120()-120(i)-120(ce)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 640 Tm [()150(le)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 620 Tm [()-120(le)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 600 Tm [()-120(ce)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 580 Tm [()150(ce)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 560 Tm [(wae)-300(next)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 540 Tm [(the)-250(ce)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 520 Tm [(di)200()200(icult)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 500 Tm [(o)-200()-200(i)-200(ce)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 480 Tm (wae next) Tj ET
+BT /F1 12 Tf 6 Tc 0 Tw 1 0 0 1 72 460 Tm (wae) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 1 /LastChar 122 /Widths [500 500 1000 1000 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 278 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 556 500 556 556 278 556 556 278 556 556 278 556 556 556 556 556 556 500 278 556 556 722 500 500 556] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [1 /fi /fl /ffi /ffl /ff] >> /ToUnicode 6 0 R >>
+endobj
+6 0 obj
+<< /Length 597 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+23 beginbfchar
+<01> <FB01>
+<02> <FB02>
+<03> <FB03>
+<04> <FB04>
+<05> <FB00>
+<20> <0020>
+<61> <0061>
+<63> <0063>
+<64> <0064>
+<65> <0065>
+<66> <0066>
+<68> <0068>
+<69> <0069>
+<6C> <006C>
+<6D> <006D>
+<6E> <006E>
+<6F> <006F>
+<73> <0073>
+<74> <0074>
+<75> <0075>
+<77> <0077>
+<78> <0078>
+<79> <0079>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+endstream
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000001190 00000 n 
+0000001906 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+2553
+%%EOF
