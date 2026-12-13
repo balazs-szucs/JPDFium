@@ -29,6 +29,9 @@ public final class AnnotationKeys {
     public static final String SUBTYPE = "Subtype";
     public static final String F = "F";
     public static final String BS = "BS";
+    public static final String BE = "BE";
+    public static final String H = "H";
+    public static final String IC = "IC";
     public static final String DA = "DA";
     public static final String Q = "Q";
     public static final String DS = "DS";

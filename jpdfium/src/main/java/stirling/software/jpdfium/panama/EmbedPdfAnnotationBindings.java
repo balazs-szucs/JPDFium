@@ -70,9 +70,19 @@ public final class EmbedPdfAnnotationBindings {
     public static final MethodHandle EPDFAnnot_SetBorderStyle = downcall("EPDFAnnot_SetBorderStyle",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_FLOAT));
 
-    /** Get cloudy border effect intensity. */
+    /** Get cloudy border effect (/BE /S /C) intensity. */
     public static final MethodHandle EPDFAnnot_GetBorderEffect = downcall("EPDFAnnot_GetBorderEffect",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+
+    /** Set cloudy border effect (/BE /S /C) intensity. Optional: absent
+     *  from some builds, so callers must null-check before invoking. */
+    public static final MethodHandle EPDFAnnot_SetBorderEffect = downcallOptional("EPDFAnnot_SetBorderEffect",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_FLOAT));
+
+    /** Clear cloudy border effect (/BE). Optional: same rationale as
+     *  {@code EPDFAnnot_SetBorderEffect}. */
+    public static final MethodHandle EPDFAnnot_ClearBorderEffect = downcallOptional("EPDFAnnot_ClearBorderEffect",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
     /** Get dash pattern entry count. */
     public static final MethodHandle EPDFAnnot_GetBorderDashPatternCount = downcallCritical("EPDFAnnot_GetBorderDashPatternCount",

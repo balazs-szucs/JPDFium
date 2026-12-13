@@ -36,6 +36,19 @@ public final class EmbedPdfAnnotations {
     /** PDFium annotation subtype for {@code /Redact}. */
     private static final int FPDF_ANNOT_REDACT = 28;
 
+    /** Border style codes for {@link #setBorderStyle} / {@link BorderStyleInfo},
+     *  matching the native {@code FPDF_ANNOT_BORDER_STYLE} enum. */
+    public static final int BORDER_STYLE_UNKNOWN = 0;
+    public static final int BORDER_STYLE_SOLID = 1;
+    public static final int BORDER_STYLE_DASHED = 2;
+    public static final int BORDER_STYLE_BEVELED = 3;
+    public static final int BORDER_STYLE_INSET = 4;
+    public static final int BORDER_STYLE_UNDERLINE = 5;
+    public static final int BORDER_STYLE_CLOUDY = 6;
+
+    /** Border style and width read by {@link #getBorderStyle}. */
+    public record BorderStyleInfo(int style, float width) {}
+
     /** Outcome of applying every pending redact annotation on a page. */
     private record ApplyAllResult(boolean applied, int removed) {}
 
@@ -470,6 +483,166 @@ public final class EmbedPdfAnnotations {
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetBorderStyle failed");
         } catch (Throwable t) { throw new JPDFiumException(t); }
         finally { closeAnnot(annot); }
+    }
+
+    /**
+     * Get border style and width.
+     *
+     * @return style code (see {@code BORDER_STYLE_*} constants) and width in points
+     */
+    public static BorderStyleInfo getBorderStyle(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment widthBuf = arena.allocate(ValueLayout.JAVA_FLOAT);
+            int style = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderStyle.invokeExact(annot, widthBuf);
+            return new BorderStyleInfo(style, widthBuf.get(ValueLayout.JAVA_FLOAT, 0));
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /**
+     * Set the dash pattern stored in the border ({@code /BS /D}).
+     *
+     * <p>The border style itself is left unchanged: only a dashed border
+     * ({@link #BORDER_STYLE_DASHED}) draws the pattern, and a dashed border
+     * with no pattern draws the default {@code [3 3]} dash. An empty or
+     * {@code null} pattern removes {@code /D}. Call this (and
+     * {@link #setBorderStyle}) before {@link #generateAppearance} so the
+     * generated appearance carries the dash.
+     *
+     * @param dash dash/gap lengths in points, each finite and {@code >= 0};
+     *             an odd count repeats, per ISO 32000
+     */
+    public static void setBorderDashPattern(MemorySegment page, int index, float... dash) {
+        validateDashPattern(dash);
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            int ok;
+            if (dash == null || dash.length == 0) {
+                ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderDashPattern.invokeExact(
+                        annot, MemorySegment.NULL, 0L);
+            } else {
+                MemorySegment dashSeg = arena.allocateFrom(ValueLayout.JAVA_FLOAT, dash);
+                ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderDashPattern.invokeExact(
+                        annot, dashSeg, (long) dash.length);
+            }
+            if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetBorderDashPattern failed");
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /**
+     * Get the dash pattern stored in the border ({@code /BS /D}, or the
+     * legacy {@code /Border} dash array when there is no {@code /BS}).
+     *
+     * @return the pattern values, or an empty array when none is stored
+     */
+    public static float[] getBorderDashPattern(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            long count = (long) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderDashPatternCount.invokeExact(annot);
+            if (count <= 0) return new float[0];
+            MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT, count);
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderDashPattern.invokeExact(annot, buf, count);
+            if (ok == 0) return new float[0];
+            float[] dash = new float[(int) count];
+            for (int i = 0; i < dash.length; i++) {
+                dash[i] = buf.get(ValueLayout.JAVA_FLOAT, (long) i * Float.BYTES);
+            }
+            return dash;
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /**
+     * Set a cloudy border effect ({@code /BE << /S /C /I intensity >>}).
+     *
+     * <p>Supported by the native engine only for Square, Circle, Polygon,
+     * and FreeText annotations; other subtypes fail. Set this before
+     * {@link #generateAppearance}: generating the appearance grows
+     * {@code /Rect} to hold the cloudy bumps and writes {@code /RD}, so
+     * viewers that synthesize the border from {@code /BS}/{@code /BE} and
+     * viewers that draw the generated appearance see the same shape.
+     *
+     * @param intensity cloudy intensity, typically 1.0 or 2.0
+     */
+    public static void setBorderEffect(MemorySegment page, int index, float intensity) {
+        if (!Float.isFinite(intensity) || intensity < 0) {
+            throw new IllegalArgumentException("border effect intensity must be finite and >= 0: " + intensity);
+        }
+        MethodHandle setEffect = EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderEffect;
+        if (setEffect == null) {
+            throw new JPDFiumException("EPDFAnnot_SetBorderEffect not in this native build");
+        }
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            int ok = (int) setEffect.invokeExact(annot, intensity);
+            if (ok == 0) {
+                throw new JPDFiumException("EPDFAnnot_SetBorderEffect failed "
+                        + "(supported only for Square, Circle, Polygon, FreeText)");
+            }
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /**
+     * Get the cloudy border effect intensity.
+     *
+     * @return the {@code /BE /I} intensity, or empty when the annotation
+     *         has no cloudy border effect
+     */
+    public static Optional<Float> getBorderEffect(MemorySegment page, int index) {
+        MemorySegment annot = openAnnot(page, index);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT);
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetBorderEffect.invokeExact(annot, buf);
+            if (ok == 0) return Optional.empty();
+            return Optional.of(buf.get(ValueLayout.JAVA_FLOAT, 0));
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /**
+     * Remove the cloudy border effect ({@code /BE}) from an annotation.
+     * Supported only for Square, Circle, Polygon, and FreeText annotations.
+     */
+    public static void clearBorderEffect(MemorySegment page, int index) {
+        MethodHandle clearEffect = EmbedPdfAnnotationBindings.EPDFAnnot_ClearBorderEffect;
+        if (clearEffect == null) {
+            throw new JPDFiumException("EPDFAnnot_ClearBorderEffect not in this native build");
+        }
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            int ok = (int) clearEffect.invokeExact(annot);
+            if (ok == 0) {
+                throw new JPDFiumException("EPDFAnnot_ClearBorderEffect failed "
+                        + "(supported only for Square, Circle, Polygon, FreeText)");
+            }
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    /**
+     * Clear one annotation color.
+     *
+     * @param type 0 = color (border/stroke), 1 = interior, 2 = overlay (redact only)
+     */
+    public static void clearColor(MemorySegment page, int index, int type) {
+        MemorySegment annot = openAnnot(page, index);
+        try {
+            int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_ClearColor.invokeExact(annot, type);
+            if (ok == 0) throw new JPDFiumException("EPDFAnnot_ClearColor failed");
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        finally { closeAnnot(annot); }
+    }
+
+    static void validateDashPattern(float[] dash) {
+        if (dash == null) return;
+        for (float value : dash) {
+            if (!Float.isFinite(value) || value < 0) {
+                throw new IllegalArgumentException("dash pattern values must be finite and >= 0: " + value);
+            }
+        }
     }
 
 

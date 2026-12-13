@@ -19,8 +19,9 @@ import java.util.Set;
  * Builder for creating annotations on PDF pages.
  *
  * <p>Supports highlight, underline, strikeout, ink, square, circle, free text,
- * line, stamp, link, and redact annotations with color, border, opacity,
- * rotation, overlay text, and content control.
+ * line, stamp, link, and redact annotations with color, border (style, dash
+ * pattern, cloudy border effect, interior fill), opacity, rotation, overlay
+ * text, and content control.
  *
  * <p>EmbedPDF properties (opacity, rotation, overlay text, border style,
  * appearance generation) are applied when set.
@@ -43,6 +44,9 @@ public final class PdfAnnotationBuilder {
     private float rotation = Float.NaN;    // NaN = not set
     private String overlayText;            // for REDACT annotations
     private int borderStyle = -1;          // -1 = not set
+    private float[] borderDashPattern;     // null = not set
+    private float borderEffect = Float.NaN; // NaN = not set (cloudy /BE intensity)
+    private int[] interiorColor;           // null = not set (/IC, distinct from border color)
     private int textAlignment = -1;        // -1 = not set
     private int icon = -1;                 // -1 = not set
     private boolean generateAppearance;    // auto-generate AP after build
@@ -131,6 +135,62 @@ public final class PdfAnnotationBuilder {
     }
 
     /**
+     * Set the dash pattern stored in the border ({@code /BS /D}).
+     *
+     * <p>Only a dashed border ({@code borderStyle(2)}) draws the pattern;
+     * setting a pattern alone does not make the border dashed, and a dashed
+     * border with no pattern draws the default {@code [3 3]} dash (ISO 32000).
+     * An empty array removes {@code /D}. Applied before appearance generation.
+     *
+     * @param dash dash/gap lengths in points, each finite and {@code >= 0}
+     */
+    public PdfAnnotationBuilder borderDashPattern(float... dash) {
+        EmbedPdfAnnotations.validateDashPattern(dash);
+        this.borderDashPattern = dash == null ? null : dash.clone();
+        return this;
+    }
+
+    /**
+     * Set a cloudy border effect ({@code /BE << /S /C /I intensity >>}).
+     *
+     * <p>Supported only for Square, Circle, Polygon, and FreeText
+     * annotations; {@link #build()} rejects other subtypes. This is
+     * distinct from the cloudy {@code /BS} style: {@code /BE} is what makes
+     * viewers draw the bumpy cloudy outline. Applied before appearance
+     * generation, which grows {@code /Rect} to hold the bumps.
+     *
+     * @param intensity typically 1.0 or 2.0
+     */
+    public PdfAnnotationBuilder borderEffect(float intensity) {
+        if (!Float.isFinite(intensity) || intensity < 0) {
+            throw new IllegalArgumentException("border effect intensity must be finite and >= 0: " + intensity);
+        }
+        this.borderEffect = intensity;
+        return this;
+    }
+
+    /**
+     * Set the interior (fill) color ({@code /IC}), distinct from the border
+     * (stroke) color set by {@link #color} / {@link #borderColor}. For
+     * Square/Circle annotations viewers fill the shape with {@code /IC}
+     * and stroke the outline with {@code /C}.
+     */
+    public PdfAnnotationBuilder interiorColor(int r, int g, int b) {
+        this.interiorColor = new int[]{r, g, b};
+        return this;
+    }
+
+    /** Alias for {@link #color(int, int, int)} naming the border/stroke role. */
+    public PdfAnnotationBuilder borderColor(int r, int g, int b) {
+        return color(r, g, b);
+    }
+
+    /** Alias for {@link #color(int, int, int, int)} naming the border/stroke role. */
+    public PdfAnnotationBuilder borderColor(int r, int g, int b, int a) {
+        return color(r, g, b, a);
+    }
+
+    /**
      * Set text alignment for FreeText annotations (0=left, 1=center, 2=right).
      */
     public PdfAnnotationBuilder textAlignment(int alignment) {
@@ -172,6 +232,13 @@ public final class PdfAnnotationBuilder {
      */
     public int build() {
         if (rect == null) throw new IllegalStateException("rect is required");
+        // Cloudy /BE is native-supported only for these subtypes; fail
+        // before creating the annotation instead of leaving a half-built one.
+        if (!Float.isNaN(borderEffect) && type != AnnotationType.SQUARE && type != AnnotationType.CIRCLE
+                && type != AnnotationType.POLYGON && type != AnnotationType.FREETEXT) {
+            throw new IllegalArgumentException("borderEffect is supported only for "
+                    + "Square, Circle, Polygon, FreeText, not " + type);
+        }
         if (AnnotationBindings.FPDFPage_CreateAnnot == null) {
             if (NativeRuntime.isFull()) {
                 throw new JPDFiumException(
@@ -269,6 +336,48 @@ public final class PdfAnnotationBuilder {
                 try {
                     consume((int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderStyle.invokeExact(annot, borderStyle, borderWidth));
                 } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+            }
+            if (borderDashPattern != null) {
+                // After SetBorderStyle: the style call preserves /D and the
+                // dash call preserves /S, so either order keeps both; doing
+                // the dash last mirrors the /BS dictionary a viewer reads.
+                try (Arena arena = Arena.ofConfined()) {
+                    int ok;
+                    if (borderDashPattern.length == 0) {
+                        ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderDashPattern.invokeExact(
+                                annot, MemorySegment.NULL, 0L);
+                    } else {
+                        MemorySegment dashSeg = arena.allocateFrom(ValueLayout.JAVA_FLOAT, borderDashPattern);
+                        ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderDashPattern.invokeExact(
+                                annot, dashSeg, (long) borderDashPattern.length);
+                    }
+                    if (ok == 0) {
+                        throw new JPDFiumException("EPDFAnnot_SetBorderDashPattern failed");
+                    }
+                } catch (JPDFiumException e) { throw e; }
+                  catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+            }
+            if (!Float.isNaN(borderEffect)) {
+                try {
+                    var setEffect = EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderEffect;
+                    if (setEffect == null) {
+                        throw new JPDFiumException("EPDFAnnot_SetBorderEffect not in this native build");
+                    }
+                    if ((int) setEffect.invokeExact(annot, borderEffect) == 0) {
+                        throw new JPDFiumException("EPDFAnnot_SetBorderEffect failed "
+                                + "(supported only for Square, Circle, Polygon, FreeText)");
+                    }
+                } catch (JPDFiumException e) { throw e; }
+                  catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+            }
+            if (interiorColor != null) {
+                try {
+                    if ((int) EmbedPdfAnnotationBindings.EPDFAnnot_SetColor.invokeExact(
+                            annot, 1, interiorColor[0], interiorColor[1], interiorColor[2]) == 0) {
+                        throw new JPDFiumException("EPDFAnnot_SetColor(interior) failed");
+                    }
+                } catch (JPDFiumException e) { throw e; }
+                  catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
             if (textAlignment >= 0) {
                 try {
