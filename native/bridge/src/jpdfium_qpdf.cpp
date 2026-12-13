@@ -67,6 +67,8 @@
 #ifndef JPDFIUM_HAS_RUST_HARFBUZZ
 #include <hb-subset.h>
 #include <hb.h>
+
+#include "jpdfium_kern_restore.h"
 #endif
 
 namespace {
@@ -1772,14 +1774,50 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
         }
         hb_subset_input_set_flags(input, HB_SUBSET_FLAGS_RETAIN_GIDS | HB_SUBSET_FLAGS_GLYPH_NAMES |
                                              HB_SUBSET_FLAGS_NOTDEF_OUTLINE);
-        if (hb_face_t* subset = hb_subset_or_fail(face, input)) {
+        // Plan API first so the exact glyph mapping can restore a remapped
+        // legacy kern table (hb-subset drops it); see jpdfium_advanced.cpp.
+        std::vector<std::pair<uint32_t, uint32_t>> kern_mapping;
+        hb_face_t* subset = nullptr;
+        // The subset face borrows plan-owned data, so the plan must outlive
+        // every use of the face (see jpdfium_advanced.cpp).
+        hb_subset_plan_t* plan = nullptr;
+        (void)plan;
+#if HB_VERSION_ATLEAST(8, 0, 0)
+        plan = hb_subset_plan_create_or_fail(face, input);
+        if (plan) {
+            subset = hb_subset_plan_execute_or_fail(plan);
+            if (subset) {
+                if (hb_map_t* map = hb_subset_plan_old_to_new_glyph_mapping(plan)) {
+                    int idx = -1;
+                    hb_codepoint_t old_gid = 0;
+                    hb_codepoint_t new_gid = 0;
+                    // The returned map is borrowed from the plan: do not destroy it.
+                    while (hb_map_next(map, &idx, &old_gid, &new_gid)) {
+                        kern_mapping.emplace_back(old_gid, new_gid);
+                    }
+                }
+            }
+        }
+#else
+        subset = hb_subset_or_fail(face, input);
+#endif
+        if (subset) {
             hb_blob_t* result = hb_face_reference_blob(subset);
             unsigned length = 0;
             const char* data = hb_blob_get_data(result, &length);
             out.assign(data, length);
             hb_blob_destroy(result);
+            if (kern_mapping.empty()) {
+                kern_mapping = jpdfium_kern_restore::mappingFromFaces(face, subset, true);
+            }
+            out = jpdfium_kern_restore::restoreWithMapping(
+                reinterpret_cast<const uint8_t*>(p.bytes.data()), p.bytes.size(), out,
+                kern_mapping);
             hb_face_destroy(subset);
         }
+#if HB_VERSION_ATLEAST(8, 0, 0)
+        if (plan) hb_subset_plan_destroy(plan);
+#endif
         hb_subset_input_destroy(input);
     }
     hb_face_destroy(face);

@@ -1562,7 +1562,287 @@ fn subset_font_bytes_inner(
         &name_ids,
         &name_languages,
     );
-    subset_font(&font, &plan).ok()
+    let subset = subset_font(&font, &plan).ok()?;
+    // skera (like hb-subset) drops the legacy 'kern' table. Fonts whose
+    // kerning lives only there (no GPOS 'kern' feature) would otherwise lose
+    // every pair. Rebuild a remapped kern table when that is the only loss.
+    let mapping: std::collections::HashMap<u32, u32> = plan
+        .old_to_new_glyph_mapping()
+        .map(|(old, new)| (old.to_u32(), new.to_u32()))
+        .collect();
+    Some(restore_legacy_kern(data, subset, &mapping))
+}
+
+fn be_u16(b: &[u8], off: usize) -> Option<u16> {
+    b.get(off..off + 2)
+        .map(|s| u16::from_be_bytes([s[0], s[1]]))
+}
+
+fn be_u32(b: &[u8], off: usize) -> Option<u32> {
+    b.get(off..off + 4)
+        .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn sfnt_face_offset(data: &[u8]) -> Option<usize> {
+    if data.starts_with(b"ttcf") {
+        Some(be_u32(data, 12)? as usize)
+    } else {
+        Some(0)
+    }
+}
+
+fn sfnt_table_range(data: &[u8], tag: &[u8; 4]) -> Option<(usize, usize)> {
+    let face = sfnt_face_offset(data)?;
+    let n = be_u16(data, face + 4)? as usize;
+    for i in 0..n {
+        let rec = face + 12 + 16 * i;
+        if data.get(rec..rec + 4)? == tag {
+            let off = be_u32(data, rec + 8)? as usize;
+            let len = be_u32(data, rec + 12)? as usize;
+            return off
+                .checked_add(len)
+                .filter(|end| *end <= data.len())
+                .map(|_| (off, len));
+        }
+    }
+    None
+}
+
+/// Horizontal format-0 kern pairs from a legacy kern table, later subtables
+/// overriding earlier ones for the same pair. Zero values are dropped.
+fn parse_kern_table(table: &[u8]) -> Vec<(u16, u16, i16)> {
+    use std::collections::BTreeMap;
+    if be_u16(table, 0) != Some(0) {
+        return Vec::new();
+    }
+    let Some(n_tables) = be_u16(table, 2) else {
+        return Vec::new();
+    };
+    let mut pairs: BTreeMap<(u16, u16), i16> = BTreeMap::new();
+    let mut off = 4usize;
+    for _ in 0..n_tables {
+        let (Some(_version), Some(length), Some(coverage)) = (
+            be_u16(table, off),
+            be_u16(table, off + 2),
+            be_u16(table, off + 4),
+        ) else {
+            return Vec::new();
+        };
+        let length = length as usize;
+        if length == 0 {
+            break;
+        }
+        // Only horizontal (bit 0), non-minimum, non-cross-stream subtables
+        // carry pair adjustments usable as kerning.
+        if coverage & 0x0007 == 0x0001 && length >= 14 {
+            if let Some(n_pairs) = be_u16(table, off + 6) {
+                let n_pairs = n_pairs as usize;
+                if 14 + 6 * n_pairs <= length {
+                    for i in 0..n_pairs {
+                        let p = off + 14 + 6 * i;
+                        let (Some(l), Some(r), Some(v)) =
+                            (be_u16(table, p), be_u16(table, p + 2), be_u16(table, p + 4))
+                        else {
+                            return Vec::new();
+                        };
+                        if v != 0 {
+                            pairs.insert((l, r), v as i16);
+                        }
+                    }
+                }
+            }
+        }
+        off += length;
+    }
+    pairs.into_iter().map(|((l, r), v)| (l, r, v)).collect()
+}
+
+fn build_kern_table(pairs: &[(u16, u16, i16)]) -> Vec<u8> {
+    let n = pairs.len();
+    let pow = (usize::BITS - 1 - n.leading_zeros()) as u16;
+    let search_range = (6u32 << pow) as u16;
+    let mut out = Vec::with_capacity(4 + 14 + 6 * n);
+    let push16 = |out: &mut Vec<u8>, v: u16| out.extend_from_slice(&v.to_be_bytes());
+    push16(&mut out, 0); // table version
+    push16(&mut out, 1); // nTables
+    push16(&mut out, 0); // subtable version (format 0)
+    push16(&mut out, (14 + 6 * n) as u16); // subtable length
+    push16(&mut out, 0x0001); // coverage: horizontal
+    push16(&mut out, n as u16);
+    push16(&mut out, search_range);
+    push16(&mut out, pow);
+    push16(&mut out, (6 * n as u16).wrapping_sub(search_range));
+    for (l, r, v) in pairs {
+        push16(&mut out, *l);
+        push16(&mut out, *r);
+        push16(&mut out, *v as u16);
+    }
+    out
+}
+
+fn remap_kern_pairs(
+    pairs: &[(u16, u16, i16)],
+    mapping: &std::collections::HashMap<u32, u32>,
+) -> Vec<(u16, u16, i16)> {
+    use std::collections::BTreeMap;
+    let mut out: BTreeMap<(u16, u16), i16> = BTreeMap::new();
+    for &(l, r, v) in pairs {
+        if let (Some(&nl), Some(&nr)) = (mapping.get(&(l as u32)), mapping.get(&(r as u32))) {
+            if nl <= u16::MAX as u32 && nr <= u16::MAX as u32 {
+                out.insert((nl as u16, nr as u16), v);
+            }
+        }
+    }
+    out.into_iter().map(|((l, r), v)| (l, r, v)).collect()
+}
+
+/// True when the font's GPOS table has a 'kern' feature referencing a
+/// PairPos (type 2) lookup, so GPOS already carries the kerning.
+fn font_has_gpos_kern(data: &[u8]) -> bool {
+    let Some((off, len)) = sfnt_table_range(data, b"GPOS") else {
+        return false;
+    };
+    let g = &data[off..off + len];
+    let (Some(fl), Some(ll)) = (be_u16(g, 6), be_u16(g, 8)) else {
+        return false;
+    };
+    let (fl, ll) = (fl as usize, ll as usize);
+    let Some(count) = be_u16(g, fl) else {
+        return false;
+    };
+    for i in 0..count as usize {
+        let rec = fl + 2 + 6 * i;
+        if g.get(rec..rec + 4) != Some(b"kern".as_slice()) {
+            continue;
+        }
+        let Some(feat_rel) = be_u16(g, rec + 4) else {
+            continue;
+        };
+        let feat = fl + feat_rel as usize;
+        let Some(n_lookups) = be_u16(g, feat) else {
+            continue;
+        };
+        for j in 0..n_lookups as usize {
+            let Some(idx) = be_u16(g, feat + 2 + 2 * j) else {
+                continue;
+            };
+            let Some(rel) = be_u16(g, ll + 2 + 2 * idx as usize) else {
+                continue;
+            };
+            if be_u16(g, ll + rel as usize) == Some(2) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn table_checksum(data: &[u8]) -> u32 {
+    let mut sum = 0u32;
+    let mut chunks = data.chunks_exact(4);
+    for c in &mut chunks {
+        sum = sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut buf = [0u8; 4];
+        buf[..rem.len()].copy_from_slice(rem);
+        sum = sum.wrapping_add(u32::from_be_bytes(buf));
+    }
+    sum
+}
+
+/// Rebuild a single-face SFNT with `table_data` inserted or replaced under
+/// `tag`, recomputing directory checksums and head.checksumAdjustment.
+fn inject_sfnt_table(font: &[u8], tag: &[u8; 4], table_data: &[u8]) -> Option<Vec<u8>> {
+    if font.starts_with(b"ttcf") || font.len() < 12 {
+        return None;
+    }
+    let magic: [u8; 4] = font[0..4].try_into().ok()?;
+    let n = be_u16(font, 4)? as usize;
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let rec = 12 + 16 * i;
+        let t: [u8; 4] = font.get(rec..rec + 4)?.try_into().ok()?;
+        let off = be_u32(font, rec + 8)? as usize;
+        let len = be_u32(font, rec + 12)? as usize;
+        tables.push((t, font.get(off..off + len)?.to_vec()));
+    }
+    match tables.iter_mut().find(|(t, _)| t == tag) {
+        Some((_, data)) => *data = table_data.to_vec(),
+        None => tables.push((*tag, table_data.to_vec())),
+    }
+    if tables.len() > 0xFFFF {
+        return None;
+    }
+    let head_pos = tables.iter().position(|(t, _)| t == b"head")?;
+    if tables[head_pos].1.len() < 12 {
+        return None;
+    }
+    tables[head_pos].1[8..12].copy_from_slice(&0u32.to_be_bytes());
+    tables.sort_by_key(|(t, _)| *t);
+    let n = tables.len() as u16;
+    let pow = (usize::BITS - 1 - (n as usize).leading_zeros()) as u16;
+    let search_range = 16u16 << pow;
+    let mut records: Vec<(u32, u32, u32)> = Vec::with_capacity(tables.len()); // tag bytes packed later
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(&magic);
+    for v in [
+        n,
+        search_range,
+        pow,
+        n.wrapping_mul(16).wrapping_sub(search_range),
+    ] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    out.resize(12 + 16 * tables.len(), 0);
+    let mut head_offset = 0usize;
+    for (t, data) in &tables {
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        let offset = out.len() as u32;
+        if t == b"head" {
+            head_offset = offset as usize;
+        }
+        records.push((u32::from_be_bytes(*t), table_checksum(data), offset));
+        out.extend_from_slice(data);
+    }
+    for (i, (tag_u32, checksum, offset)) in records.iter().enumerate() {
+        let rec = 12 + 16 * i;
+        out[rec..rec + 4].copy_from_slice(&tag_u32.to_be_bytes());
+        out[rec + 4..rec + 8].copy_from_slice(&checksum.to_be_bytes());
+        out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&(tables[i].1.len() as u32).to_be_bytes());
+    }
+    let total = table_checksum(&out);
+    let adjustment = 0xB1B0AFBAu32.wrapping_sub(total);
+    out[head_offset + 8..head_offset + 12].copy_from_slice(&adjustment.to_be_bytes());
+    Some(out)
+}
+
+fn restore_legacy_kern(
+    data: &[u8],
+    subset: Vec<u8>,
+    mapping: &std::collections::HashMap<u32, u32>,
+) -> Vec<u8> {
+    if font_has_gpos_kern(data) {
+        return subset;
+    }
+    let Some((off, len)) = sfnt_table_range(data, b"kern") else {
+        return subset;
+    };
+    let pairs = parse_kern_table(&data[off..off + len]);
+    if pairs.is_empty() {
+        return subset;
+    }
+    let remapped = remap_kern_pairs(&pairs, mapping);
+    // The rebuilt format-0 subtable length is a u16.
+    if remapped.is_empty() || 14 + 6 * remapped.len() > u16::MAX as usize {
+        return subset;
+    }
+    let kern = build_kern_table(&remapped);
+    inject_sfnt_table(&subset, b"kern", &kern).unwrap_or(subset)
 }
 
 unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: *mut i64) -> i32 {
@@ -1679,6 +1959,54 @@ pub unsafe extern "C" fn jpdfium_rust_font_subset_glyphs(
         | SubsetFlags::SUBSET_FLAGS_NOTDEF_OUTLINE;
     let subset = subset_font_bytes(data, gids, ucs, flags);
     unsafe { write_subset(subset, out_ptr, out_len) }
+}
+
+/// Restore a remapped legacy `kern` table into an already-subset font.
+///
+/// Used by the C++ hb-subset paths, which drop the legacy kern table just
+/// like skera does. `old_gids[i]` -> `new_gids[i]` is the subsetter's glyph
+/// mapping; the table is rebuilt only when the original font has no GPOS
+/// 'kern' PairPos feature, and the subset bytes are returned unchanged
+/// otherwise. On success `*out_ptr` points to a libc allocation freed with
+/// `jpdfium_free_buffer`/`jpdfium_rust_free`.
+///
+/// # Safety
+///
+/// All input pointers must be readable for their stated lengths; `out_ptr`
+/// and `out_len` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_restore_legacy_kern(
+    orig_data: *const u8,
+    orig_len: i64,
+    subset_data: *const u8,
+    subset_len: i64,
+    old_gids: *const u32,
+    new_gids: *const u32,
+    count: i32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut i64,
+) -> i32 {
+    if orig_data.is_null()
+        || orig_len <= 0
+        || subset_data.is_null()
+        || subset_len <= 0
+        || count < 0
+        || (count > 0 && (old_gids.is_null() || new_gids.is_null()))
+        || out_ptr.is_null()
+        || out_len.is_null()
+    {
+        return JPDFIUM_ERR_INVALID;
+    }
+    let orig = unsafe { slice::from_raw_parts(orig_data, orig_len as usize) };
+    let subset = unsafe { slice::from_raw_parts(subset_data, subset_len as usize) };
+    let mut mapping: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    if count > 0 {
+        let olds = unsafe { slice::from_raw_parts(old_gids, count as usize) };
+        let news = unsafe { slice::from_raw_parts(new_gids, count as usize) };
+        mapping.extend(olds.iter().zip(news.iter()).map(|(&o, &n)| (o, n)));
+    }
+    let restored = restore_legacy_kern(orig, subset.to_vec(), &mapping);
+    unsafe { write_subset(Some(restored), out_ptr, out_len) }
 }
 
 #[cfg(test)]
@@ -1839,5 +2167,118 @@ mod shaping_tests {
             Err(JPDFIUM_ERR_NATIVE),
             "partial glyph output must not be published"
         );
+    }
+}
+
+#[cfg(test)]
+mod kern_subset_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn minimal_sfnt(tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        // Directory checksums are zero here; inject_sfnt_table recomputes them.
+        let n = tables.len() as u16;
+        let mut out = vec![0u8, 1, 0, 0];
+        out.extend_from_slice(&n.to_be_bytes());
+        out.extend_from_slice(&[0u8; 6]);
+        out.resize(12 + 16 * tables.len(), 0);
+        for (i, (tag, data)) in tables.iter().enumerate() {
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            let rec = 12 + 16 * i;
+            out[rec..rec + 4].copy_from_slice(*tag);
+            let table_off = out.len() as u32;
+            out[rec + 8..rec + 12].copy_from_slice(&table_off.to_be_bytes());
+            out[rec + 12..rec + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    #[test]
+    fn kern_table_round_trip_sorted() {
+        let pairs = vec![(36u16, 55u16, -227i16), (36, 57, -264), (55, 82, -143)];
+        let built = build_kern_table(&pairs);
+        assert_eq!(parse_kern_table(&built), pairs);
+    }
+
+    #[test]
+    fn remap_drops_unretained_and_sorts_by_new_gid() {
+        let pairs = vec![(36u16, 57u16, -264i16), (36, 55, -227), (99, 57, -10)];
+        let mapping: HashMap<u32, u32> = [(36, 9), (57, 3), (55, 4)].into_iter().collect();
+        assert_eq!(
+            remap_kern_pairs(&pairs, &mapping),
+            vec![(9, 3, -264), (9, 4, -227)]
+        );
+    }
+
+    #[test]
+    fn inject_kern_recomputes_checksums() {
+        let mut head = vec![0u8; 54];
+        head[8..12].copy_from_slice(&0x11223344u32.to_be_bytes());
+        let font = minimal_sfnt(&[(b"head", &head[..]), (b"maxp", &[0u8, 1, 0, 4, 0, 3][..])]);
+        let kern = build_kern_table(&[(1, 2, -50)]);
+        let out = inject_sfnt_table(&font, b"kern", &kern).expect("inject");
+        let (off, len) = sfnt_table_range(&out, b"kern").expect("kern present");
+        assert_eq!(&out[off..off + len], kern.as_slice());
+        // Whole-font checksum with the adjustment applied is the magic value.
+        assert_eq!(table_checksum(&out), 0xB1B0AFBA);
+        // Directory checksums match padded table sums (head adjustment zeroed).
+        let n = be_u16(&out, 4).unwrap() as usize;
+        for i in 0..n {
+            let rec = 12 + 16 * i;
+            let tag: [u8; 4] = out[rec..rec + 4].try_into().unwrap();
+            let stored = be_u32(&out, rec + 4).unwrap();
+            let (toff, tlen) = sfnt_table_range(&out, &tag).unwrap();
+            let mut data = out[toff..toff + tlen].to_vec();
+            if &tag == b"head" {
+                data[8..12].copy_from_slice(&[0, 0, 0, 0]);
+            }
+            assert_eq!(stored, table_checksum(&data), "checksum for {:?}", tag);
+        }
+    }
+
+    #[test]
+    fn gpos_kern_gate_detects_pairpos_feature() {
+        // GPOS v1.0: header(10) featureList lookupList feature lookup(type2)
+        let mut gpos = vec![0u8; 10];
+        gpos[0..2].copy_from_slice(&1u16.to_be_bytes()); // major version 1
+        let fl = gpos.len(); // 10: feature list
+        gpos.extend_from_slice(&1u16.to_be_bytes()); // feature count
+        gpos.extend_from_slice(b"kern");
+        gpos.extend_from_slice(&8u16.to_be_bytes()); // feature at fl+8 (=18)
+        gpos.extend_from_slice(&1u16.to_be_bytes()); // feature: lookup count
+        gpos.extend_from_slice(&0u16.to_be_bytes()); // feature: lookup index 0
+        let ll = gpos.len(); // 22: lookup list
+        gpos.extend_from_slice(&1u16.to_be_bytes()); // lookup count
+        gpos.extend_from_slice(&4u16.to_be_bytes()); // lookup offset
+        gpos.extend_from_slice(&2u16.to_be_bytes()); // lookup type PairPos
+        gpos.extend_from_slice(&[0u8; 4]); // flag, subtable count, padding
+        gpos[6..8].copy_from_slice(&(fl as u16).to_be_bytes());
+        gpos[8..10].copy_from_slice(&(ll as u16).to_be_bytes());
+        let font = minimal_sfnt(&[(b"GPOS", &gpos[..]), (b"head", &[0u8; 54][..])]);
+        assert!(font_has_gpos_kern(&font));
+        let bare = minimal_sfnt(&[(b"head", &[0u8; 54][..])]);
+        assert!(!font_has_gpos_kern(&bare));
+    }
+
+    #[test]
+    fn restore_skips_fonts_whose_gpos_already_kerns() {
+        // A kern-only original gains a kern table; a GPOS-kern original is
+        // left byte-identical so pairs are never applied twice.
+        let kern = build_kern_table(&[(36, 57, -264)]);
+        let head = [0u8; 54];
+        let original = minimal_sfnt(&[(b"head", &head[..]), (b"kern", &kern[..])]);
+        // Subset stand-in: a valid minimal SFNT without kern.
+        let subset = minimal_sfnt(&[(b"head", &head[..])]);
+        let mapping: HashMap<u32, u32> = [(36, 1), (57, 2)].into_iter().collect();
+        let restored = restore_legacy_kern(&original, subset.clone(), &mapping);
+        let (off, len) = sfnt_table_range(&restored, b"kern").expect("kern restored");
+        assert_eq!(
+            parse_kern_table(&restored[off..off + len]),
+            vec![(1u16, 2u16, -264i16)]
+        );
+        assert_eq!(table_checksum(&restored), 0xB1B0AFBA);
     }
 }

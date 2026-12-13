@@ -390,6 +390,8 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
 #ifndef JPDFIUM_HAS_RUST_HARFBUZZ
 #include <hb-subset.h>
 #include <hb.h>
+
+#include "jpdfium_kern_restore.h"
 #endif
 
 #include <set>
@@ -694,6 +696,14 @@ int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const ui
 
         if (!face) return JPDFIUM_ERR_INVALID;
 
+        // hb_face_create never fails: corrupt bytes yield an empty face.
+        // Reject those, as the shaping path does; plan execution would
+        // otherwise happily subset an empty font.
+        if (hb_face_get_glyph_count(face) == 0) {
+            hb_face_destroy(face);
+            return JPDFIUM_ERR_INVALID;
+        }
+
         // Create subset input
         hb_subset_input_t* input = hb_subset_input_create_or_fail();
         if (!input) {
@@ -712,34 +722,83 @@ int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const ui
             hb_subset_input_set_flags(input, HB_SUBSET_FLAGS_RETAIN_GIDS);
         }
 
-        // Perform subsetting
-        hb_face_t* subset_face = hb_subset_or_fail(face, input);
+        // Perform subsetting. Prefer the plan API so the exact old->new
+        // glyph mapping can restore a remapped legacy kern table (which
+        // hb-subset drops); older HarfBuzz falls back to a cmap mapping.
+        hb_face_t* subset_face = nullptr;
+        std::vector<std::pair<uint32_t, uint32_t>> kern_mapping;
+        // The subset face borrows plan-owned data, so the plan must outlive
+        // every use of the face; it is destroyed after the bytes are copied.
+        hb_subset_plan_t* plan = nullptr;
+        (void)plan;
+#if HB_VERSION_ATLEAST(8, 0, 0)
+        plan = hb_subset_plan_create_or_fail(face, input);
+        if (plan) {
+            subset_face = hb_subset_plan_execute_or_fail(plan);
+            if (subset_face) {
+                if (hb_map_t* map = hb_subset_plan_old_to_new_glyph_mapping(plan)) {
+                    int idx = -1;
+                    hb_codepoint_t old_gid = 0;
+                    hb_codepoint_t new_gid = 0;
+                    // The returned map is borrowed from the plan: do not destroy it.
+                    while (hb_map_next(map, &idx, &old_gid, &new_gid)) {
+                        kern_mapping.emplace_back(old_gid, new_gid);
+                    }
+                }
+            }
+        }
+#else
+        subset_face = hb_subset_or_fail(face, input);
+#endif
         hb_subset_input_destroy(input);
-        hb_face_destroy(face);
 
-        if (!subset_face) return JPDFIUM_ERR_NATIVE;
+        if (!subset_face) {
+            hb_face_destroy(face);
+#if HB_VERSION_ATLEAST(8, 0, 0)
+            if (plan) hb_subset_plan_destroy(plan);
+#endif
+            return JPDFIUM_ERR_NATIVE;
+        }
 
         // Extract result
         hb_blob_t* result_blob = hb_face_reference_blob(subset_face);
         unsigned int result_len;
         const char* result_data = hb_blob_get_data(result_blob, &result_len);
 
-        *out_len = result_len;
         if (result_len == 0) {
             hb_blob_destroy(result_blob);
             hb_face_destroy(subset_face);
+            hb_face_destroy(face);
+#if HB_VERSION_ATLEAST(8, 0, 0)
+            if (plan) hb_subset_plan_destroy(plan);
+#endif
             return JPDFIUM_ERR_NATIVE;
         }
-        *out_data = (uint8_t*)malloc(result_len);
+        if (kern_mapping.empty()) {
+            kern_mapping =
+                jpdfium_kern_restore::mappingFromFaces(face, subset_face, retain_gids != 0);
+        }
+        std::string restored = jpdfium_kern_restore::restoreWithMapping(
+            font_data, static_cast<size_t>(font_len), std::string(result_data, result_len),
+            kern_mapping);
+        hb_face_destroy(face);
+        *out_len = static_cast<int64_t>(restored.size());
+        *out_data = (uint8_t*)malloc(restored.size());
         if (!*out_data) {
             hb_blob_destroy(result_blob);
             hb_face_destroy(subset_face);
+#if HB_VERSION_ATLEAST(8, 0, 0)
+            if (plan) hb_subset_plan_destroy(plan);
+#endif
             return JPDFIUM_ERR_ALLOC;
         }
-        memcpy(*out_data, result_data, result_len);
+        memcpy(*out_data, restored.data(), restored.size());
 
         hb_blob_destroy(result_blob);
         hb_face_destroy(subset_face);
+#if HB_VERSION_ATLEAST(8, 0, 0)
+        if (plan) hb_subset_plan_destroy(plan);
+#endif
 
         return JPDFIUM_OK;
 

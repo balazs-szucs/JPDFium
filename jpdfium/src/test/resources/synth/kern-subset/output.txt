@@ -1,0 +1,23 @@
+# FD557 kern-subset expected kern advances (font units)
+# pair = shaped advance adjustment applied to the first glyph;
+# negative tightens, exactly as in the fixture font program.
+# upem=2048 variant=kern-only
+kern-only A-V -264
+kern-only A-T -227
+kern-only T-o -143
+kern-only V-e -227
+kern-only W-a -164
+kern-only Y-o -205
+kern-only A-y -188
+kern-only L-T -188
+kern-only T-e -143
+# upem=2048 variant=gpos-only
+gpos-only A-V -264
+gpos-only A-T -227
+gpos-only T-o -143
+gpos-only V-e -227
+gpos-only W-a -164
+gpos-only Y-o -205
+gpos-only A-y -188
+gpos-only L-T -188
+gpos-only T-e -143

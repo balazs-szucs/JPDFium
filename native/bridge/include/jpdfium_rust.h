@@ -204,6 +204,17 @@ JPDFIUM_EXPORT int32_t jpdfium_rust_font_subset_glyphs(const uint8_t* font_data,
                                                        int32_t unicode_count, uint8_t** out_ptr,
                                                        int64_t* out_len);
 
+// Rebuild a remapped legacy 'kern' table in an already-subset font (see the
+// Rust implementation): a no-op copy of the subset when the original font
+// already kerns via GPOS. old_gids[i] -> new_gids[i] is the subsetter's
+// glyph mapping. Caller frees *out_ptr with jpdfium_rust_free.
+JPDFIUM_EXPORT int32_t jpdfium_rust_restore_legacy_kern(const uint8_t* orig_data, int64_t orig_len,
+                                                         const uint8_t* subset_data,
+                                                         int64_t subset_len,
+                                                         const uint32_t* old_gids,
+                                                         const uint32_t* new_gids, int32_t count,
+                                                         uint8_t** out_ptr, int64_t* out_len);
+
 #ifdef __cplusplus
 }
 #endif
