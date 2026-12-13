@@ -48,6 +48,67 @@ class PdfCompressorDetectionTest {
     }
 
     @Test
+    void attributeFormPartFourWithRevAndNoConformanceIsPartFour() {
+        // Base PDF/A-4: pdfaid:part="4" pdfaid:rev="2020" and deliberately
+        // no pdfaid:conformance element (ISO 19005-4 rule 6.7.3).
+        byte[] pdf = ("%PDF-2.0\n<rdf:Description pdfaid:part=\"4\" "
+                + "pdfaid:rev=\"2020\"/>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(4, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void elementFormPartThreeIsPartThree() {
+        byte[] pdf = ("%PDF-1.7\n<rdf:Description><pdfaid:part>3</pdfaid:part>"
+                + "<pdfaid:conformance>B</pdfaid:conformance></rdf:Description>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(3, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void singleQuotedAttributePartFourIsPartFour() {
+        byte[] pdf = "%PDF-2.0\n<rdf:Description pdfaid:part='4' pdfaid:rev='2020'/>\n%%EOF"
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(4, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void outputIntentSubtypeDoesNotOverrideExplicitPart() {
+        // GTS_PDFA1 is the OutputIntent subtype for every PDF/A part, so a
+        // part-2 (or part-4) file carrying it must not read as PDF/A-1.
+        byte[] part2 = ("%PDF-1.7\n<</Type/OutputIntent/S/GTS_PDFA1>>\n"
+                + "<rdf:Description pdfaid:part=\"2\" pdfaid:conformance=\"B\"/>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(2, PdfCompressor.pdfaPart(part2));
+        byte[] part4 = ("%PDF-2.0\n<</Type/OutputIntent/S/GTS_PDFA1>>\n"
+                + "<rdf:Description pdfaid:part=\"4\" pdfaid:rev=\"2020\"/>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(4, PdfCompressor.pdfaPart(part4));
+    }
+
+    @Test
+    void gtsPlusCompressedCatalogPartTwoIsPartTwo() throws Exception {
+        // Uncompressed OutputIntent subtype in the raw bytes, explicit part
+        // only inside Flate-compressed catalog XMP: the XMP must win.
+        byte[] inner = pdfWithMetadata(
+                "<x:xmpmeta><pdfaid:part=\"2\" pdfaid:conformance=\"B\"/></x:xmpmeta>",
+                "/FlateDecode", true);
+        ByteArrayOutputStream pdf = new ByteArrayOutputStream();
+        pdf.write("%PDF-1.7\n<</Type/OutputIntent/S/GTS_PDFA1>>\n"
+                .getBytes(StandardCharsets.ISO_8859_1));
+        pdf.write(inner);
+        assertEquals(2, PdfCompressor.pdfaPart(pdf.toByteArray()));
+    }
+
+    @Test
+    void compressedCatalogPartFourIsPartFour() throws Exception {
+        byte[] pdf = pdfWithMetadata(
+                "<x:xmpmeta><pdfaid:part=\"4\" pdfaid:rev=\"2020\"/></x:xmpmeta>",
+                "/FlateDecode", true);
+        assertEquals(4, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
     void pdfa1XmpIdentifierIsPartOne() {
         byte[] pdf = "%PDF-1.7\nGTS_PDFA1\n%%EOF".getBytes(StandardCharsets.ISO_8859_1);
         assertEquals(1, PdfCompressor.pdfaPart(pdf));

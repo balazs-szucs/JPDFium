@@ -11,7 +11,13 @@ public final class PdfOutputIntent {
 
     /** PDF/X output intent subtype name. */
     public static final String SUBTYPE_PDFX = "GTS_PDFX";
-    /** PDF/A output intent subtype name. */
+    /**
+     * PDF/A output intent subtype name. {@code GTS_PDFA1} is the subtype
+     * value for every PDF/A part (1 to 4), including PDF/A-4 - it does not
+     * vary with the part number (veraPDF rule 6.2.3-2 for ISO 19005-4
+     * explains the value is {@code GTS_PDFA1} "for the PDF/A standards").
+     * The part is declared in XMP ({@code pdfaid:part}), not here.
+     */
     public static final String SUBTYPE_PDFA = "GTS_PDFA1";
 
     private PdfOutputIntent() {}
@@ -30,7 +36,16 @@ public final class PdfOutputIntent {
             return new Spec(SUBTYPE_PDFX, conditionIdentifier, info);
         }
 
-        /** PDF/A output intent. */
+        /**
+         * PDF/A output intent, for any PDF/A part: the subtype is always
+         * {@link #SUBTYPE_PDFA}. This writes the intent only. JPDFium has
+         * no PDF/A XMP bootstrap, so it does not write the
+         * {@code pdfaid:part} / {@code pdfaid:rev} / {@code pdfaid:conformance}
+         * identification (for base PDF/A-4: part {@code 4}, rev {@code 2020},
+         * no conformance) that a conforming PDF/A-4 file also needs, nor
+         * the PDF 2.0 header it is based on; an intent written here must
+         * not be read as making the file PDF/A-conforming by itself.
+         */
         public static Spec pdfa(String conditionIdentifier, String info) {
             return new Spec(SUBTYPE_PDFA, conditionIdentifier, info);
         }

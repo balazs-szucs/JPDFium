@@ -75,6 +75,12 @@ public final class PdfCompressor {
             "pdfaid:part=\"1\"".getBytes(StandardCharsets.US_ASCII),
             "GTS_PDFA1".getBytes(StandardCharsets.US_ASCII),
     };
+    // Key whose value carries the part number. GTS_PDFA1 above is only the
+    // OutputIntent subtype name: veraPDF (ISO 19005-4 rule 6.2.3-2) notes it
+    // is the subtype for the PDF/A standards generally, so its presence is
+    // not evidence of part 1 when an explicit pdfaid:part value exists.
+    private static final byte[] PDFA_PART_KEY =
+            "pdfaid:part".getBytes(StandardCharsets.US_ASCII);
     // Catalog /Metadata reference. XMP streams are often Flate-compressed, so a
     // raw scan can miss the claim; presence of this key triggers a scan of the
     // catalog's metadata stream only.
@@ -531,27 +537,79 @@ public final class PdfCompressor {
                 && Arrays.equals(a, end, a.length, b, end, b.length);
     }
 
-    // [start, end) of the second hex string in the last /ID array, packed into a long
+    // [start, end) of the second string in the last /ID array, packed into a long
     // (or NO_ID). Packing keeps the comparison allocation-free: the range is compared
-    // positionally, never materialised as an array.
+    // positionally, never materialised as an array. Both string forms are parsed
+    // (hex <...> and literal (...)) and the closing bracket is required, so a
+    // range can never spill past the second identifier into whatever follows.
     private static long instanceIdRange(byte[] pdf) {
         int id = lastIndexOfIdKey(pdf);
         if (id < 0) {
             return NO_ID;
         }
-        int firstOpen = indexOfByte(pdf, (byte) '<', id + ID_KEY_LEN);
-        int firstClose = firstOpen < 0 ? -1 : indexOfByte(pdf, (byte) '>', firstOpen + 1);
-        int secondOpen = firstClose < 0 ? -1 : indexOfByte(pdf, (byte) '<', firstClose + 1);
-        int secondClose = secondOpen < 0 ? -1 : indexOfByte(pdf, (byte) '>', secondOpen + 1);
-        return secondClose < 0 ? NO_ID : ((long) secondOpen << 32) | (secondClose + 1);
+        int p = skipWs(pdf, id + ID_KEY_LEN);
+        if (p >= pdf.length || pdf[p] != '[') {
+            return NO_ID;
+        }
+        int firstEnd = pdfStringEnd(pdf, skipWs(pdf, p + 1));
+        if (firstEnd < 0) {
+            return NO_ID;
+        }
+        int secondStart = skipWs(pdf, firstEnd);
+        if (secondStart >= pdf.length || pdf[secondStart] == ']') {
+            return NO_ID;
+        }
+        int secondEnd = pdfStringEnd(pdf, secondStart);
+        if (secondEnd < 0) {
+            return NO_ID;
+        }
+        int close = skipWs(pdf, secondEnd);
+        if (close >= pdf.length || pdf[close] != ']') {
+            return NO_ID;
+        }
+        return ((long) secondStart << 32) | (secondEnd & 0xFFFF_FFFFL);
+    }
+
+    // Index just past the PDF string at p (hex or literal form), or -1.
+    private static int pdfStringEnd(byte[] pdf, int p) {
+        if (p < 0 || p >= pdf.length) {
+            return -1;
+        }
+        if (pdf[p] == '<') {
+            if (p + 1 < pdf.length && pdf[p + 1] == '<') {
+                return -1;
+            }
+            int close = indexOfByte(pdf, (byte) '>', p + 1);
+            return close < 0 ? -1 : close + 1;
+        }
+        if (pdf[p] == '(') {
+            int depth = 0;
+            for (int i = p; i < pdf.length; i++) {
+                byte c = pdf[i];
+                if (c == '\\') {
+                    i++;
+                } else if (c == '(') {
+                    depth++;
+                } else if (c == ')' && --depth == 0) {
+                    return i + 1;
+                }
+            }
+        }
+        return -1;
     }
 
     // Offset of the last "/ID" key, scanning backwards: it is in the trailer, so this
-    // touches a handful of bytes on any real document.
+    // touches a handful of bytes on any real document. The byte after "/ID" must be
+    // a token boundary (whitespace, '[' or '<'), so a longer name that merely
+    // starts with /ID is not mistaken for the trailer key.
     private static int lastIndexOfIdKey(byte[] pdf) {
         for (int i = pdf.length - ID_KEY_LEN; i >= 0; i--) {
             if (pdf[i] == '/' && pdf[i + 1] == 'I' && pdf[i + 2] == 'D') {
-                return i;
+                int after = i + ID_KEY_LEN;
+                if (after < pdf.length
+                        && (isWhitespace(pdf[after]) || pdf[after] == '[' || pdf[after] == '<')) {
+                    return i;
+                }
             }
         }
         return -1;
@@ -576,10 +634,15 @@ public final class PdfCompressor {
         }
     }
 
-    // PDF/A conformance part: -1 none, 1 PDF/A-1, 2 PDF/A-2 or later. The raw
-    // file is scanned first; when that misses (Flate-compressed XMP) only the
-    // catalog's /Metadata stream is inflated, never the whole file, so a large
-    // embedded image is not decompressed just to look for a claim.
+    // PDF/A conformance part: -1 none, otherwise the explicit pdfaid:part
+    // value (1-4). An explicit part always wins over the GTS_PDFA1
+    // OutputIntent subtype, which every PDF/A part uses. Only when no
+    // explicit value is readable does the legacy fallback apply:
+    // GTS_PDFA1 alone reads as part 1 (the conservative structural
+    // treatment), any other claim marker alone as part 2. The raw file is
+    // scanned first; when that misses (Flate-compressed XMP) only the
+    // catalog's /Metadata stream is inflated, never the whole file, so a
+    // large embedded image is not decompressed just to look for a claim.
     static int pdfaPart(byte[] pdf) {
         return pdfaPart(pdf, scanMarkers(pdf));
     }
@@ -588,20 +651,89 @@ public final class PdfCompressor {
         if (pdf == null) {
             return -1;
         }
+        int explicit = parsePdfaPart(pdf);
+        if (explicit > 0) {
+            return explicit;
+        }
+        boolean gts = m.first[N_GTS_PDFA1] >= 0;
         boolean rawPdfa = m.first[N_PDFA_PART] >= 0 || m.first[N_PDFA_PART_ATTR] >= 0
-                || m.first[N_PDFA_CONF] >= 0 || m.first[N_PDFA_CONF_ATTR] >= 0
-                || m.first[N_GTS_PDFA1] >= 0;
-        byte[] xmp = null;
-        if (!rawPdfa) {
-            xmp = catalogMetadata(pdf, m);
-            if (xmp == null || !containsAny(xmp, PDFA_MARKERS)) {
-                return -1;
+                || m.first[N_PDFA_CONF] >= 0 || m.first[N_PDFA_CONF_ATTR] >= 0 || gts;
+        // Probe the catalog XMP when the raw scan found no claim, and also
+        // when it found only GTS_PDFA1 (for example an uncompressed
+        // OutputIntent beside Flate-compressed XMP): the XMP may carry the
+        // explicit part that decides between the parts.
+        byte[] xmp = (!rawPdfa || gts) ? catalogMetadata(pdf, m) : null;
+        if (xmp != null) {
+            int xmpPart = parsePdfaPart(xmp);
+            if (xmpPart > 0) {
+                return xmpPart;
+            }
+            if (containsAny(xmp, PDFA_MARKERS)) {
+                return containsAny(xmp, PDFA_PART1_MARKERS) ? 1 : 2;
             }
         }
-        boolean part1 = m.first[N_PDFA1_PART] >= 0 || m.first[N_PDFA1_PART_ATTR] >= 0
-                || m.first[N_GTS_PDFA1] >= 0
-                || (xmp != null && containsAny(xmp, PDFA_PART1_MARKERS));
-        return part1 ? 1 : 2;
+        if (!rawPdfa) {
+            return -1;
+        }
+        return gts ? 1 : 2;
+    }
+
+    // First explicit pdfaid:part value (1-4) in element form
+    // (<pdfaid:part>4</pdfaid:part>) or attribute form (pdfaid:part="4" or
+    // with single quotes), or -1. PDF/A-4 base files carry part="4" with
+    // pdfaid:rev="2020" and no conformance element, so the value - not a
+    // conformance marker - is what identifies them.
+    private static int parsePdfaPart(byte[] buf) {
+        if (buf == null) {
+            return -1;
+        }
+        int from = 0;
+        while (true) {
+            int at = indexOf(buf, PDFA_PART_KEY, from);
+            if (at < 0) {
+                return -1;
+            }
+            int part = partValueAt(buf, at + PDFA_PART_KEY.length);
+            if (part > 0) {
+                return part;
+            }
+            from = at + 1;
+        }
+    }
+
+    private static int partValueAt(byte[] buf, int p) {
+        p = skipWs(buf, p);
+        if (p >= buf.length) {
+            return -1;
+        }
+        byte terminator;
+        if (buf[p] == '=') {
+            p = skipWs(buf, p + 1);
+            if (p >= buf.length || (buf[p] != '"' && buf[p] != '\'')) {
+                return -1;
+            }
+            terminator = buf[p++];
+        } else if (buf[p] == '>') {
+            terminator = '<';
+            p++;
+        } else {
+            return -1;
+        }
+        p = skipWs(buf, p);
+        int value = 0;
+        int digits = 0;
+        while (p < buf.length && buf[p] >= '0' && buf[p] <= '9') {
+            value = value * 10 + (buf[p++] - '0');
+            digits++;
+        }
+        if (digits == 0) {
+            return -1;
+        }
+        p = skipWs(buf, p);
+        if (p >= buf.length || buf[p] != terminator) {
+            return -1;
+        }
+        return value >= 1 && value <= 4 ? value : -1;
     }
 
     // Reads only the catalog's /Metadata stream: resolves the "/Metadata N 0 R"

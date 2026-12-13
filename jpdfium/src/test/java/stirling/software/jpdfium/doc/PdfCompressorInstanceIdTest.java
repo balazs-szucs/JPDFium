@@ -59,6 +59,20 @@ class PdfCompressorInstanceIdTest {
                                 + "trailer\n<< /ID[<AAAA><1111>]>>\n%%EOF\n"),
                         ascii("%PDF-1.7\n% /ID[<AAAA><9999>]\n1 0 obj<<>>endobj\n"
                                 + "trailer\n<< /ID[<AAAA><2222>]>>\n%%EOF\n"), true),
+                Arguments.of("literal-string /ID, instance regenerated -> identical",
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[(AAAA)(1111)]>>\n%%EOF\n"),
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[(AAAA)(2222)]>>\n%%EOF\n"), true),
+                Arguments.of("literal-string /ID, permanent differs -> edited",
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[(AAAA)(1111)]>>\n%%EOF\n"),
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[(BBBB)(1111)]>>\n%%EOF\n"), false),
+                Arguments.of("escaped paren in first literal /ID string -> identical",
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[(A\\)AA)(1111)]>>\n%%EOF\n"),
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[(A\\)AA)(2222)]>>\n%%EOF\n"), true),
+                Arguments.of("later /ID-prefixed token is not the trailer /ID -> edited",
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[<AAAA><1111>]>>\n"
+                                + "% /IDX[<AAAA><9999>]\n%%EOF\n"),
+                        ascii("%PDF-1.7\ntrailer\n<< /ID[<AAAA><1111>]>>\n"
+                                + "% /IDX[<AAAA><8888>]\n%%EOF\n"), false),
                 Arguments.of("equal lengths, differently sized /ID ranges -> edited",
                         concat(pdf("1 0 obj<<>>endobj", "AAAA", "1111"), ascii("  ")),
                         pdf("1 0 obj<<>>endobj", "AAAA", "112233"), false));
