@@ -31,7 +31,10 @@ import java.util.TreeSet;
  * Enumerates every distinct font referenced by text objects on each page,
  * inside nested form XObjects, and across annotation appearance streams when
  * supported by the loaded native library, reporting the font name, family, weight, flags,
- * embedding status, italic angle, and font data size.
+ * embedding status, italic angle, and font data size. For embedded sfnt font programs the
+ * family, full, and PostScript names are also read from the font's {@code name} table;
+ * the PostScript name falls back to the subset-stripped {@code /BaseFont} when the font
+ * program carries no usable PostScript record.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("input.pdf"))) {
@@ -57,15 +60,32 @@ public final class PdfFontAuditor {
      * Information about a single font used in the document.
      */
     public record FontInfo(
-            String baseName,      // PostScript name (e.g. "TimesNewRomanPSMT")
-            String familyName,    // Family name (e.g. "Times New Roman")
+            String baseName,      // /BaseFont without the leading slash (e.g. "TimesNewRomanPSMT")
+            String familyName,    // Family name (e.g. "Times New Roman"); name-table ID 1 when the
+                                  // embedded program has one, otherwise the PDFium family name
+            String fullName,      // Name-table full font name (ID 4), empty when unavailable
+            String postScriptName, // Name-table PostScript name (ID 6), or the subset-stripped
+                                  // /BaseFont when the embedded program has no usable record
             boolean embedded,     // true if font data is embedded
             int weight,           // 400=normal, 700=bold, -1=unknown
             int flags,            // PDF font descriptor flags (ISO 32000-1 table 123)
             int italicAngle,      // Degrees counterclockwise from vertical
             long fontDataSize,    // Size of embedded font data in bytes (0 if not embedded)
             Set<Integer> pages    // Set of page indices where this font appears
-    ) {}
+    ) {
+        /** Backward-compatible constructor without name-table names. */
+        public FontInfo(
+                String baseName,
+                String familyName,
+                boolean embedded,
+                int weight,
+                int flags,
+                int italicAngle,
+                long fontDataSize,
+                Set<Integer> pages) {
+            this(baseName, familyName, "", "", embedded, weight, flags, italicAngle, fontDataSize, pages);
+        }
+    }
 
     /** Font descriptor flag constants (ISO 32000-1:2008 table 123). */
     public static final int FLAG_FIXED_PITCH   = 1;
@@ -426,13 +446,15 @@ public final class PdfFontAuditor {
             boolean effectiveEmbedded = anyEmbedded || type3;
             if (page == null) {
                 // No descriptor means no flags; zero is safer than reporting unknown flags.
-                return new FontInfo(baseName, "", effectiveEmbedded, -1, 0, 0, 0,
+                return new FontInfo(baseName, "", "", "", effectiveEmbedded, -1, 0, 0, 0,
                         Collections.unmodifiableSet(pages));
             }
             Set<Integer> usedPages = page.pages().isEmpty() ? pages : page.pages();
             return new FontInfo(
                     page.baseName(),
                     page.familyName(),
+                    page.fullName(),
+                    page.postScriptName(),
                     effectiveEmbedded,
                     page.weight(),
                     page.flags(),
@@ -476,12 +498,17 @@ public final class PdfFontAuditor {
             if (fb == null) {
                 fb = new FontBuilder();
                 fb.baseName = baseName;
-                fb.familyName = getFontFamilyName(font);
                 fb.embedded = getFontIsEmbedded(font);
                 fb.weight = getFontWeight(font);
                 fb.flags = getFontFlags(font);
                 fb.italicAngle = getFontItalicAngle(font);
                 fb.fontDataSize = getFontDataSize(font);
+                FontNameTable.Names names = FontNameTable.parse(getFontData(font, fb.fontDataSize));
+                fb.familyName = !names.family().isEmpty() ? names.family() : getFontFamilyName(font);
+                fb.fullName = names.fullName();
+                fb.postScriptName = !names.postScriptName().isEmpty()
+                        ? names.postScriptName()
+                        : stripSubsetTag(baseName);
                 fb.pages = new TreeSet<>();
                 fontMap.put(key, fb);
             }
@@ -586,6 +613,36 @@ public final class PdfFontAuditor {
         }
     }
 
+    /** Largest embedded program copied into memory just to read its name table. */
+    private static final long MAX_FONT_DATA_FOR_NAME_TABLE = 64L * 1024 * 1024;
+
+    private static byte[] getFontData(MemorySegment font, long size) {
+        if (size <= 0 || size > MAX_FONT_DATA_FOR_NAME_TABLE) return new byte[0];
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buf = arena.allocate(size);
+            MemorySegment outLen = arena.allocate(ValueLayout.JAVA_LONG);
+            int ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(font, buf, size, outLen);
+            if (ok == 0) return new byte[0];
+            long actual = outLen.get(ValueLayout.JAVA_LONG, 0);
+            if (actual <= 0) return new byte[0];
+            return buf.asSlice(0, Math.min(actual, size)).toArray(ValueLayout.JAVA_BYTE);
+        } catch (Throwable t) {
+            return new byte[0];
+        }
+    }
+
+    private static String stripSubsetTag(String baseName) {
+        if (baseName == null || "<unknown>".equals(baseName)) return "";
+        if (baseName.length() > 7 && baseName.charAt(6) == '+') {
+            for (int i = 0; i < 6; i++) {
+                char c = baseName.charAt(i);
+                if (c < 'A' || c > 'Z') return baseName;
+            }
+            return baseName.substring(7);
+        }
+        return baseName;
+    }
+
     private static long getFontDataSize(MemorySegment font) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outBuflen = arena.allocate(ValueLayout.JAVA_LONG);
@@ -601,6 +658,8 @@ public final class PdfFontAuditor {
     private static final class FontBuilder {
         String baseName;
         String familyName;
+        String fullName = "";
+        String postScriptName = "";
         boolean embedded;
         int weight;
         int flags;
@@ -609,7 +668,7 @@ public final class PdfFontAuditor {
         Set<Integer> pages;
 
         FontInfo build() {
-            return new FontInfo(baseName, familyName, embedded, weight, flags,
+            return new FontInfo(baseName, familyName, fullName, postScriptName, embedded, weight, flags,
                     italicAngle, fontDataSize, Collections.unmodifiableSet(pages));
         }
     }
