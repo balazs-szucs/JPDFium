@@ -35,6 +35,7 @@ import org.tukaani.xz.XZInputStream;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 /**
@@ -197,9 +198,13 @@ public final class PdfFontEmbedder {
     }
 
     /**
-     * Embed font programs keyed by exact {@code /BaseFont}.
+     * Embed font programs keyed by exact {@code /BaseFont}. A program whose OS/2
+     * {@code fsType} forbids embedding (restricted-license or bitmap-only bit) is refused
+     * even when supplied explicitly; preview-and-print, editable and no-subsetting
+     * programs are embedded whole by the native embedder.
      *
-     * @throws JPDFiumException when no font matches, a program is unusable, or the document
+     * @throws JPDFiumException when no font matches, a program is unusable or its
+     *                          {@code fsType} forbids embedding, or the document
      *                          is signed or password protected
      */
     public static byte[] embed(byte[] pdf, Map<String, byte[]> fonts) {
@@ -222,7 +227,14 @@ public final class PdfFontEmbedder {
                 }
                 continue;
             }
-            normalized.put(name, singleFace(data, name));
+            byte[] program = singleFace(data, name);
+            int programFsType = FontLib.fsType(program);
+            if ((programFsType & 0x0002) != 0 || (programFsType & 0x0200) != 0) {
+                throw new JPDFiumException(String.format(
+                        "embedding refused for /BaseFont %s: OS/2 fsType 0x%04X forbids embedding",
+                        name, programFsType));
+            }
+            normalized.put(name, program);
         }
         byte[] out = QpdfLib.embedFonts(pdf, normalized, false);
         if (out == null) throw new JPDFiumException("no font matching /BaseFont " + normalized.keySet());
@@ -694,7 +706,8 @@ public final class PdfFontEmbedder {
                         ManifestRow row = parseManifestRow(line);
                         if (row == null) continue;
                         Face face = new Face(null, FONT_RESOURCE_ROOT + row.resource(), -1, 0, 0,
-                                true, row.fsType(), new WeakReference<>(manifest.loader()));
+                                embeddableFsType(row.fsType()), row.fsType(),
+                                new WeakReference<>(manifest.loader()));
                         exactNames.add(row.postScriptName());
                         faces.add(face);
                         index.putIfAbsent(key(row.postScriptName()), face);
@@ -747,7 +760,7 @@ public final class PdfFontEmbedder {
                 // Restricted-license embedding and bitmap-only embedding are both unusable
                 // for a program substitution that must keep outlines, but the face stays in
                 // the index so diagnose() can say why it was rejected.
-                boolean embeddable = (fsType & 0xF) != 2 && (fsType & 0x0200) == 0;
+                boolean embeddable = embeddableFsType(fsType);
                 for (String name : names(b, offset)) {
                     Face candidate = new Face(
                             path,
@@ -763,6 +776,17 @@ public final class PdfFontEmbedder {
             }
         } catch (IOException | RuntimeException ignored) {
         }
+    }
+
+    /**
+     * Whether an OS/2 {@code fsType} permits embedding an outline program. The
+     * restricted-license bit (0x0002) and bitmap-only bit (0x0200) forbid it, whatever
+     * other low bits are set; installable, preview-and-print and editable faces embed,
+     * as does a no-subsetting face (embedded whole). An unknown {@code fsType} (-1, a
+     * malformed manifest row) keeps the historical bundled-pack trust.
+     */
+    static boolean embeddableFsType(int fsType) {
+        return fsType < 0 || ((fsType & 0x0002) == 0 && (fsType & 0x0200) == 0);
     }
 
     private static int fsType(ByteBuffer b, int face) {

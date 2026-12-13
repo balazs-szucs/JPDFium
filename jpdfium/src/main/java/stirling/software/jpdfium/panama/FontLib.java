@@ -259,7 +259,52 @@ public final class FontLib {
         });
     }
 
+    /**
+     * OS/2 {@code fsType} of the first face in {@code fontData} (the first face of a
+     * collection), or 0 when the program carries no readable OS/2 table. This is a
+     * defensive Java-side inspection: malformed or non-SFNT programs report 0 so the
+     * native parsers keep rejecting them exactly as before.
+     */
+    public static int fsType(byte[] fontData) {
+        if (fontData == null || fontData.length < 12) return 0;
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(fontData);
+        int face = 0;
+        if (b.getInt(0) == 0x74746366) { // 'ttcf'
+            if (fontData.length < 16) return 0;
+            face = b.getInt(12);
+            if (face < 0 || face + 12 > fontData.length) return 0;
+        }
+        int signature = b.getInt(face);
+        // Only SFNT programs carry an OS/2 table; Type 1 and bare CFF programs
+        // must never be misread as table directories.
+        if (signature != 0x00010000 && signature != 0x4F54544F && signature != 0x74727565
+                && signature != 0x74797031) {
+            return 0;
+        }
+        int tables = b.getShort(face + 4) & 0xFFFF;
+        if (tables < 1 || tables > 4096) return 0;
+        for (int i = 0; i < tables; i++) {
+            int record = face + 12 + 16 * i;
+            if (record < 0 || record + 16 > fontData.length) return 0;
+            if (b.getInt(record) == 0x4F532F32) { // 'OS/2'
+                int os2 = b.getInt(record + 8);
+                // fsType is the uint16 at OS/2 offset 8 and needs a 10-byte table.
+                if (os2 < 0 || os2 + 10 > fontData.length) return 0;
+                return b.getShort(os2 + 8) & 0xFFFF;
+            }
+        }
+        return 0;
+    }
+
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
+        int fsType = fsType(fontData);
+        // Restricted license (bit 1), no subsetting (bit 8) and bitmap-only
+        // embedding (bit 9) all forbid producing a subset outline program,
+        // whatever the low embedding-level bits say alongside them.
+        if ((fsType & 0x0302) != 0) {
+            throw new JPDFiumException(String.format(
+                    "subset refused: OS/2 fsType 0x%04X forbids subsetting/embedding", fsType));
+        }
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);

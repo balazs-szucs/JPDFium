@@ -8,6 +8,7 @@ import java.util.Optional;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.EmbedPdfFontBindings;
+import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
@@ -40,13 +41,21 @@ public final class EmbedPdfFonts {
 
     /**
      * Register an in-memory font program. Null family/0 weight infer from
-     * the font; pass -1 italic to infer slant.
+     * the font; pass -1 italic to infer slant. Programs whose OS/2 {@code fsType}
+     * forbids embedding (restricted-license or bitmap-only bit, including combined
+     * low-bit values the native registry would otherwise read as a lesser
+     * restriction) are refused before registration.
      *
      * @return non-zero font id
      */
     public static int registerMemFont(String family, int weight, int italic, byte[] fontBytes) {
         requireAvailable(EmbedPdfFontBindings.EPDFFont_RegisterMemFont64, "EPDFFont_RegisterMemFont64");
         if (fontBytes == null || fontBytes.length == 0) throw new IllegalArgumentException("fontBytes must not be empty");
+        int fsType = FontLib.fsType(fontBytes);
+        if ((fsType & 0x0002) != 0 || (fsType & 0x0200) != 0) {
+            throw new JPDFiumException(String.format(
+                    "font registration refused: OS/2 fsType 0x%04X forbids embedding", fsType));
+        }
         return PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment familySeg = family == null || family.isEmpty()

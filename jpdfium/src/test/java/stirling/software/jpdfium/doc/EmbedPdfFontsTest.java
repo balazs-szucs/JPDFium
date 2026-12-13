@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.SyntheticPdfFactory;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.EmbedPdfFontBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -66,6 +68,42 @@ class EmbedPdfFontsTest {
             // Slant and instancing resolve without throwing; values depend on the font.
             EmbedPdfFonts.isItalic(id);
             EmbedPdfFonts.isInstanced(id);
+        } finally {
+            EmbedPdfFonts.clearRegisteredFonts();
+        }
+    }
+
+    private static byte[] withFsType(byte[] orig, int fsType) {
+        byte[] data = orig.clone();
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(data);
+        int tables = b.getShort(4) & 0xFFFF;
+        for (int i = 0; i < tables; i++) {
+            int record = 12 + 16 * i;
+            if (b.getInt(record) == 0x4F532F32) { // OS/2
+                b.putShort(b.getInt(record + 8) + 8, (short) fsType);
+                return data;
+            }
+        }
+        throw new IllegalStateException("system font has no OS/2 table");
+    }
+
+    @Test
+    void registerMemFontRefusesRestrictedFsTypePrograms() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "needs real native library");
+        assumeTrue(EmbedPdfFontBindings.EPDFFont_RegisterMemFont64 != null, "needs font registration symbol");
+        File ttf = systemFont();
+        assumeTrue(ttf != null, "no system TTF found");
+        byte[] bytes = Files.readAllBytes(ttf.toPath());
+        try {
+            // Pure restricted (0x0002) is refused natively; the combined 0x0006
+            // value must be refused on the Java side before the native registry
+            // can read it as preview-and-print.
+            for (int fsType : new int[] {0x0002, 0x0006, 0x0200}) {
+                byte[] synth = withFsType(bytes, fsType);
+                assertThrows(JPDFiumException.class,
+                        () -> EmbedPdfFonts.registerMemFont(null, 0, -1, synth),
+                        "fsType 0x" + Integer.toHexString(fsType));
+            }
         } finally {
             EmbedPdfFonts.clearRegisteredFonts();
         }

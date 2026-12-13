@@ -137,6 +137,77 @@ class PdfFontEmbedderTest {
         }
     }
 
+    private static byte[] liberationSansWithFsType(int fsType) throws Exception {
+        byte[] data;
+        try (InputStream font = PDDocument.class.getResourceAsStream(
+                "/org/apache/pdfbox/resources/ttf/LiberationSans-Regular.ttf")) {
+            assertNotNull(font, "PDFBox no longer bundles LiberationSans");
+            data = font.readAllBytes();
+        }
+        ByteBuffer b = ByteBuffer.wrap(data);
+        int tables = b.getShort(4) & 0xFFFF;
+        for (int i = 0; i < tables; i++) {
+            int record = 12 + 16 * i;
+            if (b.getInt(record) == 0x4F532F32) { // OS/2
+                b.putShort(b.getInt(record + 8) + 8, (short) fsType);
+                return data;
+            }
+        }
+        throw new IllegalStateException("LiberationSans has no OS/2 table");
+    }
+
+    @Test
+    void explicitEmbedRefusesRestrictedOrBitmapOnlyPrograms(@TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        byte[] input = Files.readAllBytes(helveticaPage(temp.resolve("input.pdf")));
+        // Restricted-license and bitmap-only programs must not be embedded even
+        // when the caller supplies them explicitly (the native embedder removes
+        // no such program today).
+        for (int fsType : new int[] {0x0002, 0x0006, 0x0200}) {
+            byte[] synth = liberationSansWithFsType(fsType);
+            assertThrows(JPDFiumException.class,
+                    () -> PdfFontEmbedder.embed(input, Map.of("Helvetica", synth)),
+                    "fsType 0x" + Integer.toHexString(fsType));
+        }
+        // Installable, preview-and-print and no-subsetting programs embed whole.
+        for (int fsType : new int[] {0x0000, 0x0004, 0x0100}) {
+            byte[] synth = liberationSansWithFsType(fsType);
+            byte[] out = PdfFontEmbedder.embed(input, Map.of("Helvetica", synth));
+            Path outFile = temp.resolve("out-" + fsType + ".pdf");
+            Files.write(outFile, out);
+            assertTrue(firstFontEmbedded(outFile), "fsType 0x" + Integer.toHexString(fsType));
+        }
+    }
+
+    @Test
+    void embedMissingSkipsCombinedRestrictedFaceInFavorOfBundledSubstitute(
+            @TempDir Path temp) throws Exception {
+        assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font embedding unavailable");
+        Path input = helveticaPage(temp.resolve("input.pdf"));
+        try (PDDocument doc = Loader.loadPDF(Files.readAllBytes(input))) {
+            COSDictionary fonts = (COSDictionary) doc.getPage(0).getResources()
+                    .getCOSObject().getDictionaryObject(COSName.FONT);
+            for (COSName key : fonts.keySet()) {
+                COSDictionary font = (COSDictionary) fonts.getDictionaryObject(key);
+                font.setItem(COSName.BASE_FONT, COSName.getPDFName("LiberationSans"));
+            }
+            doc.save(input.toFile());
+        }
+        Path dir = Files.createDirectories(temp.resolve("restricted"));
+        Files.write(dir.resolve("LiberationSans-Regular.ttf"), liberationSansWithFsType(0x0006));
+
+        PdfFontEmbedder.FontStatus status = PdfFontEmbedder.diagnose("LiberationSans", dir);
+        assertNotEquals(6, status.fsType(), status.toString());
+        assertTrue(status.source().startsWith("/fonts/"), status.toString());
+
+        PdfFontEmbedder.Result result =
+                PdfFontEmbedder.embedMissing(Files.readAllBytes(input), dir);
+        assertTrue(result.embedded().contains("LiberationSans"), result.statuses().toString());
+        assertTrue(result.statuses().stream()
+                        .noneMatch(s -> s.fsType() == 6 && s.source().contains("restricted")),
+                result.statuses().toString());
+    }
+
     @Test
     void exactFaceNamesSurviveSuffixTrimming() {
         assertEquals(PdfFontEmbedder.key("X-Regular"), PdfFontEmbedder.key("X-Regular-Book"));

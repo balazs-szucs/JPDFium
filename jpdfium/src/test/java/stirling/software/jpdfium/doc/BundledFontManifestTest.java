@@ -2,6 +2,7 @@ package stirling.software.jpdfium.doc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,6 +47,25 @@ class BundledFontManifestTest {
         assertEquals(-1, PdfFontEmbedder.parseManifestRow("B.ttf\tB\tnot-a-number").fsType());
         assertEquals(-1, PdfFontEmbedder.parseManifestRow("D.ttf\tD").fsType());
         assertEquals(8, PdfFontEmbedder.parseManifestRow("C.ttf\tC\t8").fsType());
+    }
+
+    @Test
+    void fsTypeEmbeddingPermissionUsesBitsNotNibbleEquality() {
+        // Installable, preview-and-print, editable and no-subsetting (embedded
+        // whole) faces may be embedded; unknown (-1) keeps bundled-pack trust.
+        assertTrue(PdfFontEmbedder.embeddableFsType(0));
+        assertTrue(PdfFontEmbedder.embeddableFsType(4));
+        assertTrue(PdfFontEmbedder.embeddableFsType(8));
+        assertTrue(PdfFontEmbedder.embeddableFsType(0x0100));
+        assertTrue(PdfFontEmbedder.embeddableFsType(-1));
+        // The restricted (0x0002) and bitmap-only (0x0200) bits forbid embedding
+        // whatever other bits accompany them (0x0006 was read as embeddable when
+        // the low nibble was compared for equality with 2).
+        assertFalse(PdfFontEmbedder.embeddableFsType(2));
+        assertFalse(PdfFontEmbedder.embeddableFsType(6));
+        assertFalse(PdfFontEmbedder.embeddableFsType(0x0102));
+        assertFalse(PdfFontEmbedder.embeddableFsType(0x0200));
+        assertFalse(PdfFontEmbedder.embeddableFsType(0x0208));
     }
 
     @Test
