@@ -325,22 +325,59 @@ public final class PdfTextExtractor {
 
         List<TextLine> lines = new ArrayList<>();
         List<TextChar> currentLineChars = new ArrayList<>();
-        float currentLineY = characters.getFirst().y();
         float lineThreshold = characters.getFirst().height() * 0.5f;
 
+        TextChar previous = null;
         for (TextChar textChar : characters) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
+            // Horizontal lines split on a y jump. Vertical-writing columns
+            // (Identity-V and predefined vertical CMaps) advance downwards
+            // instead: every glyph jumps in y while x stays in the column,
+            // so a y jump alone would shred one column into per-glyph lines.
+            if (previous != null && !currentLineChars.isEmpty()
+                    && Math.abs(textChar.y() - previous.y()) > lineThreshold
+                    && !isVerticalStep(previous, textChar)) {
                 lines.add(buildLine(currentLineChars));
                 currentLineChars.clear();
                 lineThreshold = textChar.height() * 0.5f;
             }
             currentLineChars.add(textChar);
-            currentLineY = textChar.y();
+            previous = textChar;
         }
 
         lines.add(buildLine(currentLineChars));
 
         return lines;
+    }
+
+    /**
+     * Whether {@code next} continues a vertical column after {@code previous}:
+     * the glyph centres stay in the same column (x drift well under an em)
+     * while the centre moves at least 0.3em vertically, more than it moves
+     * horizontally. The y move is the glyph's vertical advance (its W2/DW2
+     * metric, plus TJ/Tc adjustments), so a tight vertical kern or a small
+     * advance for punctuation still qualifies, while a superscript offset
+     * (x advance comparable to the y offset) does not.
+     */
+    private static boolean isVerticalStep(TextChar previous, TextChar next) {
+        if (previous.isNewline() || next.isNewline()) return false;
+        float size = Math.max(previous.fontSize(), next.fontSize());
+        if (size <= 0) size = Math.max(previous.height(), next.height());
+        if (size <= 0) return false;
+        float dx = Math.abs((next.x() + next.width() / 2f) - (previous.x() + previous.width() / 2f));
+        float dy = Math.abs((next.y() + next.height() / 2f) - (previous.y() + previous.height() / 2f));
+        return dy >= 0.3f * size && dy > dx && dx <= 0.75f * size;
+    }
+
+    private static boolean isVerticalLine(List<TextChar> lineChars) {
+        for (int i = 1; i < lineChars.size(); i++) {
+            if (isVerticalStep(lineChars.get(i - 1), lineChars.get(i))) return true;
+        }
+        return false;
+    }
+
+    /** PDFium-inserted separator with no box of its own (as opposed to a drawn space glyph). */
+    private static boolean isSyntheticSpace(TextChar textChar) {
+        return textChar.unicode() == ' ' && textChar.width() == 0 && textChar.height() == 0;
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {
@@ -366,8 +403,17 @@ public final class PdfTextExtractor {
     private static List<TextWord> buildWords(List<TextChar> lineChars) {
         List<TextWord> words = new ArrayList<>();
         List<TextChar> currentWord = new ArrayList<>();
+        // PDFium inserts synthetic (box-less) spaces at TJ word gaps and at
+        // text-object jumps. Inside a vertical column such a space is a
+        // kerning artefact, not a word separator: CJK columns have no word
+        // spaces, so dropping it keeps the column one word. Drawn spaces
+        // (non-zero box) and synthetic CR/LF still break words.
+        boolean vertical = isVerticalLine(lineChars);
 
         for (TextChar textChar : lineChars) {
+            if (vertical && isSyntheticSpace(textChar)) {
+                continue;
+            }
             if (textChar.isWhitespace() || textChar.isNewline()) {
                 if (!currentWord.isEmpty()) {
                     words.add(buildWord(currentWord));
