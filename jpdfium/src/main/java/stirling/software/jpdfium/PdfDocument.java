@@ -12,6 +12,7 @@ import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
 import stirling.software.jpdfium.doc.PdfPageImporter;
+import stirling.software.jpdfium.doc.PdfPageLabels;
 import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
@@ -99,6 +100,19 @@ public final class PdfDocument implements AutoCloseable {
     private volatile boolean contentModified;
 
     /**
+     * Parsed page-label ranges for one document snapshot, built by
+     * {@code PdfPageLabels} on first query and tagged with the
+     * {@link #pageLabelCacheEpoch()} snapshot taken before the scan. A single
+     * volatile holder keeps the (epoch, pageCount, table) triple consistent;
+     * any content mutation ({@link #markContentModified()}) or structural
+     * reload ({@link #refreshRawHandle()}) clears it, and a stale tag misses
+     * even if a mutation lands while a scan is in flight.
+     */
+    private volatile CachedPageLabels cachedPageLabels;
+
+    private record CachedPageLabels(long epoch, int pageCount, PdfPageLabels.PageLabelTable table) {}
+
+    /**
      * Temporary file this document owns, deleted on {@link #close()}.
      *
      * <p>Set both when a document is opened from a stream (which spools to a
@@ -154,6 +168,7 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        clearPageLabelCache();
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -179,6 +194,65 @@ public final class PdfDocument implements AutoCloseable {
     public void markContentModified() {
         contentGeneration.incrementAndGet();
         contentModified = true;
+        clearPageLabelCache();
+    }
+
+    /**
+     * Snapshot token identifying the current document content for page-label
+     * cache tagging: any content mutation ({@link #markContentModified()}) or
+     * structural reload ({@link #refreshRawHandle()}) moves it, so a cached
+     * label table tagged with an older token can never be served.
+     *
+     * <p><strong>Internal use only.</strong> Used by {@code PdfPageLabels};
+     * external callers must not invoke this.
+     *
+     * @return current page-label cache epoch token
+     */
+    public long pageLabelCacheEpoch() {
+        ensureOpen();
+        return ((long) contentGeneration.get() << 32) | (structureEpoch.get() & 0xFFFF_FFFFL);
+    }
+
+    /**
+     * Returns the cached parsed page-label table when it was built at the
+     * given {@link #pageLabelCacheEpoch()} snapshot for the given page count,
+     * or {@code null} on a miss (never built, cleared, or built before the
+     * last mutation).
+     *
+     * <p><strong>Internal use only.</strong> Used by {@code PdfPageLabels};
+     * external callers must not invoke this.
+     *
+     * @param epoch     snapshot token captured before the table was built
+     * @param pageCount page count the table must have been built for
+     * @return cached page-label table, or {@code null} on a miss
+     */
+    public PdfPageLabels.PageLabelTable cachedPageLabelTable(long epoch, int pageCount) {
+        ensureOpen();
+        CachedPageLabels cached = cachedPageLabels;
+        if (cached == null || cached.epoch() != epoch || cached.pageCount() != pageCount) return null;
+        return cached.table();
+    }
+
+    /**
+     * Stores a parsed page-label table under the epoch snapshot captured
+     * before it was built. If a mutation moved the epoch during the scan,
+     * the entry is tagged with the stale snapshot and the next lookup misses
+     * it.
+     *
+     * <p><strong>Internal use only.</strong> Used by {@code PdfPageLabels};
+     * external callers must not invoke this.
+     *
+     * @param epoch     snapshot token captured before extraction
+     * @param pageCount page count the table was built for
+     * @param table     parsed page-label table to retain
+     */
+    public void cachePageLabelTable(long epoch, int pageCount, PdfPageLabels.PageLabelTable table) {
+        ensureOpen();
+        cachedPageLabels = new CachedPageLabels(epoch, pageCount, table);
+    }
+
+    private void clearPageLabelCache() {
+        cachedPageLabels = null;
     }
 
     /**
@@ -1824,6 +1898,7 @@ public final class PdfDocument implements AutoCloseable {
         try {
             JpdfiumLib.docClose(handle);
         } finally {
+            clearPageLabelCache();
             // PDFium has released its handle on the temp file, so it can go now.
             // A still-locked file (Windows) falls back to delete-on-exit rather
             // than leaving document content behind for an unbounded time.

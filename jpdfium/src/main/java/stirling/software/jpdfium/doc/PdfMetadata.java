@@ -10,6 +10,7 @@ import java.lang.foreign.MemorySegment;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
@@ -32,8 +33,21 @@ public final class PdfMetadata {
 
     private final MemorySegment rawDocSegment;
 
+    /**
+     * Owning document when created via {@link #of(PdfDocument)}, else null.
+     * Only used to serve {@link #pageLabel(int)} from the document's cached
+     * parsed label-range table; every other query reads through
+     * {@link #rawDocSegment} as before.
+     */
+    private final PdfDocument document;
+
     private PdfMetadata(MemorySegment rawDocSegment) {
+        this(rawDocSegment, null);
+    }
+
+    private PdfMetadata(MemorySegment rawDocSegment, PdfDocument document) {
         this.rawDocSegment = rawDocSegment;
+        this.document = document;
     }
 
     /**
@@ -43,6 +57,19 @@ public final class PdfMetadata {
      */
     public static PdfMetadata of(MemorySegment rawDocSegment) {
         return new PdfMetadata(rawDocSegment);
+    }
+
+    /**
+     * Create a PdfMetadata reader bound to an open document. {@link #pageLabel(int)}
+     * then derives labels from the document's generation-stamped parsed
+     * label-range table (built once, shared with {@link PdfPageLabels})
+     * instead of a per-call native query, and stays identical to it.
+     *
+     * @param document open PDF document; must not be null
+     */
+    public static PdfMetadata of(PdfDocument document) {
+        if (document == null) throw new IllegalArgumentException("document must not be null");
+        return new PdfMetadata(document.rawHandleForRead(), document);
     }
 
     public Optional<String> title()        { return get(MetadataTag.TITLE); }
@@ -147,6 +174,12 @@ public final class PdfMetadata {
      * @return the page label, or empty if not defined
      */
     public Optional<String> pageLabel(int pageIndex) {
+        if (document != null) {
+            // Served from the document's parsed label-range table; identical
+            // to the direct native query below, which the segment-based
+            // factory still uses.
+            return PdfPageLabels.get(document, pageIndex);
+        }
         try (Arena arena = Arena.ofConfined()) {
             long needed = PdfiumRuntime.executeLong(() -> {
                 try {
