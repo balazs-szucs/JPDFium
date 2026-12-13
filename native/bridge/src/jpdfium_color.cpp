@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -780,11 +781,31 @@ std::string XmlEnsurePrefix(pugi::xml_node node, const std::string& uri,
 void XmlCollectDescriptions(const pugi::xml_node& node, int depth,
                             std::vector<pugi::xml_node>* out) {
     if (depth > kMaxXmpDepth) return;
+    // Direct children of an rdf:RDF element are node elements: either an
+    // rdf:Description or a typed node (<custom:Thing rdf:about="">). Both
+    // carry the subject's properties, so a typed node must be edited like a
+    // Description instead of triggering the minimal-packet fallback that
+    // would discard every other property in the packet.
+    const bool parent_is_rdf = node.type() == pugi::node_element &&
+                               XmlLocalName(node.name()) == "RDF" &&
+                               (XmlNamespaceUri(node, XmlPrefix(node.name())).empty() ||
+                                XmlNamespaceUri(node, XmlPrefix(node.name())) == kRdfNs);
     for (pugi::xml_node child : node.children()) {
         if (child.type() != pugi::node_element) continue;
         if (XmlLocalName(child.name()) == "Description") {
             const std::string ns = XmlNamespaceUri(child, XmlPrefix(child.name()));
             if (ns.empty() || ns == kRdfNs) out->push_back(child);
+        } else if (parent_is_rdf) {
+            for (pugi::xml_attribute attr : child.attributes()) {
+                const std::string local = XmlLocalName(attr.name());
+                if (local != "about" && local != "nodeID") continue;
+                const std::string prefix = XmlPrefix(attr.name());
+                const std::string ns = XmlNamespaceUri(child, prefix);
+                if (prefix.empty() || ns == kRdfNs) {
+                    out->push_back(child);
+                    break;
+                }
+            }
         }
         XmlCollectDescriptions(child, depth + 1, out);
     }
@@ -891,6 +912,189 @@ bool XmlHasProperty(const std::vector<pugi::xml_node>& descriptions, const std::
     return false;
 }
 
+// pugixml does not expand entities defined in an internal DTD subset: with
+// parse_doctype the declaration round-trips, but "&name;" in text is stored
+// as literal characters and escaped to "&amp;name;" on save, silently
+// changing the value. Expand internal entities here instead, bounded in
+// both passes and output size. Packets whose DOCTYPE uses an external
+// subset or parameter entities are reported unsafe to edit (the caller
+// then falls back to the minimal packet, as it already does for input it
+// cannot parse), rather than being rewritten with corrupted values.
+void XmlAppendUtf8(std::string* out, unsigned int cp) {
+    if (cp < 0x80) {
+        out->push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out->push_back(static_cast<char>(0xc0 | (cp >> 6)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+    } else if (cp < 0x10000) {
+        out->push_back(static_cast<char>(0xe0 | (cp >> 12)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+    } else {
+        out->push_back(static_cast<char>(0xf0 | (cp >> 18)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3f)));
+        out->push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3f)));
+        out->push_back(static_cast<char>(0x80 | (cp & 0x3f)));
+    }
+}
+
+std::string XmlUnescapeEntityValue(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size();) {
+        if (raw[i] != '&') {
+            out.push_back(raw[i++]);
+            continue;
+        }
+        const size_t semi = raw.find(';', i + 1);
+        if (semi == std::string::npos || semi - i > 12) {
+            out.push_back(raw[i++]);
+            continue;
+        }
+        const std::string ref = raw.substr(i + 1, semi - i - 1);
+        if (ref == "amp") {
+            out.push_back('&');
+        } else if (ref == "lt") {
+            out.push_back('<');
+        } else if (ref == "gt") {
+            out.push_back('>');
+        } else if (ref == "quot") {
+            out.push_back('"');
+        } else if (ref == "apos") {
+            out.push_back('\'');
+        } else if (ref.size() > 1 && ref[0] == '#') {
+            unsigned long cp = 0;
+            bool ok = true;
+            const size_t digit_start = (ref.size() > 2 && (ref[1] == 'x' || ref[1] == 'X')) ? 2 : 1;
+            if (digit_start >= ref.size()) ok = false;
+            for (size_t d = digit_start; ok && d < ref.size(); ++d) {
+                const char c = ref[d];
+                unsigned int digit = 0;
+                if (c >= '0' && c <= '9') {
+                    digit = static_cast<unsigned int>(c - '0');
+                } else if (digit_start == 2 && c >= 'a' && c <= 'f') {
+                    digit = static_cast<unsigned int>(c - 'a' + 10);
+                } else if (digit_start == 2 && c >= 'A' && c <= 'F') {
+                    digit = static_cast<unsigned int>(c - 'A' + 10);
+                } else {
+                    ok = false;
+                    break;
+                }
+                cp = cp * (digit_start == 2 ? 16 : 10) + digit;
+                if (cp > 0x10ffff) ok = false;
+            }
+            if (ok && cp != 0) {
+                XmlAppendUtf8(&out, static_cast<unsigned int>(cp));
+            } else {
+                out.append(raw, i, semi - i + 1);
+            }
+        } else {
+            out.append(raw, i, semi - i + 1);
+        }
+        i = semi + 1;
+    }
+    return out;
+}
+
+bool XmlExpandEntityRefs(std::string* text, const std::map<std::string, std::string>& entities) {
+    for (int pass = 0; pass < 5; ++pass) {
+        std::string expanded;
+        expanded.reserve(text->size());
+        bool changed = false;
+        for (size_t i = 0; i < text->size();) {
+            if ((*text)[i] == '&') {
+                const size_t semi = text->find(';', i + 1);
+                if (semi != std::string::npos && semi - i <= 128) {
+                    const auto found = entities.find(text->substr(i + 1, semi - i - 1));
+                    if (found != entities.end()) {
+                        expanded += found->second;
+                        changed = true;
+                        i = semi + 1;
+                        if (expanded.size() > kMaxXmpBytes) return false;
+                        continue;
+                    }
+                }
+            }
+            expanded.push_back((*text)[i++]);
+        }
+        *text = expanded;
+        if (!changed) return true;
+    }
+    // Still expanding after the pass bound: nested entities are not settling
+    // (a cycle), so editing this packet cannot be done safely.
+    return false;
+}
+
+// Returns false only when the DOCTYPE makes the packet unsafe to edit
+// (external subset, parameter entities, or a malformed ENTITY declaration).
+bool XmlExpandDoctypeEntities(pugi::xml_document* document) {
+    std::map<std::string, std::string> entities;
+    bool has_doctype = false;
+    for (pugi::xml_node child : document->children()) {
+        if (child.type() != pugi::node_doctype) continue;
+        has_doctype = true;
+        const std::string value = child.value();
+        if (value.find("SYSTEM") != std::string::npos ||
+            value.find("PUBLIC") != std::string::npos ||
+            value.find("<!ENTITY %") != std::string::npos ||
+            value.find("<!ENTITY%") != std::string::npos) {
+            return false;
+        }
+        size_t pos = 0;
+        while (true) {
+            const size_t decl = value.find("<!ENTITY", pos);
+            if (decl == std::string::npos) break;
+            size_t p = decl + 8;
+            auto skip_space = [&]() {
+                while (p < value.size() && (value[p] == ' ' || value[p] == '\t' ||
+                                            value[p] == '\r' || value[p] == '\n'))
+                    ++p;
+            };
+            skip_space();
+            const size_t name_begin = p;
+            while (p < value.size() &&
+                   ((value[p] >= 'a' && value[p] <= 'z') || (value[p] >= 'A' && value[p] <= 'Z') ||
+                    (value[p] >= '0' && value[p] <= '9') || value[p] == '_' || value[p] == '-' ||
+                    value[p] == '.' || value[p] == ':')) {
+                ++p;
+            }
+            if (p == name_begin) return false;
+            const std::string name = value.substr(name_begin, p - name_begin);
+            skip_space();
+            if (p >= value.size() || (value[p] != '"' && value[p] != '\'')) return false;
+            const char quote = value[p++];
+            const size_t value_begin = p;
+            const size_t value_end = value.find(quote, p);
+            if (value_end == std::string::npos) return false;
+            entities[name] =
+                XmlUnescapeEntityValue(value.substr(value_begin, value_end - value_begin));
+            pos = value_end + 1;
+        }
+    }
+    if (!has_doctype || entities.empty()) return true;
+
+    std::vector<pugi::xml_node> stack;
+    stack.push_back(*document);
+    while (!stack.empty()) {
+        pugi::xml_node node = stack.back();
+        stack.pop_back();
+        if (node.type() == pugi::node_element) {
+            for (pugi::xml_attribute attr : node.attributes()) {
+                std::string expanded = attr.value();
+                if (!XmlExpandEntityRefs(&expanded, entities)) return false;
+                if (expanded != attr.value()) attr.set_value(expanded.c_str());
+            }
+        } else if (node.type() == pugi::node_pcdata) {
+            // CDATA sections are literal text and are deliberately not expanded.
+            std::string expanded = node.value();
+            if (!XmlExpandEntityRefs(&expanded, entities)) return false;
+            if (expanded != node.value()) node.set_value(expanded.c_str());
+        }
+        for (pugi::xml_node child : node.children()) stack.push_back(child);
+    }
+    return true;
+}
+
 bool EditPdfxXml(pugi::xml_document* document, const std::string& version,
                  const std::string& conformance, const std::string& title = "",
                  const std::string& trapped = "", const std::string& mod_date = "",
@@ -963,18 +1167,46 @@ bool EditPdfxXml(pugi::xml_document* document, const std::string& version,
         }
     }
     if (!title.empty()) {
-        const std::string dc_prefix = XmlEnsurePrefix(first, kDcNs, "dc");
-        pugi::xml_node title_node = first.child((dc_prefix + ":title").c_str());
-        if (!title_node) title_node = first.append_child((dc_prefix + ":title").c_str());
-        pugi::xml_node li = FindTitleDefaultLi(title_node, 0);
-        if (!li) {
-            const std::string rdf_prefix = XmlEnsurePrefix(title_node, kRdfNs, "rdf");
-            pugi::xml_node alt = title_node.child((rdf_prefix + ":Alt").c_str());
-            if (!alt) alt = title_node.append_child((rdf_prefix + ":Alt").c_str());
-            li = alt.append_child((rdf_prefix + ":li").c_str());
-            li.append_attribute("xml:lang").set_value("x-default");
+        // Update dc:title in every description that already carries one, so a
+        // second rdf:Description cannot keep a conflicting title (the same
+        // stale-value problem the version properties above guard against).
+        // Only when no description has a title is one created, in the first.
+        bool updated_any_title = false;
+        for (const pugi::xml_node& description : descriptions) {
+            pugi::xml_node title_node;
+            for (pugi::xml_node child : description.children()) {
+                if (child.type() != pugi::node_element) continue;
+                if (XmlLocalName(child.name()) != "title") continue;
+                if (XmlNamespaceUri(child, XmlPrefix(child.name())) == kDcNs) {
+                    title_node = child;
+                    break;
+                }
+            }
+            if (!title_node) continue;
+            pugi::xml_node li = FindTitleDefaultLi(title_node, 0);
+            if (!li) {
+                const std::string rdf_prefix = XmlEnsurePrefix(title_node, kRdfNs, "rdf");
+                pugi::xml_node alt = title_node.child((rdf_prefix + ":Alt").c_str());
+                if (!alt) alt = title_node.append_child((rdf_prefix + ":Alt").c_str());
+                li = alt.append_child((rdf_prefix + ":li").c_str());
+                li.append_attribute("xml:lang").set_value("x-default");
+            }
+            li.text().set(title.c_str());
+            updated_any_title = true;
         }
-        li.text().set(title.c_str());
+        if (!updated_any_title) {
+            const std::string dc_prefix = XmlEnsurePrefix(first, kDcNs, "dc");
+            pugi::xml_node title_node = first.append_child((dc_prefix + ":title").c_str());
+            pugi::xml_node li = FindTitleDefaultLi(title_node, 0);
+            if (!li) {
+                const std::string rdf_prefix = XmlEnsurePrefix(title_node, kRdfNs, "rdf");
+                pugi::xml_node alt = title_node.child((rdf_prefix + ":Alt").c_str());
+                if (!alt) alt = title_node.append_child((rdf_prefix + ":Alt").c_str());
+                li = alt.append_child((rdf_prefix + ":li").c_str());
+                li.append_attribute("xml:lang").set_value("x-default");
+            }
+            li.text().set(title.c_str());
+        }
     }
     return true;
 }
@@ -1125,13 +1357,14 @@ void UpdateOrCreatePdfxMetadata(QPDF* qpdf, const char* version, const char* con
             xml = BuildPdfxXmp(ver, conf, title, trapped, mod_date, extra);
         } else {
             pugi::xml_document document;
-            const pugi::xml_parse_result parsed =
-                document.load_buffer(xml.data(), xml.size(),
-                                     pugi::parse_default | pugi::parse_pi |
-                                         pugi::parse_declaration | pugi::parse_comments,
-                                     pugi::encoding_auto);
+            const pugi::xml_parse_result parsed = document.load_buffer(
+                xml.data(), xml.size(),
+                pugi::parse_default | pugi::parse_pi | pugi::parse_declaration |
+                    pugi::parse_comments | pugi::parse_doctype | pugi::parse_ws_pcdata,
+                pugi::encoding_auto);
             std::string edited;
-            if (parsed && EditPdfxXml(&document, ver, conf, title, trapped, mod_date, extra)) {
+            if (parsed && XmlExpandDoctypeEntities(&document) &&
+                EditPdfxXml(&document, ver, conf, title, trapped, mod_date, extra)) {
                 std::ostringstream serialized;
                 document.save(serialized, "", pugi::format_raw | pugi::format_no_declaration,
                               pugi::encoding_utf8);
