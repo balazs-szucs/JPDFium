@@ -40,6 +40,7 @@ public final class DocInfo {
     private final Map<AnnotationType, Integer> annotationCounts;
     private final boolean hasFormFields;
     private final int formFieldCount;
+    private final FormKind formKind;
     private final int imageCount;
     private final int estimatedTextPages;
     private final List<Integer> blankPages;
@@ -64,6 +65,7 @@ public final class DocInfo {
         this.annotationCounts = b.annotationCounts;
         this.hasFormFields = b.hasFormFields;
         this.formFieldCount = b.formFieldCount;
+        this.formKind = b.formKind;
         this.imageCount = b.imageCount;
         this.estimatedTextPages = b.estimatedTextPages;
         this.blankPages = b.blankPages;
@@ -112,7 +114,11 @@ public final class DocInfo {
                 List<Annotation> annots = page.annotations();
                 for (Annotation a : annots) {
                     annotCounts.merge(a.type(), 1, Integer::sum);
-                    if (a.type() == AnnotationType.WIDGET) widgets++;
+                    // XFAWidget annots are form fields too (AcroForm shell
+                    // mirrors of XFA fields); counting only Widget made an
+                    // XFA-backed form report hasFormFields=false.
+                    if (a.type() == AnnotationType.WIDGET
+                            || a.type() == AnnotationType.XFA_WIDGET) widgets++;
                     totalAnnots++;
                 }
 
@@ -147,6 +153,7 @@ public final class DocInfo {
         b.annotationCounts = Collections.unmodifiableMap(annotCounts);
         b.hasFormFields = widgets > 0;
         b.formFieldCount = widgets;
+        b.formKind = PdfFormReader.formKind(rawDoc);
         b.imageCount = imgCount;
         b.estimatedTextPages = textPages;
         b.blankPages = Collections.unmodifiableList(blanks);
@@ -218,6 +225,17 @@ public final class DocInfo {
     public Map<AnnotationType, Integer> annotationCounts() { return annotationCounts; }
     public boolean hasFormFields() { return hasFormFields; }
     public int formFieldCount() { return formFieldCount; }
+
+    /**
+     * Declared form kind (see {@link FormKind}). {@link FormKind#XFA} means
+     * {@code /AcroForm} carries an {@code /XFA} entry: the shipped native has
+     * no XFA engine, so XFA-only content is not rendered or enumerated and
+     * any fields reported are the AcroForm shell only.
+     */
+    public FormKind formKind() { return formKind; }
+
+    /** True when the document declares an XFA form ({@code formKind() == FormKind.XFA}). */
+    public boolean hasXfa() { return formKind == FormKind.XFA; }
     public int imageCount() { return imageCount; }
     public int estimatedTextPages() { return estimatedTextPages; }
     public List<Integer> blankPages() { return blankPages; }
@@ -234,6 +252,7 @@ public final class DocInfo {
         if (tagged) sb.append(", tagged");
         if (encrypted) sb.append(", encrypted");
         if (formFieldCount > 0) sb.append(String.format(", %d form fields", formFieldCount));
+        if (hasXfa()) sb.append(", XFA form");
         if (signatureCount > 0) sb.append(String.format(", %d signatures", signatureCount));
         if (bookmarkCount > 0) sb.append(String.format(", %d bookmarks", bookmarkCount));
         if (imageCount > 0) sb.append(String.format(", %d images", imageCount));
@@ -256,6 +275,8 @@ public final class DocInfo {
                 String.format(",\"estimatedTextPages\":%d", estimatedTextPages) +
                 String.format(",\"fileSize\":%d", fileSize) +
                 String.format(",\"permissions\":%d", permissions) +
+                String.format(",\"formKind\":\"%s\"", formKind) +
+                String.format(",\"hasXfa\":%b", hasXfa()) +
                 "}";
         return sb;
     }
@@ -270,6 +291,7 @@ public final class DocInfo {
         boolean hasAttachments;
         boolean hasAnnotations;
         boolean hasFormFields;
+        FormKind formKind = FormKind.UNKNOWN;
         int pageCount;
         int javaScriptCount;
         int signatureCount;

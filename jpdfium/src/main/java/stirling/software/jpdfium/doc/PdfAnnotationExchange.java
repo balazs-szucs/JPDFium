@@ -483,7 +483,8 @@ public final class PdfAnnotationExchange {
                             subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
                         } catch (Throwable t) { continue; }
 
-                        if (subtype == AnnotationType.WIDGET.code()) {
+                        if (subtype == AnnotationType.WIDGET.code()
+                                || subtype == AnnotationType.XFA_WIDGET.code()) {
                             String name = readAnnotString(annot, "T");
                             String value = readAnnotString(annot, "V");
                             if (name != null && !name.isEmpty()) {

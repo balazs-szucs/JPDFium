@@ -81,4 +81,16 @@ class AnnotationTypeTest {
         assertNull(AnnotationType.POLYGON.fdfName());
         assertNull(AnnotationType.CARET.fdfName());
     }
+
+    @Test
+    void widgetFdfNames() {
+        // PDF /Subtype names for the two form-widget annotation types; without
+        // these, FDF export silently dropped every widget annotation.
+        assertEquals("Widget", AnnotationType.WIDGET.fdfName());
+        assertEquals("XFAWidget", AnnotationType.XFA_WIDGET.fdfName());
+        assertSame(AnnotationType.WIDGET, AnnotationType.fromFdfName("Widget"));
+        assertSame(AnnotationType.XFA_WIDGET, AnnotationType.fromFdfName("XFAWidget"));
+        assertNull(AnnotationType.WIDGET.xfdfTag());
+        assertNull(AnnotationType.XFA_WIDGET.xfdfTag());
+    }
 }

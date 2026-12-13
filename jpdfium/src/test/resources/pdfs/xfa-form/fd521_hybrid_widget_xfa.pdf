@@ -1,0 +1,59 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm 7 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ProcSet [/PDF /Text] >> /Annots [6 0 R] >>
+endobj
+4 0 obj
+<< /Length 44  >>
+stream
+BT /F1 12 Tf 72 720 Td (page-content) Tj ET
+
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /Rect [72 650 372 680] /P 3 0 R /FT /Tx /T (hybridField) /V (hybridVal) /TU (hybridField tooltip) /DA (/F1 12 Tf 0 g) /F 4 /AP << /N 8 0 R >> >>
+endobj
+7 0 obj
+<< /Fields [6 0 R] /DA (/F1 12 Tf 0 g) /DR << /Font << /F1 5 0 R >> >> /XFA 9 0 R /NeedAppearances false >>
+endobj
+8 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 300 30] /FormType 1 /Resources << /Font << /F1 5 0 R >> /ProcSet [/PDF /Text] >> /Length 38 >>
+stream
+BT /F1 12 Tf 4 8 Td (hybridVal) Tj ET
+
+endstream
+endobj
+9 0 obj
+<< /Length 575 /Type /XFAStream >>
+stream
+<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1/"><form><hybridField>hybridVal</hybridField><xfaWidgetField>xfaVal</xfaWidgetField></form></xfa:datasets><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" mergeMode="matchTemplate"><field name="hybridField"><ui><textEdit/></ui><value><text>hybridVal</text></value></field><field name="xfaWidgetField"><ui><textEdit/></ui><value><text>xfaVal</text></value></field></subform></template></xdp:xdp>
+
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000080 00000 n 
+0000000137 00000 n 
+0000000301 00000 n 
+0000000396 00000 n 
+0000000493 00000 n 
+0000000686 00000 n 
+0000000809 00000 n 
+0000001019 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1662
+%%EOF

@@ -21,6 +21,16 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  *
  * <p>Requires a FORMHANDLE obtained via FPDFDOC_InitFormFillEnvironment.
  * Each widget annotation is inspected for field type, name, value, options, etc.
+ *
+ * <p>Both {@code Widget} (20) and {@code XFAWidget} (27) annotation subtypes
+ * are enumerated. An {@code XFAWidget} field is reported with
+ * {@link FormField#xfaWidget()} set and its name/value read from the AcroForm
+ * shell (the form APIs resolve it by full field name); the XFA packet's own
+ * template/dataset values are not merged, because the shipped PDFium build
+ * has no XFA engine. Fields that exist only inside an XFA packet -- a pure
+ * XFA form with no on-disk widget annotations -- are therefore not returned
+ * here; call {@link #formKind(MemorySegment)} to tell that case apart from a
+ * document with no form at all.
  */
 public final class PdfFormReader {
 
@@ -92,7 +102,8 @@ public final class PdfFormReader {
                 try {
                     subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
                 } catch (Throwable t) { throw new JPDFiumException(t); }
-                if (subtype != 20) continue; // 20 = WIDGET
+                boolean xfaWidget = subtype == AnnotationType.XFA_WIDGET.code();
+                if (subtype != AnnotationType.WIDGET.code() && !xfaWidget) continue;
 
                 int fieldTypeCode;
                 try {
@@ -104,6 +115,26 @@ public final class PdfFormReader {
                 String value = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldValue, formHandle, annot);
                 String exportValue = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldExportValue, formHandle, annot);
                 String tooltip = getFormFieldString(AnnotationBindings.FPDFAnnot_GetFormFieldAlternateName, formHandle, annot);
+
+                if (xfaWidget) {
+                    // The form APIs resolve a field by full name through the
+                    // AcroForm tree; an XFAWidget dict that is not (or no
+                    // longer) registered there reads back empty. Fall back to
+                    // the annotation dictionary itself (/T, /V, /TU, /FT),
+                    // which FPDFAnnot_GetStringValue reads subtype-blind.
+                    if (name.isEmpty()) name = getAnnotDictString(annot, "T");
+                    if (fieldType == FormFieldType.UNKNOWN) {
+                        fieldType = switch (getAnnotDictString(annot, "FT")) {
+                            case "Tx" -> FormFieldType.TEXT;
+                            case "Sig" -> FormFieldType.SIGNATURE;
+                            // Btn/Ch need /Ff to distinguish pushbutton,
+                            // checkbox, radio, combo and list: leave UNKNOWN.
+                            default -> FormFieldType.UNKNOWN;
+                        };
+                    }
+                    if (value.isEmpty()) value = getAnnotDictString(annot, "V");
+                    if (tooltip.isEmpty()) tooltip = getAnnotDictString(annot, "TU");
+                }
 
                 boolean checked = false;
                 try {
@@ -137,7 +168,8 @@ public final class PdfFormReader {
 
                 Rect rect = getAnnotRect(annot);
                 fields.add(new FormField(pageIndex, name, fieldType, value, exportValue,
-                        checked, readOnly, required, tooltip, options, selectedIndices, rect));
+                        checked, readOnly, required, tooltip, options, selectedIndices, rect,
+                        xfaWidget));
             } finally {
                 try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
                 catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
@@ -155,6 +187,55 @@ public final class PdfFormReader {
             long written = (long) mh.invokeExact(formHandle, annot, buf, needed);
             return FfmHelper.fromWideString(buf, written);
         } catch (Throwable t) { return ""; }
+    }
+
+    /** Read a string (or name) entry directly from the annotation dictionary. */
+    private static String getAnnotDictString(MemorySegment annot, String key) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment keySeg = arena.allocateFrom(key);
+            long needed = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
+                    annot, keySeg, MemorySegment.NULL, 0L);
+            if (needed <= 2) return "";
+            MemorySegment buf = arena.allocate(needed);
+            long written = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
+                    annot, keySeg, buf, needed);
+            return FfmHelper.fromWideString(buf, written);
+        } catch (Throwable t) { NativeRuntime.rethrowFatal(t); return ""; }
+    }
+
+    /**
+     * Declared form kind of the document (see {@link FormKind}), via the
+     * EmbedPDF form model snapshot. Returns {@link FormKind#UNKNOWN} when the
+     * loaded native lacks the probe or the model cannot be built -- never
+     * throws for a merely unavailable binding.
+     *
+     * @param rawDoc raw FPDF_DOCUMENT
+     */
+    public static FormKind formKind(MemorySegment rawDoc) {
+        if (FormFillBindings.EPDFForm_LoadModel == null
+                || FormFillBindings.EPDFForm_CloseModel == null
+                || FormFillBindings.EPDFForm_GetFormKind == null
+                || rawDoc == null || rawDoc.equals(MemorySegment.NULL)) {
+            return FormKind.UNKNOWN;
+        }
+        MemorySegment model;
+        try {
+            model = (MemorySegment) FormFillBindings.EPDFForm_LoadModel.invokeExact(rawDoc);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return FormKind.UNKNOWN;
+        }
+        if (model.equals(MemorySegment.NULL)) return FormKind.UNKNOWN;
+        try {
+            return FormKind.fromCode(
+                    (int) FormFillBindings.EPDFForm_GetFormKind.invokeExact(model));
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return FormKind.UNKNOWN;
+        } finally {
+            try { FormFillBindings.EPDFForm_CloseModel.invokeExact(model); }
+            catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+        }
     }
 
     private static String getOptionLabel(MemorySegment formHandle, MemorySegment annot, int index) {

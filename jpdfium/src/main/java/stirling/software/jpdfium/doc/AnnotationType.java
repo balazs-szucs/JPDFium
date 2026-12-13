@@ -27,14 +27,14 @@ public enum AnnotationType {
     FILE_ATTACHMENT(17, "fileattachment", null),
     SOUND(18, "sound", null),
     MOVIE(19, null, null),
-    WIDGET(20, null, null),
+    WIDGET(20, null, "Widget"),
     SCREEN(21, null, null),
     PRINTER_MARK(22, null, null),
     TRAP_NET(23, null, null),
     WATERMARK(24, null, null),
     THREE_D(25, null, null),
     RICH_MEDIA(26, null, null),
-    XFA_WIDGET(27, null, null),
+    XFA_WIDGET(27, null, "XFAWidget"),
     REDACT(28, "redact", "Redact");
 
     private final int code;

@@ -42,6 +42,19 @@ public final class FormFillBindings {
     public static final MethodHandle EPDFForm_CountFields = downcallOptional("EPDFForm_CountFields",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
+    /** Document form kinds returned by {@code EPDFForm_GetFormKind} ({@code epdf_form.h}). */
+    public static final int EPDF_FORMKIND_NONE = 0;
+    public static final int EPDF_FORMKIND_ACROFORM = 1;
+    /** {@code /AcroForm} has an {@code /XFA} entry; fields describe the AcroForm shell only. */
+    public static final int EPDF_FORMKIND_XFA = 2;
+
+    /**
+     * Declared form kind of a model built by {@link #EPDFForm_LoadModel}: {@code EPDF_FORMKIND_*}
+     * when the symbol is available, 0 ({@code EPDF_FORMKIND_NONE}) for a null model.
+     */
+    public static final MethodHandle EPDFForm_GetFormKind = downcallOptional("EPDFForm_GetFormKind",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
     public static final MethodHandle EPDFForm_CountFieldWidgets =
             downcallOptional("EPDFForm_CountFieldWidgets", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
 
