@@ -368,11 +368,26 @@ public final class PdfTextExtractor {
         List<TextChar> currentWord = new ArrayList<>();
 
         for (TextChar textChar : lineChars) {
-            if (textChar.isWhitespace() || textChar.isNewline()) {
-                if (!currentWord.isEmpty()) {
-                    words.add(buildWord(currentWord));
-                    currentWord = new ArrayList<>();
+            if (isSyntheticSpace(textChar)) {
+                // PDFium inserts a zero-width space wherever a TJ/Tm/Td gap
+                // passes its threshold. After a wide (CJK) glyph such a gap
+                // is inter-character spacing inside a Japanese run, not a
+                // word break: Japanese is written without spaces, and MuPDF
+                // likewise never breaks a word after a wide character, at
+                // particle (は/が/に) or kanji-kana boundaries included.
+                // Real space glyphs (positive width) still break, as do
+                // synthetic gaps after narrow glyphs.
+                if (!currentWord.isEmpty() && isWide(currentWord.getLast().unicode())) {
+                    continue;
                 }
+                flushWord(words, currentWord);
+            } else if (textChar.unicode() == 0x3000) {
+                // Ideographic space is an ordinary wide glyph in Japanese
+                // text (MuPDF keeps it inside the word); only its
+                // Character.isWhitespace classification would split here.
+                currentWord.add(textChar);
+            } else if (textChar.isWhitespace() || textChar.isNewline()) {
+                flushWord(words, currentWord);
             } else {
                 currentWord.add(textChar);
             }
@@ -383,6 +398,47 @@ public final class PdfTextExtractor {
         }
 
         return words;
+    }
+
+    private static void flushWord(List<TextWord> words, List<TextChar> currentWord) {
+        if (!currentWord.isEmpty()) {
+            // Copy: TextWord wraps the given list, so clearing it for the
+            // next word would otherwise mutate words already emitted.
+            words.add(buildWord(new ArrayList<>(currentWord)));
+            currentWord.clear();
+        }
+    }
+
+    /**
+     * PDFium-inserted spaces carry no advance width, whereas real space
+     * glyphs report their advance (a full em for the CJK font in probes).
+     */
+    private static boolean isSyntheticSpace(TextChar c) {
+        return c.unicode() == ' ' && c.width() == 0f;
+    }
+
+    /**
+     * East-Asian wide/fullwidth codepoints (wcwidth == 2), covering
+     * hiragana, katakana, kanji/hanzi (including supplementary planes),
+     * hangul, CJK punctuation and fullwidth forms. Halfwidth katakana
+     * (FF66-FF9D) is narrow by east-asian width and deliberately excluded.
+     */
+    private static boolean isWide(int cp) {
+        return (cp >= 0x1100 && cp <= 0x115F)
+                || (cp >= 0x2E80 && cp <= 0x303E)
+                || (cp >= 0x3040 && cp <= 0x33FF)
+                || (cp >= 0x3400 && cp <= 0x4DBF)
+                || (cp >= 0x4E00 && cp <= 0x9FFF)
+                || (cp >= 0xA960 && cp <= 0xA97F)
+                || (cp >= 0xAC00 && cp <= 0xD7A3)
+                || (cp >= 0xF900 && cp <= 0xFAFF)
+                || (cp >= 0xFE10 && cp <= 0xFE19)
+                || (cp >= 0xFE30 && cp <= 0xFE6F)
+                || (cp >= 0xFF00 && cp <= 0xFF60)
+                || (cp >= 0xFFE0 && cp <= 0xFFE6)
+                || (cp >= 0x1B000 && cp <= 0x1B152)
+                || (cp >= 0x20000 && cp <= 0x2FFFD)
+                || (cp >= 0x30000 && cp <= 0x3FFFD);
     }
 
     private static TextWord buildWord(List<TextChar> wordChars) {
