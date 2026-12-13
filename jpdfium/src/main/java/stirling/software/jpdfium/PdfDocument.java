@@ -4,12 +4,14 @@ import java.io.BufferedOutputStream;
 import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.Bookmark;
 import stirling.software.jpdfium.doc.MetadataTag;
+import stirling.software.jpdfium.doc.NamedDestination;
 import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
+import stirling.software.jpdfium.doc.PdfNamedDestinations;
 import stirling.software.jpdfium.doc.PdfNamedPages;
 import stirling.software.jpdfium.doc.PdfPageImporter;
 import stirling.software.jpdfium.doc.PdfSignatures;
@@ -95,6 +97,21 @@ public final class PdfDocument implements AutoCloseable {
      */
     private final AtomicInteger contentGeneration = new AtomicInteger(0);
 
+    /**
+     * Named-destination index cached by {@link #namedDestinations()} /
+     * {@link #findNamedDestination(String)}, stamped with the structure
+     * epoch, content generation and raw segment it was built from. Nulled by
+     * every {@link #markContentModified()}/{@link #refreshRawHandle()} bump
+     * (every typed edit, page edit, reload and raw/native handle escape) and
+     * by {@link #close()}, so it can never serve entries from before a
+     * mutation. A plain volatile field write on the hot mutation paths: no
+     * map lookup (hashing a MemorySegment allocates) is allowed there.
+     */
+    private volatile CachedNamedDestinations cachedNamedDestinations;
+
+    private record CachedNamedDestinations(
+            int epoch, int generation, MemorySegment rawSegment, PdfNamedDestinations.Index index) {}
+
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
 
@@ -125,6 +142,7 @@ public final class PdfDocument implements AutoCloseable {
         this.handle = handle;
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         this.ownedTempFile = ownedTempFile;
+        PdfNamedDestinations.registerDocument(this.rawDocSegment, this);
     }
 
     /**
@@ -151,9 +169,13 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        MemorySegment previousSegment = this.rawDocSegment;
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        cachedNamedDestinations = null;
+        PdfNamedDestinations.unregisterDocument(previousSegment);
+        PdfNamedDestinations.registerDocument(this.rawDocSegment, this);
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -178,6 +200,7 @@ public final class PdfDocument implements AutoCloseable {
     /** Records a content mutation so retained open-time bytes are not reused. */
     public void markContentModified() {
         contentGeneration.incrementAndGet();
+        cachedNamedDestinations = null;
         contentModified = true;
     }
 
@@ -1672,6 +1695,66 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
+     * Get all named destinations in the document.
+     *
+     * <p>The enumeration is built once per document state and cached (see
+     * {@link PdfNamedDestinations}); any content mutation, handle refresh or
+     * raw-handle escape drops the cache, so the next call re-reads natively.
+     * The returned list is unmodifiable and is the same instance until the
+     * cache is dropped.
+     *
+     * @return all named destinations with page and location info
+     */
+    public List<NamedDestination> namedDestinations() {
+        MemorySegment raw = rawHandleForRead();
+        return currentNamedDestinationIndex(raw).list(raw);
+    }
+
+    /**
+     * The named-destination index for the current document state, rebuilt
+     * after every generation bump. Published only if no mutation/reload
+     * raced its creation; a lost race still returns the fresh index for the
+     * state the caller asked about, it is simply not cached.
+     */
+    private PdfNamedDestinations.Index currentNamedDestinationIndex(MemorySegment raw) {
+        int epoch = structureEpoch.get();
+        int generation = contentGeneration.get();
+        CachedNamedDestinations snap = cachedNamedDestinations;
+        if (snap != null
+                && snap.epoch() == epoch
+                && snap.generation() == generation
+                && snap.rawSegment() == raw) {
+            return snap.index();
+        }
+        PdfNamedDestinations.Index index = new PdfNamedDestinations.Index();
+        if (!closed.get()
+                && structureEpoch.get() == epoch
+                && contentGeneration.get() == generation
+                && rawDocSegment == raw) {
+            cachedNamedDestinations = new CachedNamedDestinations(epoch, generation, raw, index);
+        }
+        return index;
+    }
+
+    /**
+     * Find a named destination by name.
+     *
+     * <p>Each distinct name is resolved through the native by-name lookup
+     * once per document state (hits and misses are both memoised), so repeat
+     * lookups of the same name are O(1) and return the same destination,
+     * with exactly the native lookup's semantics including on damaged name
+     * trees. Any content mutation, handle refresh or raw-handle escape
+     * drops the memo. See {@link PdfNamedDestinations}.
+     *
+     * @param name the destination name
+     * @return the named destination, or null if not found
+     */
+    public NamedDestination findNamedDestination(String name) {
+        MemorySegment raw = rawHandleForRead();
+        return currentNamedDestinationIndex(raw).find(raw, name);
+    }
+
+    /**
      * Get all digital signatures in the document.
      */
     public List<Signature> signatures() {
@@ -1821,6 +1904,8 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        cachedNamedDestinations = null;
+        PdfNamedDestinations.unregisterDocument(rawDocSegment);
         try {
             JpdfiumLib.docClose(handle);
         } finally {
