@@ -19,4 +19,15 @@ public record FormField(
         List<String> options,
         List<Integer> selectedOptionIndices,
         Rect rect
-) {}
+) {
+    /**
+     * Defensively copies the option lists into unmodifiable lists, so a
+     * retained (cached) field snapshot cannot be mutated through a list a
+     * caller or the reader still holds.
+     */
+    public FormField {
+        options = options == null ? List.of() : List.copyOf(options);
+        selectedOptionIndices =
+                selectedOptionIndices == null ? List.of() : List.copyOf(selectedOptionIndices);
+    }
+}

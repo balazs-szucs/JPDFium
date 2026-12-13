@@ -212,6 +212,13 @@ public final class PdfFormFiller {
      * @throws FormFillException if the PDFium form environment cannot be initialised
      */
     public FillResult apply() {
+        // Field values are about to change (or a partially-applied fill may
+        // change some of them before failing): drop any cached enumeration
+        // up front so no later read can serve pre-fill values. This is the
+        // explicit invalidation for the one typed API that writes field
+        // state; it is repeated after the writes below because handlers can
+        // succeed in writing a value while reporting the field unfilled.
+        document.invalidateFormFieldCache();
         MemorySegment rawDoc = document.rawHandle();
         int pageCount = document.pageCount();
 
@@ -233,6 +240,7 @@ public final class PdfFormFiller {
         }
 
         int flattenedPages = flattenTouchedPages(pagesToFlatten);
+        document.invalidateFormFieldCache();
         if (!filledList.isEmpty()) {
             document.markContentModified();
         }

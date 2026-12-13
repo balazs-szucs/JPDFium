@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.AnnotationBindings;
@@ -14,6 +15,7 @@ import java.lang.invoke.MethodHandle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
@@ -24,10 +26,56 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  */
 public final class PdfFormReader {
 
+    /**
+     * Number of live native enumerations actually run (segment-API calls and
+     * document-cache misses). Cache hits on the {@link PdfDocument}-based
+     * overloads do not increment it. Exposed for tests and diagnostics that
+     * prove repeat enumeration is served without re-walking the native
+     * field tree.
+     */
+    static final AtomicLong nativeReadCount = new AtomicLong();
+
+    static long nativeReadCount() {
+        return nativeReadCount.get();
+    }
+
     private PdfFormReader() {}
 
     /**
-     * Read all form fields across all pages.
+     * Read all form fields across all pages, served from the document's
+     * generation-stamped cache when it is warm (see
+     * {@link PdfDocument#formFields()}).
+     *
+     * @param doc open document
+     * @return all form fields found
+     */
+    public static List<FormField> readAll(PdfDocument doc) {
+        if (doc == null) throw new IllegalArgumentException("doc must not be null");
+        return doc.formFields();
+    }
+
+    /**
+     * Read form fields from a single page, served from the document's
+     * generation-stamped cache when it is warm (see
+     * {@link PdfDocument#formFields(int)}).
+     *
+     * @param doc open document
+     * @param pageIndex 0-based page index
+     * @return form fields on this page
+     */
+    public static List<FormField> readPage(PdfDocument doc, int pageIndex) {
+        if (doc == null) throw new IllegalArgumentException("doc must not be null");
+        return doc.formFields(pageIndex);
+    }
+
+    /**
+     * Read all form fields across all pages with a live native read.
+     *
+     * <p>This segment-based overload cannot use the document cache: a raw
+     * segment carries no content generation to stamp against, and keying a
+     * cache on a native address would risk serving a closed document's
+     * fields to a later document allocated at the same address. Prefer
+     * {@link #readAll(PdfDocument)} for repeat enumeration.
      *
      * @param rawDoc  raw FPDF_DOCUMENT
      * @param pages   list of rawPage MemorySegments, one per page
@@ -36,6 +84,7 @@ public final class PdfFormReader {
     public static List<FormField> readAll(MemorySegment rawDoc, List<MemorySegment> pages) {
         try (var res = initFormResource(rawDoc)) {
             if (res.formHandle.equals(MemorySegment.NULL)) return Collections.emptyList();
+            nativeReadCount.incrementAndGet();
             List<FormField> fields = new ArrayList<>();
             for (int p = 0; p < pages.size(); p++) {
                 fields.addAll(readPageInternal(res.formHandle, pages.get(p), p));
@@ -45,7 +94,9 @@ public final class PdfFormReader {
     }
 
     /**
-     * Read form fields from a single page.
+     * Read form fields from a single page with a live native read. See
+     * {@link #readAll(MemorySegment, List)} for why this overload is not
+     * cached; prefer {@link #readPage(PdfDocument, int)} for repeat reads.
      *
      * @param rawDoc  raw FPDF_DOCUMENT
      * @param rawPage raw FPDF_PAGE
@@ -55,6 +106,7 @@ public final class PdfFormReader {
     public static List<FormField> readPage(MemorySegment rawDoc, MemorySegment rawPage, int pageIndex) {
         try (var res = initFormResource(rawDoc)) {
             if (res.formHandle.equals(MemorySegment.NULL)) return Collections.emptyList();
+            nativeReadCount.incrementAndGet();
             return readPageInternal(res.formHandle, rawPage, pageIndex);
         }
     }

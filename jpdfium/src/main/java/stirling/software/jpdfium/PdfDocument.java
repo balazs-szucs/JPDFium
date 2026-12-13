@@ -3,7 +3,9 @@ package stirling.software.jpdfium;
 import java.io.BufferedOutputStream;
 import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.Bookmark;
+import stirling.software.jpdfium.doc.FormField;
 import stirling.software.jpdfium.doc.MetadataTag;
+import stirling.software.jpdfium.doc.PdfFormReader;
 import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
@@ -99,6 +101,24 @@ public final class PdfDocument implements AutoCloseable {
     private volatile boolean contentModified;
 
     /**
+     * Cached AcroForm field enumeration for {@link #formFields()}. Owned by
+     * this document (never a static map keyed by a raw native segment, whose
+     * address can be reused by a later document) so {@link #close()} drops it
+     * promptly and it dies with the document. Guarded by
+     * {@link #formFieldCacheLock}; tagged with the
+     * {@link #formFieldCacheStamp()} snapshot taken before the native read,
+     * so any mutation or reload that moves the stamp makes the next lookup
+     * miss. Field values are mutable, so the snapshot is only served while
+     * the stamp still matches; the typed field setter
+     * ({@code PdfFormFiller.apply()}, which writes the value, checked and
+     * selection state) invalidates it explicitly, and every other typed
+     * mutator reaches {@link #markContentModified()}, which clears it too.
+     */
+    private final Object formFieldCacheLock = new Object();
+    private volatile List<FormField> cachedFormFields;
+    private volatile long cachedFormFieldStamp = -1L;
+
+    /**
      * Temporary file this document owns, deleted on {@link #close()}.
      *
      * <p>Set both when a document is opened from a stream (which spools to a
@@ -154,6 +174,7 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        clearFormFieldCache();
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -179,6 +200,125 @@ public final class PdfDocument implements AutoCloseable {
     public void markContentModified() {
         contentGeneration.incrementAndGet();
         contentModified = true;
+        clearFormFieldCache();
+    }
+
+    /**
+     * Snapshot token for the form-field cache: any content mutation
+     * ({@link #markContentModified()}) or structural reload
+     * ({@link #refreshRawHandle()}) moves it, so a snapshot tagged with an
+     * older token can never be served again.
+     */
+    private long formFieldCacheStamp() {
+        return ((long) contentGeneration.get() << 32) | (structureEpoch.get() & 0xFFFF_FFFFL);
+    }
+
+    private void clearFormFieldCache() {
+        synchronized (formFieldCacheLock) {
+            cachedFormFields = null;
+            cachedFormFieldStamp = -1L;
+        }
+    }
+
+    /**
+     * Drops the cached form-field enumeration so the next {@link #formFields()}
+     * call re-reads the native field tree.
+     *
+     * <p><strong>Internal use only.</strong> Used by the typed field-edit APIs
+     * (form filling) whose writes must be visible to the very next enumeration
+     * even when no other content flag moved. External callers must not invoke
+     * this; taking {@link #rawHandle()} already invalidates the cache.
+     */
+    public void invalidateFormFieldCache() {
+        clearFormFieldCache();
+    }
+
+    /**
+     * Returns every AcroForm field in the document, in page order.
+     *
+     * <p>Repeated calls without an intervening mutation return the retained
+     * snapshot instead of re-initialising the native form-fill environment
+     * and re-walking every widget annotation. The snapshot is tagged with
+     * the {@link #contentGeneration()} / structure stamp captured before the
+     * native read and is dropped by {@link #markContentModified()} (reached
+     * by every typed mutator, including field filling and flattening), by
+     * {@link #refreshRawHandle()}, by the explicit
+     * {@link #invalidateFormFieldCache()} called from form filling, and by
+     * {@link #close()}, so field values written through the typed APIs are
+     * always read live on the next call after the write. Writes made
+     * directly through a retained raw segment ({@link #rawHandleForRead()})
+     * bypass that tracking and are outside this guarantee, matching
+     * {@link #rawHandle()}'s contract; taking {@link #rawHandle()} itself
+     * marks the document modified and therefore invalidates the cache.
+     *
+     * <p>The returned list is unmodifiable and {@link FormField} records
+     * defensively copy their option lists, so sharing the snapshot is
+     * caller-mutation safe.
+     *
+     * @return all form fields found, empty when the document has none
+     */
+    public List<FormField> formFields() {
+        ensureOpen();
+        synchronized (formFieldCacheLock) {
+            long stamp = formFieldCacheStamp();
+            List<FormField> cached = cachedFormFields;
+            if (cached != null && cachedFormFieldStamp == stamp) {
+                return cached;
+            }
+            // Drop any stale entry before reading so a failed read cannot
+            // leave a snapshot that a later stamp match would resurrect.
+            cachedFormFields = null;
+            cachedFormFieldStamp = -1L;
+            List<FormField> fresh = readAllFormFieldsLive();
+            cachedFormFields = fresh;
+            cachedFormFieldStamp = stamp;
+            return fresh;
+        }
+    }
+
+    /**
+     * Returns the AcroForm fields on one page. Served from the same
+     * generation-stamped snapshot as {@link #formFields()}, so filtering a
+     * warm cache costs no native read; a cold cache is filled by a single
+     * whole-document read.
+     *
+     * @param pageIndex zero-based page index
+     * @return form fields on that page, in widget order
+     * @throws IllegalArgumentException if {@code pageIndex} is out of range
+     */
+    public List<FormField> formFields(int pageIndex) {
+        ensureOpen();
+        int count = pageCount();
+        if (pageIndex < 0 || pageIndex >= count) {
+            throw new IllegalArgumentException(
+                    "pageIndex " + pageIndex + " outside [0, " + count + ")");
+        }
+        List<FormField> all = formFields();
+        List<FormField> onPage = new ArrayList<>();
+        for (FormField field : all) {
+            if (field.pageIndex() == pageIndex) {
+                onPage.add(field);
+            }
+        }
+        return List.copyOf(onPage);
+    }
+
+    /** One live native enumeration; only called on a form-field cache miss. */
+    private List<FormField> readAllFormFieldsLive() {
+        List<PdfPage> openPages = new ArrayList<>();
+        try {
+            List<MemorySegment> pages = new ArrayList<>();
+            for (int p = 0; p < pageCount(); p++) {
+                PdfPage page = page(p);
+                openPages.add(page);
+                pages.add(page.rawHandleForRead());
+            }
+            return PdfFormReader.readAll(rawDocSegment, pages);
+        } finally {
+            for (PdfPage page : openPages) {
+                try { page.close(); } catch (RuntimeException ignored) {}
+            }
+        }
     }
 
     /**
@@ -1821,6 +1961,7 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        clearFormFieldCache();
         try {
             JpdfiumLib.docClose(handle);
         } finally {
