@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import java.awt.color.ColorSpace;
 import java.awt.color.ICC_Profile;
 import java.io.IOException;
+import java.util.List;
 import java.util.Objects;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -33,8 +34,9 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * images rather than flattening them. Signed documents are rejected, and the
  * conversion fails if the page count changes.
  *
- * This is <strong>not a PDF/X validator</strong>. A font that cannot be found is
- * left unembedded (rejected with {@code requireEmbeddedFonts}), and trapping is not
+ * This is <strong>not a PDF/X validator</strong>. A font that cannot be found or
+ * embedded fails the conversion by default ({@code requireEmbeddedFonts} defaults to
+ * true, as every PDF/X level requires embedded fonts), and trapping is not
  * applied. veraPDF has no PDF/X profiles,
  * so use a PDF/X preflight such as Acrobat or callas before claiming conformance;
  * {@link #checkMetadata(byte[], PdfXOptions)} only checks the intent/ICC/version
@@ -257,6 +259,11 @@ public final class PdfXConverter {
                 ascii("GTS_PDFXVersion"), ascii(options.standard().gtsVersion())})) {
             throw new JPDFiumException("PDF/X metadata check: mismatched GTS_PDFXVersion");
         }
+        if (options.requireEmbeddedFonts()) {
+            try (PdfDocument document = PdfDocument.open(pdf)) {
+                requireEmbeddedFonts(document, options);
+            }
+        }
     }
 
     private static byte[] ascii(String value) {
@@ -359,9 +366,14 @@ public final class PdfXConverter {
     }
 
     private static void requireEmbeddedFonts(PdfDocument document, PdfXOptions options) {
-        if (options.requireEmbeddedFonts() && PdfFontAuditor.hasNonEmbeddedFonts(document)) {
+        if (!options.requireEmbeddedFonts()) return;
+        List<String> missing = PdfFontAuditor.auditAll(document).nonEmbeddedFonts().stream()
+                .map(PdfFontAuditor.FontInfo::baseName)
+                .distinct()
+                .toList();
+        if (!missing.isEmpty()) {
             throw new JPDFiumException(
-                    "PDF/X requires embedded fonts; conversion left a non-embedded font");
+                    "PDF/X requires embedded fonts; conversion left non-embedded fonts: " + missing);
         }
     }
 
@@ -482,7 +494,11 @@ public final class PdfXConverter {
         }
     }
 
-    /** Check the intent/ICC/metadata wiring; this is not a PDF/X compliance check. */
+    /**
+     * Check the intent/ICC/metadata wiring; this is not a PDF/X compliance check. When
+     * {@code options.requireEmbeddedFonts()} is set (the default), also fails naming any
+     * font still left unembedded.
+     */
     public static void checkMetadata(byte[] pdf, PdfXOptions options) {
         if (pdf == null || pdf.length == 0) {
             throw new JPDFiumException("PDF/X metadata check requires non-empty PDF bytes");
@@ -499,6 +515,11 @@ public final class PdfXConverter {
                 || !text.contains(options.standard().gtsVersion())) {
             throw new JPDFiumException("PDF/X metadata check: missing or mismatched"
                     + " GTS_PDFXVersion metadata");
+        }
+        if (options.requireEmbeddedFonts()) {
+            try (PdfDocument document = PdfDocument.open(pdf)) {
+                requireEmbeddedFonts(document, options);
+            }
         }
     }
 

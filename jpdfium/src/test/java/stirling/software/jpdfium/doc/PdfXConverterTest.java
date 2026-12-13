@@ -658,6 +658,81 @@ class PdfXConverterTest {
         }
     }
 
+    @Test
+    void unembeddedFontIsRejectedByDefaultForEveryStandard() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        byte[] input = pdfWithUnembeddedFont("NoSuchFontFD650");
+        for (PdfXStandard standard : PdfXStandard.values()) {
+            PdfXOptions options = PdfXOptions.builder()
+                    .standard(standard)
+                    .useCompactCmyk()
+                    .title("FD650 default clearance")
+                    .build();
+            JPDFiumException rejected = assertThrows(JPDFiumException.class,
+                    () -> PdfXConverter.applyMetadata(input, options),
+                    standard + " must not label output whose fonts were left unembedded");
+            assertTrue(rejected.getMessage().contains("embedded fonts"),
+                    rejected.getMessage());
+            assertTrue(rejected.getMessage().contains("NoSuchFontFD650"),
+                    "rejection must name the font: " + rejected.getMessage());
+        }
+    }
+
+    @Test
+    void fontClearanceCanBeOptedOutOfAndCheckMetadataHonoursTheFlag() throws Exception {
+        assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
+        byte[] input = pdfWithUnembeddedFont("NoSuchFontFD650");
+        PdfXOptions optedOut = PdfXOptions.builder()
+                .standard(PdfXStandard.PDF_X_4)
+                .useCompactCmyk()
+                .title("FD650 opt-out")
+                .requireEmbeddedFonts(false)
+                .build();
+        byte[] out = PdfXConverter.applyMetadata(input, optedOut);
+        try (PdfDocument doc = PdfDocument.open(out)) {
+            assertTrue(PdfFontAuditor.hasNonEmbeddedFonts(doc),
+                    "opt-out output must still carry the unembedded font");
+        }
+        assertDoesNotThrow(() -> PdfXConverter.checkMetadata(out, optedOut));
+        PdfXOptions clearing = PdfXOptions.builder()
+                .standard(PdfXStandard.PDF_X_4)
+                .useCompactCmyk()
+                .title("FD650 opt-out")
+                .build();
+        JPDFiumException rejected = assertThrows(JPDFiumException.class,
+                () -> PdfXConverter.checkMetadata(out, clearing));
+        assertTrue(rejected.getMessage().contains("NoSuchFontFD650"),
+                "checkMetadata must name the font: " + rejected.getMessage());
+    }
+
+    /** Hand-built one-page PDF drawing with a named font that has no font program. */
+    private static byte[] pdfWithUnembeddedFont(String baseFont) {
+        String content = "BT /F1 12 Tf 72 720 Td (Hello) Tj ET";
+        String[] objects = {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                    + "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /" + baseFont
+                    + " /Encoding /WinAnsiEncoding >>",
+            "<< /Length " + content.length() + " >>\nstream\n" + content + "\nendstream",
+        };
+        StringBuilder out = new StringBuilder("%PDF-1.4\n");
+        int[] offsets = new int[objects.length + 1];
+        for (int i = 0; i < objects.length; i++) {
+            offsets[i + 1] = out.length();
+            out.append(i + 1).append(" 0 obj\n").append(objects[i]).append("\nendobj\n");
+        }
+        int xrefPos = out.length();
+        out.append("xref\n0 ").append(offsets.length).append("\n0000000000 65535 f \n");
+        for (int i = 1; i < offsets.length; i++) {
+            out.append(String.format("%010d 00000 n \n", offsets[i]));
+        }
+        out.append("trailer\n<< /Size ").append(offsets.length)
+                .append(" /Root 1 0 R >>\nstartxref\n").append(xrefPos).append("\n%%EOF\n");
+        return out.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
     private static byte[] nonEmbeddedTextPdf() throws Exception {
         try (PDDocument pdfbox = new PDDocument()) {
             PDPage page = new PDPage();

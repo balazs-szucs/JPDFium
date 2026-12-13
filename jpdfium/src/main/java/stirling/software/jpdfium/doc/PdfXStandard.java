@@ -3,7 +3,9 @@ package stirling.software.jpdfium.doc;
 /**
  * PDF/X family metadata. The intent/XMP bootstrap is available for every
  * family member; this is not a compliance claim. PDF/X-1a and PDF/X-3 still
- * reject transparency, and font embedding remains the caller's responsibility.
+ * reject transparency. Missing fonts are embedded by the converter and any
+ * font it cannot embed fails the conversion unless the caller opts out via
+ * {@code PdfXOptions.requireEmbeddedFonts(false)}.
  */
 public enum PdfXStandard {
     PDF_X_1A("PDF 1.3", "PDF/X-1:2001", "PDF/X-1a:2001", true),

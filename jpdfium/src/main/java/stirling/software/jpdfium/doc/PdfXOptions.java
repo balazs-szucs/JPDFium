@@ -117,7 +117,10 @@ public final class PdfXOptions {
 
     /**
      * Whether conversion fails when {@link PdfFontAuditor} finds a non-embedded font in page
-     * text or nested form XObjects.
+     * text or nested form XObjects. Defaults to {@code true}: every PDF/X level requires all
+     * fonts to be embedded (in full or as subsets), so leaving one unembedded would produce
+     * output labelled PDF/X that no preflight accepts. Set {@code false} only to accept
+     * knowingly non-conformant labelled output.
      */
     public boolean requireEmbeddedFonts() {
         return requireEmbeddedFonts;
@@ -177,7 +180,7 @@ public final class PdfXOptions {
         private int jpegQuality = 90;
         private boolean strictImages;
         private boolean convertLosslessImages;
-        private boolean requireEmbeddedFonts;
+        private boolean requireEmbeddedFonts = true;
         private boolean neutralsToBlack = true;
         private boolean embedMissingFonts = true;
         private List<Path> fontDirectories = List.of();
@@ -269,7 +272,10 @@ public final class PdfXOptions {
             return this;
         }
 
-        /** Fail when the audit finds a non-embedded font in page text or form XObjects. */
+        /**
+         * Fail when the audit finds a non-embedded font in page text or form XObjects.
+         * On by default, matching the embedded-font requirement of every PDF/X level.
+         */
         public Builder requireEmbeddedFonts(boolean value) {
             this.requireEmbeddedFonts = value;
             return this;
