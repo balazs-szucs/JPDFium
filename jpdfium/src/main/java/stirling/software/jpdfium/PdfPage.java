@@ -9,6 +9,7 @@ import stirling.software.jpdfium.doc.PdfLink;
 import stirling.software.jpdfium.doc.PdfLinks;
 import stirling.software.jpdfium.doc.PdfPageEditor;
 import stirling.software.jpdfium.doc.PdfStructureTree;
+import stirling.software.jpdfium.doc.PdfThreeDAnnotations;
 import stirling.software.jpdfium.doc.PdfThumbnails;
 import stirling.software.jpdfium.doc.StructElement;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -33,6 +34,10 @@ import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.TextPageBindings;
 import stirling.software.jpdfium.transform.PdfPageBoxes;
 
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
@@ -44,6 +49,7 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -204,6 +210,13 @@ public final class PdfPage implements AutoCloseable {
     /**
      * Render the page to a {@link BufferedImage} with explicit transparency and quality.
      *
+     * <p>3D annotations are never rendered as 3D models: an annotation with a
+     * fallback appearance stream ({@code /AP}) shows that appearance, and one
+     * without gets a labelled placeholder box drawn over its rectangle so the
+     * missing model is visible instead of silently blank. The raw
+     * {@link #renderAt(int, boolean, RenderQuality)} and encoded-byte render
+     * paths do not draw the placeholder. See {@link #threeDAnnotations()}.
+     *
      * @param dpi         render resolution in DPI
      * @param transparent true for ARGB with transparent background, false for RGB over white
      * @param quality     render quality flags; null uses PDFium defaults
@@ -212,18 +225,27 @@ public final class PdfPage implements AutoCloseable {
     public BufferedImage renderImage(int dpi, boolean transparent, RenderQuality quality) {
         ensureOpen();
         requirePositiveDpi(dpi);
+        BufferedImage image;
         // Real native: render straight into the raster (one int[] instead of a
         // byte[] plus an int[] and no Java pack loop). Stub: keep the RGBA path.
         if (NativeRuntime.isFull()) {
             int flags = quality != null ? quality.flags() : 0;
-            return JpdfiumLib.renderPageImage(handle, dpi, transparent, flags);
+            image = JpdfiumLib.renderPageImage(handle, dpi, transparent, flags);
+        } else {
+            RenderResult result = renderAt(dpi, transparent, quality);
+            image = result.toBufferedImage(transparent);
         }
-        RenderResult result = renderAt(dpi, transparent, quality);
-        return result.toBufferedImage(transparent);
+        drawMissingThreeDFallbacks(image, dpi);
+        return image;
     }
 
     /**
      * Render the page to a {@link BufferedImage} at the specified DPI with the given {@link ColorType}.
+     *
+     * <p>Applies the same 3D placeholder behaviour as
+     * {@link #renderImage(int, boolean, RenderQuality)}: visible 3D
+     * annotations without a fallback appearance stream are boxed and
+     * labelled, in whatever colour model the image uses.
      *
      * @param dpi       render resolution in DPI
      * @param colorType color type (RGB, ARGB, GRAY, BINARY)
@@ -233,7 +255,114 @@ public final class PdfPage implements AutoCloseable {
         ensureOpen();
         boolean transparent = (colorType == ColorType.ARGB);
         RenderResult result = renderAt(dpi, transparent);
-        return result.toBufferedImage(colorType);
+        BufferedImage image = result.toBufferedImage(colorType);
+        drawMissingThreeDFallbacks(image, dpi);
+        return image;
+    }
+
+    /**
+     * Draws a labelled placeholder box over every visible 3D annotation that
+     * has no fallback appearance stream, so a missing 3D model is named in
+     * the rendered image instead of leaving a silently blank rectangle.
+     * Annotations whose fallback appearance PDFium already drew, and hidden
+     * or no-view annotations, are left untouched. The rectangle is mapped
+     * from unrotated PDF page coordinates (relative to the crop box origin)
+     * through the page rotation into image pixels at {@code dpi}.
+     */
+    private void drawMissingThreeDFallbacks(BufferedImage image, int dpi) {
+        if (image == null) return;
+        List<PdfThreeDAnnotations.ThreeDAnnotationInfo> missing = new ArrayList<>();
+        for (PdfThreeDAnnotations.ThreeDAnnotationInfo info : threeDAnnotations()) {
+            Rect rect = info.rect();
+            if (!info.hasFallbackAppearance()
+                    && info.isVisibleInRender()
+                    && rect != null
+                    && rect.width() > 0 && rect.height() > 0) {
+                missing.add(info);
+            }
+        }
+        if (missing.isEmpty()) return;
+
+        double scale = dpi / 72.0;
+        int rot = rotation() & 3;
+        // size() is the displayed (rotated) crop-box size; undo the swap to
+        // get the unrotated crop dimensions the annotation rect lives in.
+        PageSize displayed = size();
+        double unrotW = (rot == 1 || rot == 3) ? displayed.height() : displayed.width();
+        double unrotH = (rot == 1 || rot == 3) ? displayed.width() : displayed.height();
+        Rect crop = getCropBox().orElse(null);
+        double cropX = crop != null ? crop.x() : 0;
+        double cropY = crop != null ? crop.y() : 0;
+
+        Graphics2D g = image.createGraphics();
+        try {
+            g.setColor(new Color(255, 255, 0, 72));
+            float strokeW = (float) Math.max(1.0, scale);
+            float dash = (float) Math.max(2.0, 6.0 * scale);
+            g.setStroke(new BasicStroke(strokeW, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER,
+                    10.0f, new float[]{dash, dash}, 0.0f));
+            int fontSize = Math.max(8, Math.min(48, (int) Math.round(11.0 * scale)));
+            g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, fontSize));
+            for (PdfThreeDAnnotations.ThreeDAnnotationInfo info : missing) {
+                Rect rect = info.rect();
+                double x0 = rect.x() - cropX;
+                double y0 = rect.y() - cropY;
+                double x1 = x0 + rect.width();
+                double y1 = y0 + rect.height();
+                // Map both corners from unrotated PDF coordinates (y up) to
+                // displayed image coordinates (x right, y down from top).
+                double dx0;
+                double dy0;
+                double dx1;
+                double dy1;
+                switch (rot) {
+                    case 1 -> {
+                        dx0 = y0;
+                        dy0 = x0;
+                        dx1 = y1;
+                        dy1 = x1;
+                    }
+                    case 2 -> {
+                        dx0 = unrotW - x0;
+                        dy0 = y0;
+                        dx1 = unrotW - x1;
+                        dy1 = y1;
+                    }
+                    case 3 -> {
+                        dx0 = unrotH - y0;
+                        dy0 = unrotW - x0;
+                        dx1 = unrotH - y1;
+                        dy1 = unrotW - x1;
+                    }
+                    default -> {
+                        dx0 = x0;
+                        dy0 = unrotH - y0;
+                        dx1 = x1;
+                        dy1 = unrotH - y1;
+                    }
+                }
+                int px0 = (int) Math.round(Math.min(dx0, dx1) * scale);
+                int px1 = (int) Math.round(Math.max(dx0, dx1) * scale);
+                int py0 = (int) Math.round(Math.min(dy0, dy1) * scale);
+                int py1 = (int) Math.round(Math.max(dy0, dy1) * scale);
+                px0 = Math.max(0, Math.min(px0, image.getWidth()));
+                px1 = Math.max(0, Math.min(px1, image.getWidth()));
+                py0 = Math.max(0, Math.min(py0, image.getHeight()));
+                py1 = Math.max(0, Math.min(py1, image.getHeight()));
+                int pw = px1 - px0;
+                int ph = py1 - py0;
+                if (pw < 1 || ph < 1) continue;
+                g.fillRect(px0, py0, pw, ph);
+                g.setColor(Color.BLACK);
+                g.drawRect(px0, py0, Math.max(0, pw - 1), Math.max(0, ph - 1));
+                if (pw > fontSize && ph > fontSize) {
+                    g.drawString("3D", px0 + 3, py0 + fontSize + 2);
+                }
+                g.setColor(new Color(255, 255, 0, 72));
+            }
+        } finally {
+            g.dispose();
+        }
     }
 
     /**
@@ -1145,6 +1274,21 @@ public final class PdfPage implements AutoCloseable {
      */
     public List<Annotation> annotations() {
         return PdfAnnotations.list(rawHandleForRead());
+    }
+
+    /**
+     * List the 3D annotations ({@code /3D}) on this page, with honesty about
+     * what rendering does with them: neither PDFium nor JPDFium renders the
+     * 3D model stream (U3D/PRC in {@code /3DD} with {@code /3DV} views), so
+     * each entry reports whether a fallback appearance stream is present for
+     * PDFium to draw ({@code FALLBACK_APPEARANCE_RENDERED}) or whether
+     * rendering has nothing to draw and {@link #renderImage} substitutes a
+     * labelled placeholder box ({@code NO_FALLBACK_APPEARANCE_BLANK}).
+     *
+     * @return the 3D annotations on this page, in annotation order
+     */
+    public List<PdfThreeDAnnotations.ThreeDAnnotationInfo> threeDAnnotations() {
+        return PdfThreeDAnnotations.list(rawHandleForRead());
     }
 
     /**

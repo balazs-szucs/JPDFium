@@ -18,6 +18,13 @@ import java.util.List;
  * <p>Parses the raw character-level JSON from PDFium into structured
  * {@link PageText} objects with lines, words, and characters.
  *
+ * <p>3D annotations contribute no text here: the model stream (U3D/PRC) has
+ * no extractable text, and the annotation {@code /Contents} string is not
+ * included in the extracted page text. Pages carrying 3D annotations
+ * extract their ordinary page content normally; use
+ * {@link stirling.software.jpdfium.doc.PdfThreeDAnnotations} to detect such
+ * annotations explicitly.
+ *
  * <p><b>Usage Example</b></p>
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("document.pdf"))) {

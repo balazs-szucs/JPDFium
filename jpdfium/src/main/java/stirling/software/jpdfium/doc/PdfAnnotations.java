@@ -308,7 +308,8 @@ public final class PdfAnnotations {
         return new Annotation(index, AnnotationType.fromCode(subtypeCode), rect, flags, contents);
     }
 
-    private static Rect getAnnotRect(MemorySegment annot) {
+    // Package-private so PdfThreeDAnnotations can reuse the exact rect conversion.
+    static Rect getAnnotRect(MemorySegment annot) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment rectSeg = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
             try {

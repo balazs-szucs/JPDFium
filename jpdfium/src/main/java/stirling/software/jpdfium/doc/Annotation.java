@@ -34,4 +34,9 @@ public record Annotation(
     public boolean isRedaction() {
         return type == AnnotationType.REDACT;
     }
+
+    /** Returns true if this annotation is a 3D annotation ({@code /3D}). */
+    public boolean isThreeD() {
+        return type == AnnotationType.THREE_D;
+    }
 }

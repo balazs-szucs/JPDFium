@@ -43,6 +43,20 @@ import java.util.List;
  *     renderer.renderToMultiPageTiff(Path.of("all-pages.tiff"), 150);
  * }
  * }</pre>
+ *
+ * <p><b>3D annotations:</b> the 3D model stream (U3D/PRC) of a {@code /3D}
+ * annotation is never rendered - there is no 3D rasteriser in this pipeline.
+ * {@code renderImage*} (via {@code PdfPage.renderImage}) draws the fallback
+ * appearance stream when the annotation carries one, and otherwise draws a
+ * labelled placeholder box over the annotation rectangle so the missing
+ * model is visible instead of silently blank. The encoded-byte, file and
+ * stream paths ({@code renderToBytes}, {@code renderToFile},
+ * {@code renderToStream}) encode the native rendering directly and do not
+ * draw the placeholder; the TIFF and combined-image helpers go through
+ * {@code renderImage*}, so they do. Use
+ * {@link stirling.software.jpdfium.doc.PdfThreeDAnnotations} (or
+ * {@code PdfPage.threeDAnnotations()}) to detect 3D annotations and their
+ * named render behaviour before rendering.
  */
 public final class PdfRenderer {
 
