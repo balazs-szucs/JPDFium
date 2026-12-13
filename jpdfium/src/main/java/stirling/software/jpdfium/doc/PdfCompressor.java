@@ -588,13 +588,27 @@ public final class PdfCompressor {
         if (pdf == null) {
             return -1;
         }
+        // An explicit pdfaid:part value outranks the GTS_PDFA1 heuristic:
+        // every PDF/A part (1, 2, 3 and 4) writes that intent subtype, so
+        // treating its mere presence as part 1 misclassifies 2/3/4 files.
+        int explicit = explicitPdfaPart(pdf);
+        if (explicit > 0) {
+            return explicit == 1 ? 1 : 2;
+        }
         boolean rawPdfa = m.first[N_PDFA_PART] >= 0 || m.first[N_PDFA_PART_ATTR] >= 0
                 || m.first[N_PDFA_CONF] >= 0 || m.first[N_PDFA_CONF_ATTR] >= 0
                 || m.first[N_GTS_PDFA1] >= 0;
         byte[] xmp = null;
         if (!rawPdfa) {
             xmp = catalogMetadata(pdf, m);
-            if (xmp == null || !containsAny(xmp, PDFA_MARKERS)) {
+            if (xmp == null) {
+                return -1;
+            }
+            int xmpExplicit = explicitPdfaPart(xmp);
+            if (xmpExplicit > 0) {
+                return xmpExplicit == 1 ? 1 : 2;
+            }
+            if (!containsAny(xmp, PDFA_MARKERS)) {
                 return -1;
             }
         }
@@ -602,6 +616,132 @@ public final class PdfCompressor {
                 || m.first[N_GTS_PDFA1] >= 0
                 || (xmp != null && containsAny(xmp, PDFA_PART1_MARKERS));
         return part1 ? 1 : 2;
+    }
+
+    private static final byte[] PDFA_NS_URI =
+            "http://www.aiim.org/pdfa/ns/id/".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] PART_WORD = "part".getBytes(StandardCharsets.US_ASCII);
+
+    /**
+     * The {@code pdfaid:part} value (1-4) stated in this buffer, or 0 when no
+     * validated claim is present. Accepts every RDF serialisation veraPDF
+     * accepts -- either quote character, whitespace around {@code =} or the
+     * element value, the conventional {@code pdfaid} prefix, any other prefix
+     * bound to the PDF/A identification namespace, and the default-namespace
+     * element form -- where the byte markers above only recognise the
+     * canonical {@code pdfaid:part>} / {@code pdfaid:part="}spellings and so
+     * fail open (treating a PDF/A-1 file as ordinary) on the rest.
+     */
+    static int explicitPdfaPart(byte[] buf) {
+        if (buf == null) {
+            return 0;
+        }
+        for (int i = 0; i + PART_WORD.length <= buf.length; i++) {
+            if (buf[i] != 'p' || !matchesAt(buf, i, PART_WORD)) {
+                continue;
+            }
+            int part = partValueAt(buf, i);
+            if (part > 0) {
+                return part;
+            }
+        }
+        return 0;
+    }
+
+    // Value of the part property whose local name starts at i, or 0 when this
+    // occurrence is not a namespace-validated pdfaid:part with a numeric value.
+    private static int partValueAt(byte[] buf, int i) {
+        int end = i + PART_WORD.length;
+        if (end < buf.length && !(isWhitespace(buf[end]) || buf[end] == '=' || buf[end] == '>')) {
+            return 0;
+        }
+        String prefix = null;
+        if (i > 0 && buf[i - 1] == ':') {
+            int start = i - 1;
+            while (start > 0 && isNameChar(buf[start - 1])) {
+                start--;
+            }
+            if (start == i - 1) {
+                return 0;
+            }
+            prefix = new String(buf, start, i - 1 - start, StandardCharsets.US_ASCII);
+        } else if (i == 0 || buf[i - 1] != '<') {
+            // Prose, a closing tag value, or an unprefixed name: not a claim.
+            return 0;
+        }
+        int j = skipWs(buf, end);
+        int digit = -1;
+        if (j < buf.length && buf[j] == '=') {
+            j = skipWs(buf, j + 1);
+            if (j < buf.length && (buf[j] == '"' || buf[j] == '\'')) {
+                j++;
+            }
+            digit = digitsAt(buf, j);
+        } else if (j < buf.length && buf[j] == '>') {
+            digit = digitsAt(buf, skipWs(buf, j + 1));
+        } else if (prefix == null) {
+            // Default-namespace element carrying attributes, e.g.
+            // <part xmlns="http://www.aiim.org/pdfa/ns/id/">1</part>: the
+            // value follows the tag's closing '>'.
+            int tagEnd = indexOfByte(buf, (byte) '>', j);
+            if (tagEnd < 0 || indexOf(buf, PDFA_NS_URI, i) < 0
+                    || indexOf(buf, PDFA_NS_URI, i) > tagEnd) {
+                return 0;
+            }
+            return digitsAt(buf, skipWs(buf, tagEnd + 1));
+        } else {
+            return 0;
+        }
+        if (prefix == null) {
+            return indexOf(buf, PDFA_NS_URI) >= 0 ? digit : 0;
+        }
+        if ("pdfaid".equals(prefix)) {
+            return digit;
+        }
+        return declaresPdfaPrefix(buf, prefix) ? digit : 0;
+    }
+
+    // Unsigned integer (1-99) at j followed by a value terminator, or -1.
+    private static int digitsAt(byte[] buf, int j) {
+        int value = 0;
+        int digits = 0;
+        while (j + digits < buf.length && buf[j + digits] >= '0' && buf[j + digits] <= '9') {
+            value = value * 10 + (buf[j + digits] - '0');
+            digits++;
+        }
+        if (digits == 0 || digits > 2 || value == 0) {
+            return -1;
+        }
+        int after = j + digits;
+        if (after < buf.length && !(isWhitespace(buf[after]) || buf[after] == '"'
+                || buf[after] == '\'' || buf[after] == '<' || buf[after] == '>')) {
+            return -1;
+        }
+        return value;
+    }
+
+    // True when buf binds xmlns:<prefix> to the PDF/A identification URI.
+    private static boolean declaresPdfaPrefix(byte[] buf, String prefix) {
+        byte[] decl = ("xmlns:" + prefix).getBytes(StandardCharsets.US_ASCII);
+        for (int at = indexOf(buf, decl); at >= 0; at = indexOf(buf, decl, at + 1)) {
+            int j = skipWs(buf, at + decl.length);
+            if (j >= buf.length || buf[j] != '=') {
+                continue;
+            }
+            j = skipWs(buf, j + 1);
+            if (j < buf.length && (buf[j] == '"' || buf[j] == '\'')) {
+                j++;
+            }
+            if (startsWith(buf, j, PDFA_NS_URI)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNameChar(byte b) {
+        return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+                || b == '-' || b == '_' || b == '.';
     }
 
     // Reads only the catalog's /Metadata stream: resolves the "/Metadata N 0 R"

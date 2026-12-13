@@ -521,6 +521,11 @@ using jpdfium_staging::WriteAndPublish;
 void ConfigureWriter(QPDFWriter& writer) {
     writer.setCompressStreams(false);
     writer.setDecodeLevel(qpdf_dl_none);
+    // PDF/A 6.1.7.1-2 requires an EOL before the endstream keyword. qpdf's
+    // default omits it, so an intent/XMP stream written here (notably the
+    // uncompressed ICC profile stream) made otherwise conformant PDF/A
+    // output fail veraPDF rule 6.1.7.1-2.
+    writer.setNewlineBeforeEndstream(true);
 }
 
 // PDF/X fixes the base PDF version: X-4 is PDF 1.6 and X-3 is PDF 1.3.

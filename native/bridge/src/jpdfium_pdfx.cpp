@@ -1691,6 +1691,9 @@ void ConfigureWriter(QPDFWriter& writer) {
     writer.setDecodeLevel(qpdf_dl_none);
     writer.setCompressStreams(true);
     writer.setObjectStreamMode(qpdf_o_preserve);
+    // PDF/A 6.1.7.1-2 requires an EOL before the endstream keyword; qpdf's
+    // default omits it on the streams this pass regenerates.
+    writer.setNewlineBeforeEndstream(true);
 }
 
 void CopyMessage(const std::string& text, char* message, int32_t cap) {

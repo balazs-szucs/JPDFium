@@ -48,6 +48,85 @@ class PdfCompressorDetectionTest {
     }
 
     @Test
+    void partTwoWithGtsPdfaIntentIsNotPartOne() {
+        // Every PDF/A part writes a GTS_PDFA1 intent; the explicit pdfaid:part
+        // value must outrank it, or a 2b/4 file is preserved as if it were 1b.
+        byte[] pdf = ("%PDF-1.7\n<< /S /GTS_PDFA1 >>\n<pdfaid:part>2</pdfaid:part>"
+                + "<pdfaid:conformance>B</pdfaid:conformance>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(2, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void partFourWithGtsPdfaIntentIsNotPartOne() {
+        byte[] pdf = ("%PDF-2.0\n<< /S /GTS_PDFA1 >>\n<pdfaid:part>4</pdfaid:part>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(2, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void singleQuotedPartOneAttributeIsPdfA1() {
+        byte[] pdf = ("%PDF-1.4\n<rdf:Description pdfaid:part='1' "
+                + "pdfaid:conformance='B'/>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(1, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void spacedPartOneAttributeIsPdfA1() {
+        byte[] pdf = ("%PDF-1.4\n<rdf:Description pdfaid:part = \"1\" />\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(1, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void elementPartWithWhitespaceIsPdfA1() {
+        byte[] pdf = ("%PDF-1.4\n<pdfaid:part>\n 1\n</pdfaid:part>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(1, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void alternatePrefixBoundToPdfaNamespaceIsPdfA1() {
+        byte[] pdf = ("%PDF-1.4\n<rdf:Description "
+                + "xmlns:a=\"http://www.aiim.org/pdfa/ns/id/\" a:part=\"1\"/>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(1, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void alternatePrefixBoundToPdfaNamespacePartTwoIsNotPartOne() {
+        byte[] pdf = ("%PDF-1.7\n<rdf:Description "
+                + "xmlns:a='http://www.aiim.org/pdfa/ns/id/'>"
+                + "<a:part>2</a:part></rdf:Description>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(2, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void unboundAlternatePrefixIsNotAClaim() {
+        byte[] pdf = ("%PDF-1.7\n<rdf:Description a:part=\"1\"/>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(-1, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void defaultNamespacePartOneIsPdfA1() {
+        byte[] pdf = ("%PDF-1.4\n<part xmlns=\"http://www.aiim.org/pdfa/ns/id/\">1</part>\n%%EOF")
+                .getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(1, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
+    void compressedCatalogMetadataWithAlternatePrefixIsPdfA1() throws Exception {
+        byte[] pdf = pdfWithMetadata(
+                "<x:xmpmeta><rdf:Description xmlns:a=\"http://www.aiim.org/pdfa/ns/id/\" "
+                        + "a:part=\"1\"/></x:xmpmeta>",
+                "/FlateDecode", true);
+        assertEquals(1, PdfCompressor.pdfaPart(pdf));
+    }
+
+    @Test
     void pdfa1XmpIdentifierIsPartOne() {
         byte[] pdf = "%PDF-1.7\nGTS_PDFA1\n%%EOF".getBytes(StandardCharsets.ISO_8859_1);
         assertEquals(1, PdfCompressor.pdfaPart(pdf));

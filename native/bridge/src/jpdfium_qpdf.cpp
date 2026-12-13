@@ -1536,6 +1536,10 @@ int forceVersionFile(const char* in_path, const char* out_path, const char* vers
             writer.setOutputFile("jpdfium-out", out, true);
             writerOwnsFile = true;
             writer.forcePDFVersion(version);
+            // PDF/A 6.1.7.1-2 requires an EOL before endstream. This rewrite
+            // is typically the last pass over a PDF/A file, so leaving qpdf's
+            // default stripped the EOL the conformant input already had.
+            writer.setNewlineBeforeEndstream(true);
             WriterLock lock{-1};
             writer.write();
             return 0;
@@ -3127,6 +3131,8 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_force_version(const uint8_t* input, int64_t 
         QPDFWriter writer{*pdf};
         writer.setOutputMemory();
         writer.forcePDFVersion(version);
+        // See forceVersionFile: keep the endstream EOL PDF/A 6.1.7.1-2 requires.
+        writer.setNewlineBeforeEndstream(true);
         WriterLock lock{-1};
         writer.write();
         auto buf = writer.getBufferSharedPointer();
