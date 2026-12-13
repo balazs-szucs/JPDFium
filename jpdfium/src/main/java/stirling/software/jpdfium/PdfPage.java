@@ -1473,7 +1473,13 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
-        return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        try {
+            return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        } finally {
+            // Applying permanently removes page content (and may have partly
+            // applied before failing), so font snapshots and open-time bytes are stale.
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
@@ -1483,7 +1489,12 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
-        return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        try {
+            return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        } finally {
+            // See applyRedaction(int): content removal, possibly partial on failure.
+            ownerDoc.markContentModified();
+        }
     }
 
     /**

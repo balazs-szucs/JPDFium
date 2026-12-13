@@ -8,6 +8,7 @@ import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
+import stirling.software.jpdfium.doc.PdfFontAuditor;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
@@ -116,6 +117,30 @@ public final class PdfDocument implements AutoCloseable {
      */
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
+
+    /**
+     * Per-document font audit snapshot, keyed by {@link #contentGeneration} inside the
+     * snapshot. Cleared on {@link #close()}; a generation mismatch (every typed content
+     * mutation bumps the generation, directly or via {@link #rawHandle()} /
+     * {@link #nativeHandle()}) makes the next audit recompute. Internal use by
+     * {@link PdfFontAuditor}; the holder type carries no public state.
+     */
+    private volatile PdfFontAuditor.FontSnapshot fontSnapshot;
+
+    /** Internal font snapshot holder, or null when none is cached for this document. */
+    public PdfFontAuditor.FontSnapshot fontSnapshot() {
+        return fontSnapshot;
+    }
+
+    /** Internal: install {@code snapshot} unless this document is already closed. */
+    public void putFontSnapshot(PdfFontAuditor.FontSnapshot snapshot) {
+        if (!closed.get()) fontSnapshot = snapshot;
+    }
+
+    /** Internal: drop any cached font snapshot (also done by {@link #close()}). */
+    public void clearFontSnapshot() {
+        fontSnapshot = null;
+    }
 
     PdfDocument(long handle) {
         this(handle, null);
@@ -1821,6 +1846,7 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        fontSnapshot = null;
         try {
             JpdfiumLib.docClose(handle);
         } finally {

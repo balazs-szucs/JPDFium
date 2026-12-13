@@ -65,7 +65,11 @@ public final class PdfFontAuditor {
             int italicAngle,      // Degrees counterclockwise from vertical
             long fontDataSize,    // Size of embedded font data in bytes (0 if not embedded)
             Set<Integer> pages    // Set of page indices where this font appears
-    ) {}
+    ) {
+        public FontInfo {
+            pages = pages == null ? Set.of() : Collections.unmodifiableSet(new TreeSet<>(pages));
+        }
+    }
 
     /** Font descriptor flag constants (ISO 32000-1:2008 table 123). */
     public static final int FLAG_FIXED_PITCH   = 1;
@@ -87,7 +91,43 @@ public final class PdfFontAuditor {
             int totalFontCount,
             int embeddedCount,
             int nonEmbeddedCount
-    ) {}
+    ) {
+        public AuditReport {
+            fonts = fonts == null ? List.of() : List.copyOf(fonts);
+            nonEmbeddedFonts = nonEmbeddedFonts == null ? List.of() : List.copyOf(nonEmbeddedFonts);
+        }
+    }
+
+    /**
+     * Per-document cached font snapshots, stored on the {@link PdfDocument} and keyed by its
+     * content generation. Internal use only: fields are written by {@link PdfFontAuditor}
+     * alone, on the thread that owns the document, and the holder is dropped when the
+     * document closes or its generation changes (every typed mutation bumps that
+     * generation, directly or through the public raw/native handles).
+     */
+    public static final class FontSnapshot {
+        private final int generation;
+        private volatile AuditReport audit;
+        private volatile AuditReport auditAll;
+        private volatile List<FontResource> inventory;
+
+        FontSnapshot(int generation) {
+            this.generation = generation;
+        }
+    }
+
+    private static FontSnapshot snapshotFor(PdfDocument doc, int generation) {
+        FontSnapshot snapshot = doc.fontSnapshot();
+        if (snapshot == null || snapshot.generation != generation) {
+            snapshot = new FontSnapshot(generation);
+            doc.putFontSnapshot(snapshot);
+        }
+        return snapshot;
+    }
+
+    private static boolean generationCurrent(PdfDocument doc, int generation) {
+        return doc.contentGeneration() == generation;
+    }
 
     /**
      * One font dictionary as stored in the PDF, independent of whether any page draws with it.
@@ -120,6 +160,10 @@ public final class PdfFontAuditor {
             Set<Integer> pages,
             String object
     ) {
+        public FontResource {
+            pages = pages == null ? Set.of() : Collections.unmodifiableSet(new TreeSet<>(pages));
+        }
+
         /** True when no page resource dictionary reaches this font. */
         public boolean resourceOnly() {
             return pages.isEmpty();
@@ -140,12 +184,24 @@ public final class PdfFontAuditor {
     /**
      * Audit all fonts in the document.
      *
+     * <p>Repeated calls on an unmodified document return the cached immutable snapshot
+     * instead of re-walking every page; any typed content mutation (which bumps the
+     * document generation) or document close invalidates it. Edits made through a raw
+     * segment do not bump the generation by themselves: take {@link PdfDocument#rawHandle()}
+     * again, or call {@link PdfDocument#clearFontSnapshot()}, after such edits and before
+     * auditing. (Writing through {@code rawHandleForRead()} violates its contract.)
+     *
      * @param doc open PDF document
      * @return audit report
      */
     public static AuditReport audit(PdfDocument doc) {
         if (!isSupported()) {
             throw new JPDFiumException("Font auditing is not supported by this PDFium build");
+        }
+        int generation = doc.contentGeneration();
+        FontSnapshot cached = doc.fontSnapshot();
+        if (cached != null && cached.generation == generation && cached.audit != null) {
+            return cached.audit;
         }
         // Track unique fonts by base name -> builder
         Map<String, FontBuilder> fontMap = new LinkedHashMap<>();
@@ -239,13 +295,17 @@ public final class PdfFontAuditor {
             if (!fi.embedded()) nonEmbedded.add(fi);
         }
 
-        return new AuditReport(
+        AuditReport report = new AuditReport(
                 Collections.unmodifiableList(fonts),
                 Collections.unmodifiableList(nonEmbedded),
                 fonts.size(),
                 fonts.size() - nonEmbedded.size(),
                 nonEmbedded.size()
         );
+        if (generationCurrent(doc, generation)) {
+            snapshotFor(doc, generation).audit = report;
+        }
+        return report;
     }
 
     /**
@@ -257,9 +317,19 @@ public final class PdfFontAuditor {
      * @return page and resource font audit
      */
     public static AuditReport auditAll(PdfDocument doc) {
+        int generation = doc.contentGeneration();
+        FontSnapshot cached = doc.fontSnapshot();
+        if (cached != null && cached.generation == generation && cached.auditAll != null) {
+            return cached.auditAll;
+        }
         AuditReport pageReport = audit(doc);
         List<FontResource> resources = inventory(doc);
-        if (resources.isEmpty()) return pageReport;
+        if (resources.isEmpty()) {
+            if (generationCurrent(doc, generation)) {
+                snapshotFor(doc, generation).auditAll = pageReport;
+            }
+            return pageReport;
+        }
 
         Map<String, FontInfo> pageByName = new LinkedHashMap<>();
         for (FontInfo font : pageReport.fonts()) pageByName.putIfAbsent(font.baseName(), font);
@@ -284,12 +354,16 @@ public final class PdfFontAuditor {
             fonts.add(font);
             if (!font.embedded()) nonEmbedded.add(font);
         }
-        return new AuditReport(
+        AuditReport report = new AuditReport(
                 List.copyOf(fonts),
                 List.copyOf(nonEmbedded),
                 fonts.size(),
                 fonts.size() - nonEmbedded.size(),
                 nonEmbedded.size());
+        if (generationCurrent(doc, generation)) {
+            snapshotFor(doc, generation).auditAll = report;
+        }
+        return report;
     }
 
     /**
@@ -308,15 +382,27 @@ public final class PdfFontAuditor {
     /**
      * Inventory every font dictionary, including fonts that no page draws with.
      *
+     * <p>The returned list is an immutable snapshot, cached per document until its content
+     * generation changes or the document closes.
+     *
      * @param doc open PDF document
      * @return fonts in file order, or an empty list when the native build cannot inventory
      */
     public static List<FontResource> inventory(PdfDocument doc) {
+        int generation = doc.contentGeneration();
+        FontSnapshot cached = doc.fontSnapshot();
+        if (cached != null && cached.generation == generation && cached.inventory != null) {
+            return cached.inventory;
+        }
         // sourceBytes() is the open-time snapshot. After an in-memory edit it no longer
         // describes the document, so inventory the serialized current state instead.
         byte[] source = doc.sourceBytes();
         if (doc.isContentModified() || source == null) source = doc.saveBytes();
-        return source == null ? List.of() : inventoryBytes(source);
+        List<FontResource> result = source == null ? List.of() : List.copyOf(inventoryBytes(source));
+        if (generationCurrent(doc, generation)) {
+            snapshotFor(doc, generation).inventory = result;
+        }
+        return result;
     }
 
     /**
