@@ -367,8 +367,20 @@ public final class PdfTextExtractor {
         List<TextWord> words = new ArrayList<>();
         List<TextChar> currentWord = new ArrayList<>();
 
-        for (TextChar textChar : lineChars) {
-            if (textChar.isWhitespace() || textChar.isNewline()) {
+        for (int i = 0; i < lineChars.size(); i++) {
+            TextChar textChar = lineChars.get(i);
+            if (isWordSeparator(textChar)) {
+                // A gap-filled separator (no font info) between two CJK
+                // glyphs is justification stretch inside one word, not a
+                // break: drop it without flushing. Real space glyphs
+                // carry their font and still break, as does any separator
+                // next to a non-CJK glyph.
+                if (!currentWord.isEmpty()
+                        && isGapFilledSpace(textChar)
+                        && isCjk(currentWord.getLast().unicode())
+                        && nextGlyphIsCjkWithinEm(lineChars, i, currentWord.getLast())) {
+                    continue;
+                }
                 if (!currentWord.isEmpty()) {
                     words.add(buildWord(currentWord));
                     currentWord = new ArrayList<>();
@@ -383,6 +395,52 @@ public final class PdfTextExtractor {
         }
 
         return words;
+    }
+
+    private static boolean isWordSeparator(TextChar textChar) {
+        if (textChar.isWhitespace() || textChar.isNewline()) return true;
+        // Space separators Character.isWhitespace excludes as non-breaking
+        // (U+00A0, U+2007, U+202F). CJK fonts map their space glyph to
+        // U+00A0, so in extraction these break words like any space.
+        int cp = textChar.unicode();
+        return cp == 0x00A0 || cp == 0x2007 || cp == 0x202F;
+    }
+
+    private static boolean isGapFilledSpace(TextChar textChar) {
+        // PDFium fills separator chars it inserts for gaps and line breaks
+        // with no font info. Only a filled space is justification stretch;
+        // a filled line break remains a break.
+        return !textChar.isNewline()
+                && (textChar.fontName() == null || textChar.fontName().isEmpty());
+    }
+
+    private static boolean nextGlyphIsCjkWithinEm(List<TextChar> lineChars, int separatorIndex,
+                                                  TextChar previous) {
+        for (int j = separatorIndex + 1; j < lineChars.size(); j++) {
+            TextChar next = lineChars.get(j);
+            if (isWordSeparator(next)) continue;
+            if (!isCjk(next.unicode())) return false;
+            float maxSize = Math.max(previous.fontSize(), next.fontSize());
+            if (maxSize <= 0f) return true;
+            // Wider than one em cell is a positioning boundary (e.g. a
+            // table column), not stretch inside a CJK phrase.
+            return next.x() - (previous.x() + previous.width()) <= maxSize;
+        }
+        return false;
+    }
+
+    private static boolean isCjk(int cp) {
+        if (!Character.isValidCodePoint(cp)) return false;
+        if ((cp >= 0x3000 && cp <= 0x303F)          // CJK symbols and punctuation
+                || (cp >= 0xFF00 && cp <= 0xFFEF)    // halfwidth/fullwidth forms
+                || (cp >= 0xFE30 && cp <= 0xFE4F)) { // CJK compatibility forms
+            return true;
+        }
+        Character.UnicodeScript script = Character.UnicodeScript.of(cp);
+        return script == Character.UnicodeScript.HAN
+                || script == Character.UnicodeScript.HIRAGANA
+                || script == Character.UnicodeScript.KATAKANA
+                || script == Character.UnicodeScript.HANGUL;
     }
 
     private static TextWord buildWord(List<TextChar> wordChars) {
