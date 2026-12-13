@@ -95,6 +95,21 @@ public final class FontLib {
      * <p>Shapes one run: HarfBuzz guesses a single direction and script for the
      * whole string, so mixed-direction or mixed-script text must be split by
      * the caller and shaped run by run.
+     *
+     * <p><b>Kerning is within-run only (chosen semantics).</b> Kerning,
+     * ligatures and other GPOS adjustments are applied only between glyphs
+     * shaped by this single call, matching the HarfBuzz/CSS shaping model.
+     * Splitting a kern pair across two calls loses the adjustment: at 100pt
+     * Arial shapes {@code "AV"} to 125.984pt but {@code "A"} + {@code "V"}
+     * shaped separately sum to 133.406pt (kern -7.422pt); pairs without a
+     * kern entry (e.g. {@code "oo"}) are unaffected. A genuine run boundary
+     * (different font program, size, script, direction or style) therefore
+     * never kerns across the boundary, there is no cross-font kern pair.
+     * Callers holding adjacent fragments that share font program, size,
+     * script and direction (e.g. DOCX runs or HTML spans split for reasons
+     * other than style) must merge them into one call and attribute glyphs
+     * back to fragments via {@link ShapedGlyph#cluster()} if they want the
+     * pair adjustment at the seam.
      */
     public static List<ShapedGlyph> shapeText(
             byte[] fontData, String text, float fontSize) {
