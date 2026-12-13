@@ -364,6 +364,9 @@ public final class PdfTextExtractor {
     }
 
     private static List<TextWord> buildWords(List<TextChar> lineChars) {
+        List<TextWord> hangulWords = tryBuildHangulWords(lineChars);
+        if (hangulWords != null) return hangulWords;
+
         List<TextWord> words = new ArrayList<>();
         List<TextChar> currentWord = new ArrayList<>();
 
@@ -383,6 +386,149 @@ public final class PdfTextExtractor {
         }
 
         return words;
+    }
+
+    private static boolean isHangul(int unicode) {
+        return (unicode >= 0xAC00 && unicode <= 0xD7A3)      // syllables
+                || (unicode >= 0x1100 && unicode <= 0x11FF)   // jamo
+                || (unicode >= 0x3130 && unicode <= 0x318F)   // compatibility jamo
+                || (unicode >= 0xA960 && unicode <= 0xA97F)   // jamo extended-A
+                || (unicode >= 0xD7B0 && unicode <= 0xD7FF);  // jamo extended-B
+    }
+
+    private static boolean isPhantomSpace(TextChar c) {
+        // PDFium-inserted spaces report a zero-sized box; a drawn space glyph
+        // reports its advance width. Inserted spaces are a threshold guess by
+        // the text layer, not evidence of a word break in justified text.
+        return c.isWhitespace() && c.width() == 0f && c.height() == 0f;
+    }
+
+    /**
+     * Word building for Hangul lines: eojeol breaks are decided geometrically.
+     * Justified Korean stretches inter-syllable gaps past the text layer's
+     * space-insertion threshold, which otherwise splits every syllable into
+     * its own word. A drawn space glyph always breaks; an inserted (phantom)
+     * space or bare gap breaks only when it stands out from the line's typical
+     * Hangul-to-Hangul spacing. Returns null to fall back to whitespace splitting
+     * when the line gives no clear geometric signal (short, rotated, or
+     * uniformly spaced).
+     */
+    private static List<TextWord> tryBuildHangulWords(List<TextChar> lineChars) {
+        List<TextChar> glyphs = new ArrayList<>();
+        boolean hasHangul = false;
+        for (TextChar c : lineChars) {
+            if (!c.isWhitespace() && !c.isNewline()) {
+                glyphs.add(c);
+                if (isHangul(c.unicode())) hasHangul = true;
+            }
+        }
+        if (!hasHangul || glyphs.size() < 4) return null;
+
+        float refFontSize = medianFontSize(glyphs);
+        if (!(refFontSize > 0f)) return null;
+
+        float minY = Float.POSITIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < glyphs.size(); i++) {
+            TextChar c = glyphs.get(i);
+            if (c.y() < minY) minY = c.y();
+            if (c.y() > maxY) maxY = c.y();
+            if (i > 0 && c.x() < glyphs.get(i - 1).x() - refFontSize * 0.5f) return null;
+        }
+        if (maxY - minY > refFontSize * 0.35f) return null;
+
+        int gaps = glyphs.size() - 1;
+        float[] gapWidth = new float[gaps];
+        boolean[] realBreak = new boolean[gaps];
+        boolean[] phantomBreak = new boolean[gaps];
+        int glyphIndex = -1;
+        for (TextChar c : lineChars) {
+            if (c.isWhitespace() || c.isNewline()) {
+                if (glyphIndex >= 0 && glyphIndex < gaps) {
+                    if (c.isNewline() || !isPhantomSpace(c)) {
+                        realBreak[glyphIndex] = true;
+                    } else {
+                        phantomBreak[glyphIndex] = true;
+                    }
+                }
+            } else {
+                glyphIndex++;
+            }
+        }
+        float[] stepWidth = new float[gaps];
+        List<Float> baselineSteps = new ArrayList<>();
+        List<Float> baselineGaps = new ArrayList<>();
+        for (int i = 0; i < gaps; i++) {
+            TextChar prev = glyphs.get(i);
+            TextChar next = glyphs.get(i + 1);
+            gapWidth[i] = next.x() - (prev.x() + prev.width());
+            stepWidth[i] = next.x() - prev.x();
+            if (!realBreak[i] && isHangul(prev.unicode()) && isHangul(next.unicode())
+                    && similarFontSize(prev.fontSize(), refFontSize)
+                    && similarFontSize(next.fontSize(), refFontSize)) {
+                baselineSteps.add(stepWidth[i]);
+                baselineGaps.add(gapWidth[i]);
+            }
+        }
+        if (baselineSteps.size() < 3) return null;
+        float medianStep = median(baselineSteps);
+        float medianGap = median(baselineGaps);
+        if (!(medianStep > 0f)) return null;
+
+        List<TextWord> words = new ArrayList<>();
+        List<TextChar> currentWord = new ArrayList<>();
+        int softBreaks = 0;
+        for (int i = 0; i < glyphs.size(); i++) {
+            currentWord.add(glyphs.get(i));
+            if (i < gaps) {
+                TextChar prev = glyphs.get(i);
+                TextChar next = glyphs.get(i + 1);
+                float fontSize = prev.fontSize() > 0f ? prev.fontSize() : refFontSize;
+                boolean bothHangul = isHangul(prev.unicode()) && isHangul(next.unicode())
+                        && similarFontSize(prev.fontSize(), refFontSize)
+                        && similarFontSize(next.fontSize(), refFontSize);
+                // Hangul syllables are monowidth in CJK fonts, so the step
+                // between successive syllables is far steadier than the
+                // bounding-box gap (which mixes in per-glyph bearings).
+                boolean stepBreak = bothHangul
+                        && stepWidth[i] > medianStep
+                                + Math.max(fontSize * 0.08f, medianStep * 0.06f);
+                float gapThreshold = medianGap
+                        + Math.max(fontSize * 0.12f, medianGap * 0.25f);
+                boolean phantomHonored = phantomBreak[i] && gapWidth[i] > gapThreshold;
+                boolean crossBreak = !bothHangul && gapWidth[i] > gapThreshold;
+                if (stepBreak || phantomHonored || crossBreak) softBreaks++;
+                if (realBreak[i] || stepBreak || phantomHonored || crossBreak) {
+                    words.add(buildWord(currentWord));
+                    currentWord = new ArrayList<>();
+                }
+            }
+        }
+        if (softBreaks == 0) return null;
+        if (!currentWord.isEmpty()) words.add(buildWord(currentWord));
+        return words;
+    }
+
+    private static boolean similarFontSize(float fontSize, float refFontSize) {
+        return fontSize > 0f
+                && fontSize >= refFontSize * 0.8f
+                && fontSize <= refFontSize * 1.25f;
+    }
+
+    private static float medianFontSize(List<TextChar> glyphs) {
+        List<Float> sizes = new ArrayList<>();
+        for (TextChar c : glyphs) {
+            if (c.fontSize() > 0f) sizes.add(c.fontSize());
+        }
+        return sizes.isEmpty() ? 0f : median(sizes);
+    }
+
+    private static float median(List<Float> values) {
+        List<Float> sorted = new ArrayList<>(values);
+        sorted.sort(Float::compare);
+        int mid = sorted.size() / 2;
+        if (sorted.size() % 2 == 1) return sorted.get(mid);
+        return (sorted.get(mid - 1) + sorted.get(mid)) * 0.5f;
     }
 
     private static TextWord buildWord(List<TextChar> wordChars) {
