@@ -7,7 +7,10 @@ import stirling.software.jpdfium.internal.ImageCodecs;
 import stirling.software.jpdfium.model.ImageFormat;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -44,6 +47,15 @@ public record ExtractedImage(
             if (decodedBytes.length >= width * height) {
                 img.getRaster().setDataElements(0, 0, width, height, decodedBytes);
             }
+        } else if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN
+                && decodedBytes.length >= (long) width * height * 4) {
+            // Tight BGRA samples: on little-endian targets the bytes are the
+            // TYPE_INT_ARGB int verbatim, so one bulk copy replaces the
+            // per-pixel setRGB loop with identical raster values. Shorter
+            // payloads keep the loop below (partial rows / missing alpha).
+            int[] raster = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
+            MemorySegment.copy(MemorySegment.ofArray(decodedBytes), 0,
+                    MemorySegment.ofArray(raster), 0, (long) width * height * 4);
         } else {
             int stride = width * 4;
             for (int y = 0; y < height && y * stride + stride <= decodedBytes.length; y++) {

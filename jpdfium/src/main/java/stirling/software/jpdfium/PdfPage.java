@@ -232,6 +232,20 @@ public final class PdfPage implements AutoCloseable {
     public BufferedImage renderImage(int dpi, ColorType colorType) {
         ensureOpen();
         boolean transparent = (colorType == ColorType.ARGB);
+        // RGB/ARGB go through the bulk raster path (native staging buffer copied
+        // straight into the TYPE_INT raster in one MemorySegment.copy), exactly
+        // like renderImage(dpi, boolean, RenderQuality). The previous route
+        // allocated the full RGBA byte[] and then re-packed it per pixel into
+        // the int raster. Pixel values are identical: the native bridge emits
+        // straight BGRA for the bulk path and straight RGBA for renderAt, and
+        // on little-endian targets the BGRA bytes are the ARGB int verbatim.
+        // GRAY/BINARY keep the pack below (per-pixel luminance is arithmetic,
+        // not a copy). The stub (non-full) runtime keeps the RGBA route.
+        if ((colorType == null || colorType == ColorType.RGB || transparent)
+                && NativeRuntime.isFull()) {
+            requirePositiveDpi(dpi);
+            return JpdfiumLib.renderPageImage(handle, dpi, transparent, 0);
+        }
         RenderResult result = renderAt(dpi, transparent);
         return result.toBufferedImage(colorType);
     }

@@ -9,8 +9,10 @@ import stirling.software.jpdfium.panama.RenderBindings;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
@@ -108,15 +110,36 @@ public final class PdfLongImage {
                     // Center horizontally if narrower than max
                     int xOffset = (maxWidth - w) / 2;
 
-                    // Copy pixels: BGRx -> RGB
-                    for (int y = 0; y < h; y++) {
-                        long rowOfs = (long) y * stride;
-                        for (int x = 0; x < w; x++) {
-                            long px = rowOfs + (long) x * 4;
-                            int b2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px));
-                            int g2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px + 1));
-                            int r2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px + 2));
-                            result.setRGB(xOffset + x, yOffset + y, (r2 << 16) | (g2 << 8) | b2);
+                    // Copy pixels: BGRx -> RGB. Bulk row transfer instead of one
+                    // bounds-checked foreign byte get + setRGB per pixel: on
+                    // little-endian targets the BGRx bytes are the TYPE_INT_RGB
+                    // int verbatim except the pad byte lands in the alpha bits.
+                    // Legacy setRGB on TYPE_INT_RGB stores alpha bits 0, so mask
+                    // them off over just the copied rectangle to keep the raw
+                    // raster identical, not only getRGB-identical. Non-LE targets
+                    // and padded-underwidth strides keep the per-pixel loop.
+                    if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN && stride >= (long) w * 4) {
+                        int[] raster = ((DataBufferInt) result.getRaster().getDataBuffer()).getData();
+                        MemorySegment dest = MemorySegment.ofArray(raster);
+                        long rowBytes = (long) w * 4;
+                        for (int y = 0; y < h; y++) {
+                            long destOff = (((long) yOffset + y) * maxWidth + xOffset) * 4L;
+                            MemorySegment.copy(pixels, (long) y * stride, dest, destOff, rowBytes);
+                            int rowStart = (yOffset + y) * maxWidth + xOffset;
+                            for (int px = rowStart; px < rowStart + w; px++) {
+                                raster[px] &= 0xFFFFFF;
+                            }
+                        }
+                    } else {
+                        for (int y = 0; y < h; y++) {
+                            long rowOfs = (long) y * stride;
+                            for (int x = 0; x < w; x++) {
+                                long px = rowOfs + (long) x * 4;
+                                int b2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px));
+                                int g2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px + 1));
+                                int r2 = Byte.toUnsignedInt(pixels.get(ValueLayout.JAVA_BYTE, px + 2));
+                                result.setRGB(xOffset + x, yOffset + y, (r2 << 16) | (g2 << 8) | b2);
+                            }
                         }
                     }
                 } finally {
