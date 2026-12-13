@@ -25,15 +25,15 @@ public enum AnnotationType {
     INK(15, "ink", "Ink"),
     POPUP(16, null, null),
     FILE_ATTACHMENT(17, "fileattachment", null),
-    SOUND(18, "sound", null),
-    MOVIE(19, null, null),
+    SOUND(18, "sound", "Sound"),
+    MOVIE(19, null, "Movie"),
     WIDGET(20, null, null),
     SCREEN(21, null, null),
     PRINTER_MARK(22, null, null),
     TRAP_NET(23, null, null),
     WATERMARK(24, null, null),
     THREE_D(25, null, null),
-    RICH_MEDIA(26, null, null),
+    RICH_MEDIA(26, null, "RichMedia"),
     XFA_WIDGET(27, null, null),
     REDACT(28, "redact", "Redact");
 

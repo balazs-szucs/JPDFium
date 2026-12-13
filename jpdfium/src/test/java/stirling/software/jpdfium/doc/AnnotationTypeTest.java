@@ -74,6 +74,31 @@ class AnnotationTypeTest {
     }
 
     @Test
+    void mediaTypesReportHonestNames() {
+        // FDF annot dicts carry plain PDF /Subtype names, so media types are
+        // reportable there even though PDFium cannot create them.
+        assertEquals("Sound", AnnotationType.SOUND.fdfName());
+        assertEquals("Movie", AnnotationType.MOVIE.fdfName());
+        assertEquals("RichMedia", AnnotationType.RICH_MEDIA.fdfName());
+        assertEquals(AnnotationType.SOUND, AnnotationType.fromFdfName("Sound"));
+        assertEquals(AnnotationType.MOVIE, AnnotationType.fromFdfName("Movie"));
+        assertEquals(AnnotationType.RICH_MEDIA, AnnotationType.fromFdfName("RichMedia"));
+
+        // XFDF's annots content model has <sound> but no movie/richmedia
+        // element, so those two stay unreportable in XFDF (not invented tags).
+        assertEquals("sound", AnnotationType.SOUND.xfdfTag());
+        assertNull(AnnotationType.MOVIE.xfdfTag());
+        assertNull(AnnotationType.RICH_MEDIA.xfdfTag());
+
+        assertEquals(18, AnnotationType.SOUND.code());
+        assertEquals(19, AnnotationType.MOVIE.code());
+        assertEquals(26, AnnotationType.RICH_MEDIA.code());
+        assertEquals(AnnotationType.SOUND, AnnotationType.fromCode(18));
+        assertEquals(AnnotationType.MOVIE, AnnotationType.fromCode(19));
+        assertEquals(AnnotationType.RICH_MEDIA, AnnotationType.fromCode(26));
+    }
+
+    @Test
     void knownFdfNames() {
         assertEquals("Text", AnnotationType.TEXT.fdfName());
         assertEquals("FreeText", AnnotationType.FREETEXT.fdfName());

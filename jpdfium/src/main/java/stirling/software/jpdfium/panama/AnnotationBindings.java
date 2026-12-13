@@ -59,6 +59,15 @@ public final class AnnotationBindings {
     public static final MethodHandle FPDFPage_CreateAnnot = downcallOptionalAudited(
             "FPDFPage_CreateAnnot", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
 
+    /**
+     * {@code FPDF_BOOL FPDFAnnot_IsSupportedSubtype(FPDF_ANNOTATION_SUBTYPE)} - whether
+     * PDFium supports creating an annotation of the given subtype. Optional: older
+     * natives may not export it; callers null-check and fall back to the
+     * {@code FPDFPage_CreateAnnot} null result.
+     */
+    public static final MethodHandle FPDFAnnot_IsSupportedSubtype = downcallOptional(
+            "FPDFAnnot_IsSupportedSubtype", FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+
     public static final MethodHandle FPDFPage_GetAnnotCount = downcallCritical("FPDFPage_GetAnnotCount",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 

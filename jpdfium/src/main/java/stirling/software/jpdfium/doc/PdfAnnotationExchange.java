@@ -267,7 +267,7 @@ public final class PdfAnnotationExchange {
         if (annotsIdx < 0) return new ImportResult(0, 0, List.of("No /Annots array in FDF"));
 
         int arrayStart = fdfStr.indexOf('[', annotsIdx);
-        int arrayEnd = fdfStr.indexOf(']', arrayStart);
+        int arrayEnd = matchingArrayEnd(fdfStr, arrayStart);
         if (arrayStart < 0 || arrayEnd < 0) return new ImportResult(0, 0, List.of("Malformed /Annots array"));
 
         String annotsStr = fdfStr.substring(arrayStart + 1, arrayEnd);
@@ -646,6 +646,24 @@ public final class PdfAnnotationExchange {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * Index of the {@code ]} matching the {@code [} at {@code arrayStart}, accounting for
+     * nested arrays (annotation dicts carry {@code /Rect [...]}), or -1 if none. A plain
+     * {@code indexOf(']')} truncates at the first nested array and silently drops every
+     * annotation after it. Brackets inside literal strings are not special-cased, matching
+     * the other simplified parsers in this class.
+     */
+    private static int matchingArrayEnd(String s, int arrayStart) {
+        if (arrayStart < 0) return -1;
+        int depth = 0;
+        for (int i = arrayStart; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '[') depth++;
+            else if (c == ']' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     private static int parseFdfInt(String dict, String key) {

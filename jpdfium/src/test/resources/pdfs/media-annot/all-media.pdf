@@ -1,0 +1,45 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R /Resources << >> /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>
+endobj
+4 0 obj
+<< /Type /Annot /Subtype /Text /Rect [72 700 200 740] /Contents (control-text) /F 4 >>
+endobj
+5 0 obj
+<< /Type /Annot /Subtype /Sound /Rect [72 700 200 740] /Contents (sound-note) /F 4 /Sound << /S /B /E (snd) /Bits 8 /Rate 8000 /C 1 /B 1 >> >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Movie /Rect [72 700 200 740] /Contents (movie-note) /F 4 /Movie << /F (movie.mov) /S /M /A << /D << /X 72 >> >> >> >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /RichMedia /Rect [72 700 200 740] /Contents (richmedia-note) /F 4 /Activation << /A << /S /JavaScript /JS (app.alert()) >> >> /RichMediaContent << /Assets << >> /Configurations [] >> /RichMediaSettings << /AS << >> >> >>
+endobj
+8 0 obj
+<< /Length 36 >>
+stream
+BT /F1 12 Tf 72 720 Td (probe) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000259 00000 n 
+0000000361 00000 n 
+0000000519 00000 n 
+0000000678 00000 n 
+0000000939 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+1025
+%%EOF

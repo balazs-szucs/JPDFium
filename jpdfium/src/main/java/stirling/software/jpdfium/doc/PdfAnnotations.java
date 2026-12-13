@@ -105,6 +105,7 @@ public final class PdfAnnotations {
      * @return the index of the created annotation
      */
     public static int create(MemorySegment page, AnnotationType type, Rect rect) {
+        requireSupportedForCreation(type);
         MemorySegment annot;
         try {
             annot = (MemorySegment) AnnotationBindings.FPDFPage_CreateAnnot.invokeExact(page, type.code());
@@ -282,6 +283,27 @@ public final class PdfAnnotations {
         int[] out = new int[removed.size()];
         for (int i = 0; i < out.length; i++) out[i] = removed.get(i);
         return out;
+    }
+
+    /**
+     * Fail honestly before creation when the native build cannot create the
+     * subtype at all (e.g. Sound/Movie/RichMedia: PDFium parses and enumerates
+     * them, but {@code FPDFAnnot_IsSupportedSubtype} reports them unsupported
+     * and {@code FPDFPage_CreateAnnot} would only return null). When the
+     * optional symbol is absent, creation proceeds and the null result is
+     * reported by the caller as before.
+     */
+    static void requireSupportedForCreation(AnnotationType type) {
+        var supported = AnnotationBindings.FPDFAnnot_IsSupportedSubtype;
+        if (supported == null) return;
+        int ok;
+        try {
+            ok = (int) supported.invokeExact(type.code());
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (ok == 0) {
+            throw new JPDFiumException("Annotation subtype " + type + " (" + type.code()
+                    + ") is not supported for creation by PDFium native");
+        }
     }
 
     private static boolean hasAppearance(MemorySegment annot, MemorySegment apKey) {
