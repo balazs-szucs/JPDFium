@@ -57,6 +57,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -116,6 +117,25 @@ public final class PdfDocument implements AutoCloseable {
      */
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
+
+    /**
+     * Upper bound on the total attachment bytes retained by the enumeration
+     * cache. Documents whose attachments exceed it are still listed correctly;
+     * their snapshot is simply not retained.
+     */
+    private static final long MAX_CACHED_ATTACHMENT_BYTES = 32L * 1024 * 1024;
+
+    /**
+     * Canonical attachment snapshot for {@link #attachments()}, stamped with
+     * {@link #cachedAttachmentsGeneration}. Never handed out directly: callers
+     * always receive defensive copies, so mutating a returned {@code byte[]}
+     * cannot poison the cache. Invalidated implicitly whenever
+     * {@link #contentGeneration} moves (any successful edit, attachment
+     * add/delete, raw-handle escape via {@link #rawHandle()}, or handle
+     * reload via {@link #refreshRawHandle()}), and cleared on {@link #close()}.
+     */
+    private volatile List<Attachment> cachedAttachments;
+    private volatile int cachedAttachmentsGeneration = -1;
 
     PdfDocument(long handle) {
         this(handle, null);
@@ -1717,9 +1737,48 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Get all embedded file attachments.
+     *
+     * <p>The enumeration and payload bytes are read from the native document
+     * once per content generation and then served from a bounded in-memory
+     * snapshot (at most {@value #MAX_CACHED_ATTACHMENT_BYTES} bytes total);
+     * repeat calls at the same generation skip the per-file native stream
+     * reads. Every call returns fresh {@link Attachment} records with copied
+     * data arrays, so callers may mutate what they receive without affecting
+     * later calls. Any successful edit (including attachment add/delete)
+     * invalidates the snapshot.
      */
     public List<Attachment> attachments() {
-        return PdfAttachments.list(rawHandleForRead());
+        ensureOpen();
+        int generation = contentGeneration.get();
+        List<Attachment> cached = cachedAttachments;
+        if (cached != null && cachedAttachmentsGeneration == generation) {
+            return defensiveAttachmentCopies(cached);
+        }
+        List<Attachment> fresh = PdfAttachments.list(rawHandleForRead());
+        long totalBytes = 0;
+        for (Attachment attachment : fresh) {
+            totalBytes += attachment.data() == null ? 0 : attachment.data().length;
+            if (totalBytes > MAX_CACHED_ATTACHMENT_BYTES) break;
+        }
+        if (totalBytes <= MAX_CACHED_ATTACHMENT_BYTES
+                && contentGeneration.get() == generation) {
+            // Skip caching if a mutation landed mid-read; the fetched list is
+            // still a consistent snapshot for this call.
+            cachedAttachments = fresh;
+            cachedAttachmentsGeneration = generation;
+            return defensiveAttachmentCopies(fresh);
+        }
+        return fresh;
+    }
+
+    private static List<Attachment> defensiveAttachmentCopies(List<Attachment> source) {
+        List<Attachment> copies = new ArrayList<>(source.size());
+        for (Attachment attachment : source) {
+            byte[] data = attachment.data();
+            copies.add(new Attachment(attachment.index(), attachment.name(),
+                    data == null ? new byte[0] : data.clone()));
+        }
+        return Collections.unmodifiableList(copies);
     }
 
     /**
@@ -1821,6 +1880,8 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        cachedAttachments = null;
+        cachedAttachmentsGeneration = -1;
         try {
             JpdfiumLib.docClose(handle);
         } finally {
