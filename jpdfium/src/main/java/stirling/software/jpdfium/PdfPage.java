@@ -4,7 +4,10 @@ import java.nio.ByteBuffer;
 import stirling.software.jpdfium.doc.Annotation;
 import stirling.software.jpdfium.doc.EmbedPdfAnnotations;
 import stirling.software.jpdfium.doc.PageBoxes;
+import stirling.software.jpdfium.doc.PageContentSummary;
+import stirling.software.jpdfium.doc.PageObject;
 import stirling.software.jpdfium.doc.PdfAnnotations;
+import stirling.software.jpdfium.doc.PdfPageObjects;
 import stirling.software.jpdfium.doc.PdfLink;
 import stirling.software.jpdfium.doc.PdfLinks;
 import stirling.software.jpdfium.doc.PdfPageEditor;
@@ -44,6 +47,7 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -66,6 +70,15 @@ public final class PdfPage implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicBoolean progressiveActive = new AtomicBoolean(false);
     private final AtomicReference<ProgressiveSession> activeSession = new AtomicReference<>();
+    private volatile CachedPageObjects cachedPageObjects;
+
+    /** Generation-stamped per-page snapshot of the page-object enumeration. */
+    private record CachedPageObjects(
+            List<PageObject> objects,
+            PageContentSummary summary,
+            int contentGeneration,
+            int structureEpoch,
+            int nativeObjectCount) {}
 
     private PdfPage(PdfDocument ownerDoc, long handle, int pageIndex) {
         this.ownerDoc = ownerDoc;
@@ -1148,6 +1161,98 @@ public final class PdfPage implements AutoCloseable {
     }
 
     /**
+     * List all content objects on this page (text, images, paths, shading,
+     * form XObjects) with bounds, matrix, colors and marked-content tags.
+     *
+     * <p>The enumeration is marshalled from native state once and then served
+     * from a per-page snapshot while the page is unchanged: a cache hit is
+     * validated against the owning document's content generation and
+     * structure epoch plus one native object-count check, so typed edits,
+     * reloads and objects added or removed through a retained segment all
+     * force a refill. The returned list is unmodifiable and its elements are
+     * defensive copies (see {@link PageObject}), so callers cannot modify the
+     * snapshot. While the page is unchanged the same list instance is
+     * returned on every call.
+     *
+     * <p>Residual: in-place edits (transform, color, bounds) made through a
+     * retained segment with an unchanged object count are not visible here,
+     * because nothing bumps the generation for them. Re-acquiring the segment
+     * via {@link #rawHandle()} (which bumps the generation) or mutating
+     * through a typed API invalidates the snapshot. Direct segment callers
+     * that need a guaranteed-fresh read can use
+     * {@link PdfPageObjects#list(MemorySegment)}, which always re-marshals.
+     *
+     * @return unmodifiable snapshot list of all page objects, in page order
+     */
+    public List<PageObject> pageObjects() {
+        return pageObjectSnapshot().objects();
+    }
+
+    /**
+     * Summarize the content objects on this page by type.
+     *
+     * <p>Shares the per-page snapshot behind {@link #pageObjects()}, so
+     * repeated summaries on an unchanged page do not re-query native state
+     * beyond the snapshot's validation checks. The value is identical to a
+     * fresh {@link PdfPageObjects#summarize(MemorySegment)} marshal.
+     *
+     * @return content summary counts and the page-level transparency flag
+     */
+    public PageContentSummary contentSummary() {
+        return pageObjectSnapshot().summary();
+    }
+
+    private CachedPageObjects pageObjectSnapshot() {
+        ensureOpen();
+        CachedPageObjects cached = cachedPageObjects;
+        if (cached != null
+                && cached.contentGeneration() == ownerDoc.contentGeneration()
+                && cached.structureEpoch() == ownerDoc.structureEpoch()
+                && countCurrentPageObjects() == cached.nativeObjectCount()) {
+            return cached;
+        }
+        int generation = ownerDoc.contentGeneration();
+        int epoch = ownerDoc.structureEpoch();
+        MemorySegment raw = rawHandleForRead();
+        int nativeCount = countPageObjects(raw);
+        List<PageObject> snapshot = defensiveSnapshotCopies(PdfPageObjects.list(raw));
+        PageContentSummary summary = PdfPageObjects.summarize(raw);
+        CachedPageObjects fresh = new CachedPageObjects(snapshot, summary, generation, epoch, nativeCount);
+        cachedPageObjects = fresh;
+        return fresh;
+    }
+
+    private int countCurrentPageObjects() {
+        return countPageObjects(rawPageSegment);
+    }
+
+    private static int countPageObjects(MemorySegment raw) {
+        try {
+            return (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(raw);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return -1;
+        }
+    }
+
+    private static List<PageObject> defensiveSnapshotCopies(List<PageObject> fresh) {
+        List<PageObject> copies = new ArrayList<>(fresh.size());
+        for (PageObject object : fresh) {
+            copies.add(new PageObject(
+                    object.index(), object.type(), object.bounds(), object.matrix(),
+                    object.hasTransparency(),
+                    object.fillR(), object.fillG(), object.fillB(), object.fillA(),
+                    object.strokeR(), object.strokeG(), object.strokeB(), object.strokeA(),
+                    object.strokeWidth(), object.markTags(), object.rawHandle()));
+        }
+        return List.copyOf(copies);
+    }
+
+    private void invalidatePageObjectCache() {
+        cachedPageObjects = null;
+    }
+
+    /**
      * List all hyperlinks on this page.
      */
     public List<PdfLink> links() {
@@ -1473,6 +1578,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
+        invalidatePageObjectCache();
         return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
     }
 
@@ -1483,6 +1589,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
+        invalidatePageObjectCache();
         return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
     }
 
@@ -1557,6 +1664,7 @@ public final class PdfPage implements AutoCloseable {
         // abandons pending progressive state on page close as a backstop).
         synchronized (this) {
             if (!closed.compareAndSet(false, true)) return;
+            cachedPageObjects = null;
             // Retire the active session first, while the native page is still
             // valid, so its explicit progressive close runs instead of
             // depending on the abandon backstop. A session failure is
