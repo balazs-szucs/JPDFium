@@ -143,6 +143,9 @@ public final class PdfFontEmbedder {
             List.of("zapfdingbats", "zapfdingbatsitc", "dingbats", "d050000l"),
             List.of("carlito", "calibri"),
             List.of("caladea", "cambria"),
+            // Gelasio is metric-compatible with Georgia; neither is bundled, so this
+            // only resolves on hosts with Gelasio (or Georgia itself) installed.
+            List.of("gelasio", "georgia"),
             List.of("dejavusans", "verdana", "tahoma", "centurygothic"),
             List.of("dejavuserif", "bookantiqua", "liberationserif"),
             List.of("liberationsans", "myriadpro", "franklingothic", "optima"),

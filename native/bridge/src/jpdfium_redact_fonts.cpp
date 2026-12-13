@@ -184,7 +184,90 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
 
     // Determine candidate font file stems based on family and font style traits
     std::vector<std::string> searchKeywords;
-    if (lowerName.find("helvetica") != std::string::npos ||
+    // Metric-compatible clones first (Carlito/Caladea/Gelasio), then same-class
+    // fallbacks; Consolas has no metric clone, so it gets the monospace class.
+    if (lowerName.find("calibri") != std::string::npos ||
+        lowerName.find("carlito") != std::string::npos) {
+        bool bold = lowerName.find("bold") != std::string::npos;
+        bool italic = lowerName.find("oblique") != std::string::npos ||
+                      lowerName.find("italic") != std::string::npos;
+        if (bold && italic) {
+            searchKeywords = {"carlito-bolditalic", "liberationsans-bolditalic",
+                              "dejavusans-boldoblique"};
+        } else if (bold) {
+            searchKeywords = {"carlito-bold", "liberationsans-bold", "dejavusans-bold"};
+        } else if (italic) {
+            searchKeywords = {"carlito-italic", "liberationsans-italic", "dejavusans-oblique"};
+        } else {
+            searchKeywords = {"carlito-regular", "carlito", "liberationsans-regular",
+                              "dejavusans"};
+        }
+    } else if (lowerName.find("cambria") != std::string::npos ||
+               lowerName.find("caladea") != std::string::npos) {
+        bool bold = lowerName.find("bold") != std::string::npos;
+        bool italic = lowerName.find("italic") != std::string::npos;
+        if (bold && italic) {
+            searchKeywords = {"caladea-bolditalic", "liberationserif-bolditalic",
+                              "dejavuserif-bolditalic"};
+        } else if (bold) {
+            searchKeywords = {"caladea-bold", "liberationserif-bold", "dejavuserif-bold"};
+        } else if (italic) {
+            searchKeywords = {"caladea-italic", "liberationserif-italic", "dejavuserif-italic"};
+        } else {
+            searchKeywords = {"caladea-regular", "caladea", "liberationserif-regular",
+                              "dejavuserif"};
+        }
+    } else if (lowerName.find("georgia") != std::string::npos ||
+               lowerName.find("gelasio") != std::string::npos) {
+        bool bold = lowerName.find("bold") != std::string::npos;
+        bool italic = lowerName.find("italic") != std::string::npos;
+        if (bold && italic) {
+            searchKeywords = {"gelasio-bolditalic", "gelasio-boldoblique",
+                              "liberationserif-bolditalic", "dejavuserif-bolditalic", "georgia"};
+        } else if (bold) {
+            searchKeywords = {"gelasio-bold", "liberationserif-bold", "dejavuserif-bold",
+                              "georgia"};
+        } else if (italic) {
+            searchKeywords = {"gelasio-italic", "gelasio-oblique", "liberationserif-italic",
+                              "dejavuserif-italic", "georgia"};
+        } else {
+            searchKeywords = {"gelasio-regular", "gelasio", "liberationserif-regular",
+                              "dejavuserif", "georgia"};
+        }
+    } else if (lowerName.find("verdana") != std::string::npos ||
+               lowerName.find("tahoma") != std::string::npos) {
+        bool bold = lowerName.find("bold") != std::string::npos;
+        bool italic = lowerName.find("oblique") != std::string::npos ||
+                      lowerName.find("italic") != std::string::npos;
+        if (bold && italic) {
+            searchKeywords = {"dejavusans-boldoblique", "liberationsans-bolditalic",
+                              "verdana", "tahoma"};
+        } else if (bold) {
+            searchKeywords = {"dejavusans-bold", "liberationsans-bold", "verdana", "tahoma"};
+        } else if (italic) {
+            searchKeywords = {"dejavusans-oblique", "liberationsans-italic", "verdana",
+                              "tahoma"};
+        } else {
+            searchKeywords = {"dejavusans", "liberationsans-regular", "verdana", "tahoma"};
+        }
+    } else if (lowerName.find("consolas") != std::string::npos) {
+        bool bold = lowerName.find("bold") != std::string::npos;
+        bool italic = lowerName.find("oblique") != std::string::npos ||
+                      lowerName.find("italic") != std::string::npos;
+        if (bold && italic) {
+            searchKeywords = {"liberationmono-bolditalic", "dejavusansmono-boldoblique",
+                              "cousine-bolditalic", "freemonoboldoblique"};
+        } else if (bold) {
+            searchKeywords = {"liberationmono-bold", "dejavusansmono-bold", "cousine-bold",
+                              "freemonobold"};
+        } else if (italic) {
+            searchKeywords = {"liberationmono-italic", "dejavusansmono-oblique",
+                              "cousine-italic", "freemonooblique"};
+        } else {
+            searchKeywords = {"liberationmono-regular", "dejavusansmono", "cousine-regular",
+                              "cousine", "freemono"};
+        }
+    } else if (lowerName.find("helvetica") != std::string::npos ||
         lowerName.find("arial") != std::string::npos ||
         lowerName.find("sans") != std::string::npos) {
         // Sans-serif font family matching
@@ -281,17 +364,24 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
         }
     }
 
-    // Match indexed system fonts against resolved keywords
+    // Match indexed system fonts against resolved keywords. Exact stems first,
+    // so a bold request cannot land on a bold-italic (or bare regular) stem that
+    // happens to be scanned earlier and merely contains the keyword.
     std::string matchedPath;
-    for (const auto& kw : searchKeywords) {
-        for (const auto& [stem, path] : s_system_fonts) {
-            if (stem == kw || stem.find(kw) != std::string::npos ||
-                kw.find(stem) != std::string::npos) {
-                matchedPath = path;
-                break;
+    for (int pass = 0; pass < 2 && matchedPath.empty(); pass++) {
+        for (const auto& kw : searchKeywords) {
+            for (const auto& [stem, path] : s_system_fonts) {
+                bool match = pass == 0
+                                 ? stem == kw
+                                 : stem.find(kw) != std::string::npos ||
+                                       kw.find(stem) != std::string::npos;
+                if (match) {
+                    matchedPath = path;
+                    break;
+                }
             }
+            if (!matchedPath.empty()) break;
         }
-        if (!matchedPath.empty()) break;
     }
 
     // Fallback: match any common fallback font if specific keyword match was not found
