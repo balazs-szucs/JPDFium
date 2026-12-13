@@ -70,18 +70,23 @@ public final class CompressOptions {
      * Whether 8-bit gray/RGB images stored with a non-JPEG filter are
      * re-encoded as JPEG at {@link #imageQuality()}. Unlike earlier releases
      * this is honoured: the option previously only gated whether the image
-     * pass ran. Requires {@code imageQuality > 0}; an image is only rewritten
-     * when the JPEG is smaller than its current encoded stream.
+     * pass ran. Requires {@code imageQuality > 0}. A downsampled image is
+     * rewritten when the JPEG is smaller than its current encoded stream; an
+     * image at or below every resize threshold is converted only on a clear
+     * win (JPEG at most half its current stream), so already-efficient
+     * lossless streams such as screenshots stay intact. Existing JPEGs are
+     * never re-encoded by this option alone (see {@link #reencodeWithoutResize()}).
      */
     public boolean convertPngToJpeg() { return convertPngToJpeg; }
     /**
-     * Whether an image that is not downsampled may still be lossily re-encoded
-     * (JPEG quality-only re-encoding, and non-JPEG to JPEG conversion).
+     * Whether an existing JPEG that is not downsampled may still be lossily
+     * re-encoded at {@link #imageQuality()}.
      * <p>Defaults to {@code false}: existing callers that only set a DPI or edge
      * threshold keep the historic downsampling-only behaviour and never degrade
-     * a below-threshold image. Enable this, or ask for a quality with no resize
+     * a below-threshold JPEG. Enable this, or ask for a quality with no resize
      * threshold at all ({@code maxImageDpi <= 0 && maxImageEdgePx <= 0}), to
-     * opt in.
+     * opt in. This flag does not gate the clear-win conversion of non-JPEG
+     * images under {@link #convertPngToJpeg()}.
      */
     public boolean reencodeWithoutResize() { return reencodeWithoutResize; }
     /**
@@ -193,18 +198,20 @@ public final class CompressOptions {
         }
         /**
          * Re-encode 8-bit gray/RGB images that are not already JPEG as JPEG at
-         * {@link #imageQuality(int)}. Only applied when the result is smaller
-         * than the current encoded stream.
+         * {@link #imageQuality(int)}. Applied when the result is smaller than
+         * the current encoded stream; below the resize threshold only on a
+         * clear win (JPEG at most half the current stream).
          */
         public Builder convertPngToJpeg(boolean v) {
             this.convertPngToJpeg = v;
             return this;
         }
         /**
-         * Allow lossy re-encoding of images that are not downsampled. Disabled
-         * by default so a DPI/edge threshold alone never degrades an image that
-         * is already below it. A quality-only request (no resize threshold at
-         * all) also opts in.
+         * Allow lossy re-encoding of existing JPEGs that are not downsampled.
+         * Disabled by default so a DPI/edge threshold alone never degrades a
+         * JPEG that is already below it. A quality-only request (no resize
+         * threshold at all) also opts in. Non-JPEG conversion under
+         * {@link #convertPngToJpeg(boolean)} is not gated by this flag.
          */
         public Builder reencodeWithoutResize(boolean v) {
             this.reencodeWithoutResize = v;

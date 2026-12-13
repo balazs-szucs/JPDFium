@@ -25,7 +25,6 @@ import java.util.Random;
 import stirling.software.jpdfium.PdfDocument;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -230,7 +229,7 @@ class PdfImageEdgeAndReencodeTest {
     }
 
     @Test
-    void presetsDoNotReencodeImagesBelowTheirThreshold() throws Exception {
+    void presetLeavesBelowThresholdJpegUntouchedButConvertsLargeFlateImage() throws Exception {
         byte[] jpeg = noisyJpegPdf(800, 800, 0.95f);
         try (PdfDocument doc = PdfDocument.open(jpeg)) {
             PdfCompressor.CompressResultWithBytes out = PdfCompressor.compress(doc,
@@ -242,6 +241,12 @@ class PdfImageEdgeAndReencodeTest {
                     "CompressPreset.WEB must not quality-reencode a below-threshold JPEG");
         }
 
+        // A lossless stream is different from an existing JPEG: there is no
+        // generation loss, and WEB sets convertPngToJpeg, so a large Flate
+        // image whose JPEG is dramatically smaller (random noise: q75 JPEG is
+        // ~20% of the Flate size) converts even without resizing. Streams
+        // whose JPEG would not win by that margin stay lossless; see
+        // PdfCompressorFlatePhotoConversionTest.
         byte[] png = noisyPngPdf(800, 800);
         try (PdfDocument doc = PdfDocument.open(png)) {
             PdfCompressor.CompressResultWithBytes out = PdfCompressor.compress(doc,
@@ -249,10 +254,12 @@ class PdfImageEdgeAndReencodeTest {
                             .preset(CompressPreset.WEB)
                             .preservationMode(PreservationMode.DESTRUCTIVE)
                             .build());
-            assertEquals(0, out.result().imagesOptimized(),
-                    "CompressPreset.WEB must not convert an unresized PNG to JPEG");
-            assertFalse(new String(out.bytes(), StandardCharsets.ISO_8859_1).contains("DCTDecode"),
-                    "an unresized PNG must keep its lossless stream");
+            assertEquals(1, out.result().imagesOptimized(),
+                    "CompressPreset.WEB must convert a large Flate image on a clear win");
+            assertTrue(new String(out.bytes(), StandardCharsets.ISO_8859_1).contains("DCTDecode"),
+                    "the converted image must be a JPEG stream");
+            assertTrue(out.bytes().length < png.length,
+                    "the converted image must shrink the file");
         }
     }
 

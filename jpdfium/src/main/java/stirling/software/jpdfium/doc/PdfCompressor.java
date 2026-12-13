@@ -316,11 +316,16 @@ public final class PdfCompressor {
             byte[] preImage = baseBytes;
             int n;
             try (PdfDocument working = PdfDocument.open(preImage)) {
-                // A DPI/edge threshold alone must not degrade an image that is
-                // already below it: existing callers of a preset or of
-                // maxImageDpi(150) keep the downsampling-only behaviour. An
-                // explicit opt-in, or a quality-only request with no resize
-                // threshold at all, enables in-place re-encoding.
+                // A DPI/edge threshold alone must not degrade an existing JPEG
+                // that is already below it: existing callers of a preset or of
+                // maxImageDpi(150) keep the downsampling-only behaviour for
+                // JPEGs. An explicit opt-in, or a quality-only request with no
+                // resize threshold at all, enables in-place JPEG re-encoding.
+                // Non-JPEG images with convertPngToJpeg are handled inside the
+                // optimizer: a first lossy encode is adopted below the
+                // threshold only on a clear win (JPEG at most half the current
+                // stream), and this pass's preview-diff rollback below still
+                // applies to the result.
                 boolean allowQualityOnly = opts.reencodeWithoutResize()
                         || (opts.maxImageDpi() <= 0 && opts.maxImageEdgePx() <= 0
                                 && opts.imageQuality() > 0);

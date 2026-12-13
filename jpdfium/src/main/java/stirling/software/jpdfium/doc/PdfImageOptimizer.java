@@ -194,8 +194,11 @@ public final class PdfImageOptimizer {
      * @param maxImageEdgePx images whose longest edge exceeds this many pixels are downsampled
      *     regardless of DPI; {@code <= 0} disables it. This is the only usable size signal for
      *     comic pages laid out as 1 image pixel = 1 PDF point, which report 72 DPI everywhere.
-     * @param convertPngToJpeg re-encode 8-bit gray/RGB images that are not already JPEG; this
-     *     overload only applies it to images that are downsampled
+     * @param convertPngToJpeg re-encode 8-bit gray/RGB images that are not already JPEG.
+     *     Downsampled images are converted whenever the JPEG is smaller; an image at or below
+     *     every resize threshold is converted without resizing only on a clear win (the JPEG is
+     *     at most half its current encoded stream), so already-efficient lossless streams such
+     *     as screenshots stay intact
      * @return number of image objects rewritten
      */
     public static int optimize(PdfDocument doc, int maxImageDpi, int jpegQuality,
@@ -205,8 +208,9 @@ public final class PdfImageOptimizer {
     }
 
     /**
-     * Full image pass with an explicit JPEG scan mode. Quality-only re-encoding stays off: only
-     * images that are actually downsampled are rewritten.
+     * Full image pass with an explicit JPEG scan mode. Quality-only re-encoding of existing
+     * JPEGs stays off; only downsampled images (and clear-win non-JPEG conversions, see
+     * {@link #optimize(PdfDocument, int, int, int, boolean)}) are rewritten.
      *
      * @param jpegProgressive write progressive JPEG instead of baseline
      */
@@ -219,10 +223,12 @@ public final class PdfImageOptimizer {
     /**
      * Full image pass with explicit control over quality-only re-encoding.
      *
-     * <p>When {@code allowQualityOnly} is {@code false} an image that is at or below every resize
-     * threshold is left byte-for-byte untouched, even when {@code jpegQuality} is positive. Set it
-     * to {@code true} to also re-encode large enough JPEGs (and, with
-     * {@code convertPngToJpeg}, non-JPEG images) in place.
+     * <p>When {@code allowQualityOnly} is {@code false} an existing JPEG at or below every resize
+     * threshold is left byte-for-byte untouched, even when {@code jpegQuality} is positive; a
+     * second lossy encode would compound loss for a marginal gain. Set it to {@code true} to also
+     * re-encode large enough JPEGs in place. Non-JPEG images are the exception: with
+     * {@code convertPngToJpeg} a first lossy encode is adopted below the resize threshold when
+     * the JPEG is at most half the current stream (a clear win), regardless of this flag.
      *
      * @param allowQualityOnly permit lossy re-encoding without downsampling
      */
@@ -356,9 +362,17 @@ public final class PdfImageOptimizer {
         boolean jpegOriginal = isJpegOriginal(imgObj);
         long rawLength = rawLength(imgObj);
         boolean wantJpeg = jpegQuality > 0 && (jpegOriginal || convertPngToJpeg);
-        // Below the resize threshold a JPEG is only re-encoded when it is large enough
-        // for the saving to matter; resized images always go through the encoder.
-        boolean qualityOnly = allowQualityOnly && rawLength >= MIN_REENCODE_BYTES;
+        // Below the resize threshold an existing JPEG is re-encoded only on explicit opt-in
+        // (allowQualityOnly) and only when large enough for the saving to matter: a second
+        // lossy encode compounds loss. A first lossy encode of a lossless Flate/unfiltered
+        // stream is different -- a photographic stream can shrink several-fold as JPEG even
+        // without resizing -- so with convertPngToJpeg it is eligible too, but only adopted
+        // on a clear win (see adoptJpeg). Already-efficient lossless streams (screenshots)
+        // fail that test and stay intact. Resized images always go through the encoder.
+        boolean explicitQualityOnly = allowQualityOnly && rawLength >= MIN_REENCODE_BYTES;
+        boolean convertQualityOnly = !jpegOriginal && convertPngToJpeg
+                && rawLength >= MIN_REENCODE_BYTES;
+        boolean qualityOnly = explicitQualityOnly || convertQualityOnly;
         if (!resize && !(wantJpeg && qualityOnly)) return false;
 
         // Skip anything that cannot round-trip safely through a PDFium bitmap:
@@ -387,7 +401,7 @@ public final class PdfImageOptimizer {
 
         if (reencode) {
             byte[] jpeg = encodeJpeg(result, jpegQuality, jpegProgressive);
-            if (jpeg != null && adoptJpeg(jpeg.length, rawLength, resize)
+            if (jpeg != null && adoptJpeg(jpeg.length, rawLength, resize, explicitQualityOnly)
                     && embedJpegInline(imgObj, jpeg)) {
                 return true;
             }
@@ -417,12 +431,16 @@ public final class PdfImageOptimizer {
     }
 
     // A resize is adopted whenever the JPEG is smaller than the original stream: the
-    // pixel count itself already dropped. Without a resize the encoder must save at
+    // pixel count itself already dropped. Without a resize and without explicit opt-in
+    // (a first lossy encode of a lossless stream) only a clear win counts: the JPEG must
+    // be at most half the current stream. With explicit opt-in the encoder must save at
     // least 5% (and 512 bytes) to justify re-encoding an existing JPEG.
-    private static boolean adoptJpeg(long newLength, long rawLength, boolean resized) {
+    private static boolean adoptJpeg(long newLength, long rawLength, boolean resized,
+                                     boolean explicitQualityOnly) {
         if (newLength <= 0) return false;
         if (rawLength <= 0) return resized;
         if (resized) return newLength < rawLength;
+        if (!explicitQualityOnly) return newLength * 2 <= rawLength;
         return newLength + 512 < rawLength && newLength * 100 < rawLength * 95;
     }
 
