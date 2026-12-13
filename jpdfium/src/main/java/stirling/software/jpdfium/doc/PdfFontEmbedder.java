@@ -35,6 +35,7 @@ import org.tukaani.xz.XZInputStream;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.fonts.FontNormalizer;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 /**
@@ -55,6 +56,11 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * CID fonts and legacy non-ASCII font names without {@code /ToUnicode} are reported instead
  * of substituted because their original code-to-glyph mapping cannot be preserved. A styled
  * request without a matching style stays unresolved instead of using the regular face.
+ * Variable fonts follow the same rule through their {@code fvar} named instances: the
+ * instance at the axis defaults resolves (subsetting carries the program at its defaults),
+ * while a non-default named instance is reported unresolved with its coordinates, because
+ * the subsetter cannot pin variation coordinates and would otherwise embed the default
+ * outlines under the requested style name.
  *
  * A font without a descriptor or {@code /Widths} gains them from the program, and the
  * subtype follows the program's outlines with the code-to-glyph mapping pinned by an explicit
@@ -171,8 +177,21 @@ public final class PdfFontEmbedder {
                             : System.getenv("LOCALAPPDATA") + "\\Microsoft\\Windows\\Fonts")
             .filter(Objects::nonNull).map(Path::of).toList();
     private static final int MAX_INDEXES = 16;
-    /** An index together with the bundled face set it was built from. */
-    private record CachedIndex(Map<String, Face> bundled, Map<String, Face> faces) {}
+    /**
+     * An index together with the bundled face set it was built from. {@code variableInstances}
+     * holds the synthesized {@code Family-Instance} keys of {@code fvar} named instances that
+     * are not at the axis defaults, keyed the same way as {@code faces}; {@code variableReasons}
+     * carries the matching-coordinate explanation for {@link #diagnose}.
+     */
+    private record CachedIndex(
+            Map<String, Face> bundled,
+            Map<String, Face> faces,
+            Map<String, Face> variableInstances,
+            Map<String, String> variableReasons) {
+        CachedIndex(Map<String, Face> bundled, Map<String, Face> faces) {
+            this(bundled, faces, Map.of(), Map.of());
+        }
+    }
 
     private static final Map<List<Path>, CachedIndex> INDEXES =
             Collections.synchronizedMap(
@@ -257,7 +276,8 @@ public final class PdfFontEmbedder {
             substitutable.merge(resource.baseName(), safeToSubstitute(resource), Boolean::logicalAnd);
         }
         List<String> missing = List.copyOf(names);
-        Map<String, Face> index = indexFor(fontDirs);
+        CachedIndex cachedIndex = indexFor(fontDirs);
+        Map<String, Face> index = cachedIndex.faces();
         Map<String, byte[]> found = new LinkedHashMap<>();
         Map<Face, byte[]> programs = new HashMap<>();
         List<FontStatus> statuses = new ArrayList<>(missing.size());
@@ -270,10 +290,16 @@ public final class PdfFontEmbedder {
             Face face = resolve(index, name);
             if (face == null) {
                 Face restricted = restricted(index, name);
-                statuses.add(restricted == null
+                if (restricted != null) {
+                    statuses.add(new FontStatus(name, source(restricted), restricted.fsType(), false,
+                            "embedding restricted by fsType " + restricted.fsType()));
+                    continue;
+                }
+                Face variable = variableInstance(cachedIndex, name);
+                statuses.add(variable == null
                         ? new FontStatus(name, "", -1, false, "no matching font")
-                        : new FontStatus(name, source(restricted), restricted.fsType(), false,
-                                "embedding restricted by fsType " + restricted.fsType()));
+                        : new FontStatus(name, source(variable), variable.fsType(), false,
+                                variableReason(cachedIndex, name)));
                 continue;
             }
             byte[] data = programs.get(face);
@@ -341,28 +367,47 @@ public final class PdfFontEmbedder {
      * or the given directories, without rewriting a document.
      */
     public static FontStatus diagnose(String baseName, Path... fontDirs) {
-        Map<String, Face> index = indexFor(fontDirs);
+        CachedIndex cachedIndex = indexFor(fontDirs);
+        Map<String, Face> index = cachedIndex.faces();
         Face face = resolve(index, baseName);
         if (face != null) {
             return new FontStatus(baseName, source(face), face.fsType(), true, "available");
         }
         Face restricted = restricted(index, baseName);
-        return restricted == null
+        if (restricted != null) {
+            return new FontStatus(baseName, source(restricted), restricted.fsType(), false,
+                    "embedding restricted by fsType " + restricted.fsType());
+        }
+        Face variable = variableInstance(cachedIndex, baseName);
+        return variable == null
                 ? new FontStatus(baseName, "", -1, false, "no matching font")
-                : new FontStatus(baseName, source(restricted), restricted.fsType(), false,
-                        "embedding restricted by fsType " + restricted.fsType());
+                : new FontStatus(baseName, source(variable), variable.fsType(), false,
+                        variableReason(cachedIndex, baseName));
     }
 
-    private static Map<String, Face> indexFor(Path... fontDirs) {
+    /** Face of a non-default {@code fvar} named instance for this name, if one was indexed. */
+    private static Face variableInstance(CachedIndex index, String name) {
+        Face face = index.variableInstances().get(exactKey(name));
+        if (face == null) face = index.variableInstances().get(key(name));
+        return face;
+    }
+
+    private static String variableReason(CachedIndex index, String name) {
+        String reason = index.variableReasons().get(exactKey(name));
+        if (reason == null) reason = index.variableReasons().get(key(name));
+        return reason == null ? "variable font named instance is not the default instance" : reason;
+    }
+
+    private static CachedIndex indexFor(Path... fontDirs) {
         // Empty selects the default index so bundled faces win over system fonts.
         List<Path> dirs = fontDirs.length == 0 ? List.of() : List.of(fontDirs);
         // Rebuild when the bundled pack appears later, e.g. from another thread's loader.
         Map<String, Face> bundled = bundledFaces();
         CachedIndex cached = INDEXES.get(dirs);
-        if (cached != null && cached.bundled() == bundled) return cached.faces();
-        Map<String, Face> faces = index(dirs, bundled);
-        INDEXES.put(dirs, new CachedIndex(bundled, faces));
-        return faces;
+        if (cached != null && cached.bundled() == bundled) return cached;
+        CachedIndex built = index(dirs, bundled);
+        INDEXES.put(dirs, built);
+        return built;
     }
 
     private static String source(Face face) {
@@ -396,7 +441,7 @@ public final class PdfFontEmbedder {
 
     private static Map<String, byte[]> programsFor(List<String> missing, Path... fontDirs)
             throws IOException {
-        Map<String, Face> index = indexFor(fontDirs);
+        Map<String, Face> index = indexFor(fontDirs).faces();
         Map<String, byte[]> found = new LinkedHashMap<>();
         Map<Face, byte[]> programs = new HashMap<>();
         for (String name : missing) {
@@ -577,9 +622,11 @@ public final class PdfFontEmbedder {
         return best;
     }
 
-    private static Map<String, Face> index(List<Path> dirs, Map<String, Face> bundled) {
+    private static CachedIndex index(List<Path> dirs, Map<String, Face> bundled) {
         boolean bundledFirst = dirs.isEmpty();
         Map<String, Face> index = new HashMap<>();
+        Map<String, Face> variableInstances = new HashMap<>();
+        Map<String, String> variableReasons = new HashMap<>();
         if (bundledFirst) index.putAll(bundled);
         for (Path dir : bundledFirst ? SYSTEM_FONT_DIRS : dirs) {
             if (!Files.isDirectory(dir)) continue;
@@ -611,10 +658,12 @@ public final class PdfFontEmbedder {
                         });
             } catch (IOException | RuntimeException ignored) {
             }
-            for (Path file : files.stream().sorted().toList()) indexFile(file, index);
+            for (Path file : files.stream().sorted().toList()) {
+                indexFile(file, index, variableInstances, variableReasons);
+            }
         }
         if (!bundledFirst) bundled.forEach(index::putIfAbsent);
-        return index;
+        return new CachedIndex(bundled, index, variableInstances, variableReasons);
     }
 
     /** One {@code manifest.tsv} row; {@code fsType} is -1 when the column is absent or malformed. */
@@ -727,7 +776,11 @@ public final class PdfFontEmbedder {
         return loader != null && loader.get() != null;
     }
 
-    private static void indexFile(Path path, Map<String, Face> index) {
+    private static void indexFile(
+            Path path,
+            Map<String, Face> index,
+            Map<String, Face> variableInstances,
+            Map<String, String> variableReasons) {
         try (FileChannel channel = FileChannel.open(path)) {
             BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
             long size = attrs.size();
@@ -748,21 +801,91 @@ public final class PdfFontEmbedder {
                 // for a program substitution that must keep outlines, but the face stays in
                 // the index so diagnose() can say why it was rejected.
                 boolean embeddable = (fsType & 0xF) != 2 && (fsType & 0x0200) == 0;
+                Face candidate = new Face(
+                        path,
+                        null,
+                        collection ? offset : -1,
+                        size,
+                        mtime,
+                        embeddable,
+                        fsType);
                 for (String name : names(b, offset)) {
-                    Face candidate = new Face(
-                            path,
-                            null,
-                            collection ? offset : -1,
-                            size,
-                            mtime,
-                            embeddable,
-                            fsType);
                     index.merge(key(name), candidate, PdfFontEmbedder::preferEmbeddable);
                     index.merge(exactKey(name), candidate, PdfFontEmbedder::preferEmbeddable);
                 }
+                indexVariableInstances(
+                        b, offset, candidate, index, variableInstances, variableReasons);
             }
         } catch (IOException | RuntimeException ignored) {
         }
+    }
+
+    /**
+     * Register a variable face under each {@code fvar} named instance as
+     * {@code Family-Instance}: the instance at the axis defaults joins the normal index
+     * (subsetting carries the program at its defaults); any other instance is recorded
+     * separately with its coordinates so {@link #diagnose} can name it instead of
+     * reporting an unrelated "no matching font".
+     */
+    private static void indexVariableInstances(
+            ByteBuffer b,
+            int face,
+            Face candidate,
+            Map<String, Face> index,
+            Map<String, Face> variableInstances,
+            Map<String, String> variableReasons) {
+        FontNormalizer.VariableFontInfo variable = FontNormalizer.variableFontInfo(b, face);
+        if (!variable.isVariable()) return;
+        for (String family : familyNames(b, face)) {
+            for (FontNormalizer.NamedInstance instance : variable.instances()) {
+                if (instance.name().isBlank()) continue;
+                String synthesized = family + "-" + instance.name();
+                if (variable.isDefaultInstance(instance)) {
+                    index.merge(key(synthesized), candidate, PdfFontEmbedder::preferEmbeddable);
+                    index.merge(
+                            exactKey(synthesized), candidate, PdfFontEmbedder::preferEmbeddable);
+                } else {
+                    String reason = "variable font named instance '" + instance.name() + "' "
+                            + instance.coordinates() + " is not the default instance "
+                            + variable.defaultInstance()
+                                    .map(FontNormalizer.NamedInstance::coordinates)
+                                    .orElse(Map.of())
+                            + "; subsetting cannot pin variation coordinates";
+                    variableInstances.putIfAbsent(key(synthesized), candidate);
+                    variableInstances.putIfAbsent(exactKey(synthesized), candidate);
+                    variableReasons.putIfAbsent(key(synthesized), reason);
+                    variableReasons.putIfAbsent(exactKey(synthesized), reason);
+                }
+            }
+        }
+    }
+
+    /** Family names (nameID 1) of one face, English records first. */
+    private static List<String> familyNames(ByteBuffer b, int face) {
+        List<String> families = new ArrayList<>();
+        for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
+            int record = face + 12 + 16 * i;
+            if (b.getInt(record) != 0x6E616D65) continue;
+            int table = b.getInt(record + 8);
+            int strings = table + (b.getShort(table + 4) & 0xFFFF);
+            for (int j = 0, count = b.getShort(table + 2) & 0xFFFF; j < count; j++) {
+                int q = table + 6 + 12 * j;
+                int platform = b.getShort(q) & 0xFFFF;
+                int id = b.getShort(q + 6);
+                int language = b.getShort(q + 4) & 0xFFFF;
+                boolean english = platform == 3 ? language == 0x409 : platform == 1 && language == 0;
+                if (id != 1 || !english) continue;
+                byte[] raw = new byte[b.getShort(q + 8) & 0xFFFF];
+                b.get(strings + (b.getShort(q + 10) & 0xFFFF), raw);
+                String family = new String(
+                        raw,
+                        platform == 1
+                                ? Charset.forName("x-MacRoman")
+                                : StandardCharsets.UTF_16BE);
+                if (!family.isBlank() && !families.contains(family)) families.add(family);
+            }
+        }
+        return families;
     }
 
     private static int fsType(ByteBuffer b, int face) {
