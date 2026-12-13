@@ -31,7 +31,9 @@ import java.util.TreeSet;
  * Enumerates every distinct font referenced by text objects on each page,
  * inside nested form XObjects, and across annotation appearance streams when
  * supported by the loaded native library, reporting the font name, family, weight, flags,
- * embedding status, italic angle, and font data size.
+ * embedding status, italic angle, and font data size. Fonts whose descriptor
+ * claims a bold or italic style that the embedded program does not have are
+ * flagged as synthetic, because a renderer must invent the missing style.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("input.pdf"))) {
@@ -64,8 +66,31 @@ public final class PdfFontAuditor {
             int flags,            // PDF font descriptor flags (ISO 32000-1 table 123)
             int italicAngle,      // Degrees counterclockwise from vertical
             long fontDataSize,    // Size of embedded font data in bytes (0 if not embedded)
-            Set<Integer> pages    // Set of page indices where this font appears
-    ) {}
+            Set<Integer> pages,   // Set of page indices where this font appears
+            // True when the descriptor claims bold (ForceBold flag) but
+            // the embedded program itself is not bold, so a renderer must
+            // synthesize the missing strokes. False when the claim is
+            // absent, the program really is bold, or the program style is
+            // unknown (not embedded, unparseable, or too large).
+            boolean syntheticBold,
+            // Same comparison for italic: descriptor Italic flag or a
+            // non-zero ItalicAngle claimed over an upright program.
+            boolean syntheticItalic
+    ) {
+        /** Creates a font with no synthetic-style verdict; see the canonical constructor. */
+        public FontInfo(
+                String baseName,
+                String familyName,
+                boolean embedded,
+                int weight,
+                int flags,
+                int italicAngle,
+                long fontDataSize,
+                Set<Integer> pages) {
+            this(baseName, familyName, embedded, weight, flags, italicAngle,
+                    fontDataSize, pages, false, false);
+        }
+    }
 
     /** Font descriptor flag constants (ISO 32000-1:2008 table 123). */
     public static final int FLAG_FIXED_PITCH   = 1;
@@ -87,7 +112,16 @@ public final class PdfFontAuditor {
             int totalFontCount,
             int embeddedCount,
             int nonEmbeddedCount
-    ) {}
+    ) {
+        /** Fonts whose descriptor claims a style the embedded program lacks. */
+        public List<FontInfo> syntheticFonts() {
+            List<FontInfo> result = new ArrayList<>();
+            for (FontInfo font : fonts) {
+                if (font.syntheticBold() || font.syntheticItalic()) result.add(font);
+            }
+            return Collections.unmodifiableList(result);
+        }
+    }
 
     /**
      * One font dictionary as stored in the PDF, independent of whether any page draws with it.
@@ -226,6 +260,8 @@ public final class PdfFontAuditor {
             if (existing != null) {
                 existing.pages.addAll(fb.pages);
                 existing.embedded = existing.embedded && fb.embedded;
+                existing.syntheticBold |= fb.syntheticBold;
+                existing.syntheticItalic |= fb.syntheticItalic;
             } else {
                 merged.put(fb.baseName, fb);
             }
@@ -438,7 +474,9 @@ public final class PdfFontAuditor {
                     page.flags(),
                     page.italicAngle(),
                     page.fontDataSize(),
-                    usedPages);
+                    usedPages,
+                    page.syntheticBold(),
+                    page.syntheticItalic());
         }
     }
 
@@ -482,6 +520,9 @@ public final class PdfFontAuditor {
                 fb.flags = getFontFlags(font);
                 fb.italicAngle = getFontItalicAngle(font);
                 fb.fontDataSize = getFontDataSize(font);
+                boolean[] synthetic = syntheticStyles(font, fb);
+                fb.syntheticBold = synthetic[0];
+                fb.syntheticItalic = synthetic[1];
                 fb.pages = new TreeSet<>();
                 fontMap.put(key, fb);
             }
@@ -598,6 +639,48 @@ public final class PdfFontAuditor {
         }
     }
 
+    /** Programs larger than this are not copied into the heap for style checks. */
+    private static final long MAX_PROGRAM_BYTES_FOR_STYLE = 32L << 20;
+
+    /**
+     * Compares the descriptor claims already collected on {@code fb} against
+     * the embedded program. The program bytes are only fetched when a style
+     * is claimed, so auditing documents full of regular fonts stays cheap.
+     */
+    private static boolean[] syntheticStyles(MemorySegment font, FontBuilder fb) {
+        boolean[] none = {false, false};
+        if (!fb.embedded || fb.fontDataSize <= 0
+                || fb.fontDataSize > MAX_PROGRAM_BYTES_FOR_STYLE) {
+            return none;
+        }
+        boolean boldClaimed = FontProgramStyle.claimsBold(fb.flags);
+        boolean italicClaimed = FontProgramStyle.claimsItalic(fb.flags, fb.italicAngle);
+        if (!boldClaimed && !italicClaimed) return none;
+        byte[] program = getFontData(font, fb.fontDataSize);
+        if (program == null) return none;
+        FontProgramStyle.Style style = FontProgramStyle.fromProgram(program);
+        return new boolean[] {
+            boldClaimed && style.boldKnown() && !style.bold(),
+            italicClaimed && style.italicKnown() && !style.italic()
+        };
+    }
+
+    private static byte[] getFontData(MemorySegment font, long size) {
+        if (size <= 0 || size > MAX_PROGRAM_BYTES_FOR_STYLE) return null;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buffer = arena.allocate(size);
+            MemorySegment outBuflen = arena.allocate(ValueLayout.JAVA_LONG);
+            int ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(
+                    font, buffer, size, outBuflen);
+            if (ok == 0) return null;
+            long written = outBuflen.get(ValueLayout.JAVA_LONG, 0);
+            long length = written > 0 && written <= size ? written : size;
+            return buffer.asSlice(0, length).toArray(ValueLayout.JAVA_BYTE);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static final class FontBuilder {
         String baseName;
         String familyName;
@@ -606,11 +689,14 @@ public final class PdfFontAuditor {
         int flags;
         int italicAngle;
         long fontDataSize;
+        boolean syntheticBold;
+        boolean syntheticItalic;
         Set<Integer> pages;
 
         FontInfo build() {
             return new FontInfo(baseName, familyName, embedded, weight, flags,
-                    italicAngle, fontDataSize, Collections.unmodifiableSet(pages));
+                    italicAngle, fontDataSize, Collections.unmodifiableSet(pages),
+                    syntheticBold, syntheticItalic);
         }
     }
 }
