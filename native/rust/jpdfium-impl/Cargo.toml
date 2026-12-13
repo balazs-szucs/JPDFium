@@ -43,6 +43,9 @@ jbig2enc-rust = { version = "0.6.0", default-features = false, features = ["enco
 # bridge uses (unlike the PDF-oriented `subsetter` crate, which renumbers).
 harfrust = "0.16.2"
 read-fonts = "0.47.0"
+# Direct dependency (already transitive via usvg/fontdb) for the SVG font
+# fallback selector's cmap lookups in lib.rs.
+skrifa = "0.50"
 skera = { version = "0.10.0", default-features = false }
 
 [dev-dependencies]

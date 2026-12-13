@@ -108,6 +108,101 @@ fn system_fontdb() -> std::sync::Arc<usvg::fontdb::Database> {
     .clone()
 }
 
+/// Glyph ID for `c` in the face `id`, via the face cmap (None = unmapped).
+fn face_glyph_id(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, c: char) -> Option<u32> {
+    db.with_face_data(id, |data, face_index| {
+        let font = skrifa::FontRef::from_index(data, face_index).ok()?;
+        skrifa::charmap::Charmap::new(&font)
+            .map(c)
+            .map(|glyph| glyph.to_u32())
+    })
+    .flatten()
+}
+
+/// Whether `face` supplies a real glyph for `c`, as opposed to cmap-mapping
+/// the codepoint to its generic placeholder glyph. macOS's `.LastResort`
+/// face maps every codepoint (including 'A') to one boxed-'?' glyph, and
+/// usvg's default fallback selector takes the first covering face in
+/// database order — normally `.LastResort` — whose shaping then matches
+/// every glyph, so usvg replaces the whole text run with placeholder boxes.
+fn face_has_real_glyph(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, c: char) -> bool {
+    let Some(gid) = face_glyph_id(db, id, c) else {
+        return false;
+    };
+    if gid == 0 {
+        return false;
+    }
+    // Same nonzero glyph as a definitely-unassigned/replacement codepoint
+    // means this face does not really cover `c`.
+    for probe in ['\u{E000}', '\u{FFFD}'] {
+        if let Some(placeholder) = face_glyph_id(db, id, probe) {
+            if placeholder != 0 && placeholder == gid {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Fallback font for a character the primary font cannot render: the
+/// real-glyph face closest to the primary face in style, weight and stretch
+/// (database order breaks ties). Returns None when no face really covers
+/// the character, leaving usvg to render its .notdef glyph.
+fn svg_fallback_font_id(
+    c: char,
+    used_fonts: &[usvg::fontdb::ID],
+    db: &usvg::fontdb::Database,
+) -> Option<usvg::fontdb::ID> {
+    let base = db.face(*used_fonts.first()?)?;
+    let mut best: Option<(i64, usvg::fontdb::ID)> = None;
+    for face in db.faces() {
+        if used_fonts.contains(&face.id) {
+            continue;
+        }
+        // Belt and braces alongside the placeholder-glyph test: never
+        // select a platform last-resort face as a fallback.
+        if face
+            .families
+            .iter()
+            .any(|(name, _)| name == ".LastResort" || name == "LastResort")
+        {
+            continue;
+        }
+        if !face_has_real_glyph(db, face.id, c) {
+            continue;
+        }
+        let style_penalty: i64 = if face.style == base.style { 0 } else { 1000 };
+        let weight_penalty = (face.weight.0 as i64 - base.weight.0 as i64).abs();
+        let stretch_penalty = (face.stretch as i32 - base.stretch as i32).abs() as i64 * 10;
+        let score = style_penalty + weight_penalty + stretch_penalty;
+        if best.map(|(s, _)| score < s).unwrap_or(true) {
+            best = Some((score, face.id));
+            if score == 0 {
+                // Cannot do better; database order already broke the tie.
+                break;
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// usvg options for untrusted SVG: inline `data:` images only (the string
+/// resolver must never read host files), the shared system font database,
+/// and the placeholder-aware per-character fallback selector above.
+fn svg_options(fontdb: std::sync::Arc<usvg::fontdb::Database>) -> usvg::Options<'static> {
+    let mut options = usvg::Options {
+        fontdb,
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    options.font_resolver.select_fallback =
+        Box::new(|c, used_fonts, db| svg_fallback_font_id(c, used_fonts, db));
+    options
+}
+
 /// Compress a PDF using lopdf + zopfli for superior FlateDecode streams.
 ///
 /// Pipeline:
@@ -762,14 +857,7 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     // usvg's default font database is empty, so <text> in an SVG would parse
     // but rasterize with no fonts at all. Load the system fonts once (shared,
     // read-only) instead of per conversion.
-    let options = usvg::Options {
-        fontdb: system_fontdb(),
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..usvg::Options::default()
-    };
+    let options = svg_options(system_fontdb());
     let tree = match usvg::Tree::from_data(data, &options) {
         Ok(tree) => tree,
         Err(_) => return JPDFIUM_ERR_GENERIC,
@@ -1838,6 +1926,119 @@ mod shaping_tests {
             checked_shape(Ok(()), &buffer),
             Err(JPDFIUM_ERR_NATIVE),
             "partial glyph output must not be published"
+        );
+    }
+}
+
+#[cfg(test)]
+mod svg_fallback_tests {
+    use super::*;
+
+    fn query_family(db: &usvg::fontdb::Database, family: &str) -> Option<usvg::fontdb::ID> {
+        db.query(&usvg::fontdb::Query {
+            families: &[usvg::fontdb::Family::Name(family)],
+            weight: usvg::fontdb::Weight(400),
+            stretch: usvg::fontdb::Stretch::Normal,
+            style: usvg::fontdb::Style::Normal,
+        })
+    }
+
+    fn render_svg(svg: &str) -> Vec<u8> {
+        let mut out_ptr: *mut u8 = std::ptr::null_mut();
+        let mut out_len: i64 = 0;
+        let mut out_w: i32 = 0;
+        let mut out_h: i32 = 0;
+        let rc = unsafe {
+            jpdfium_rust_svg_to_rgba(
+                svg.as_ptr(),
+                svg.len(),
+                0,
+                0,
+                &mut out_ptr,
+                &mut out_len,
+                &mut out_w,
+                &mut out_h,
+            )
+        };
+        assert_eq!(rc, JPDFIUM_OK, "svg rasterize failed");
+        assert!(!out_ptr.is_null() && out_len > 0);
+        let pixels = unsafe { slice::from_raw_parts(out_ptr, out_len as usize) }.to_vec();
+        unsafe { jpdfium_rust_free(out_ptr) };
+        pixels
+    }
+
+    fn text_svg(family: &str, text: &str) -> String {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"100\">\
+             <text x=\"10\" y=\"64\" font-size=\"48\" font-family=\"{family}\">{text}</text></svg>"
+        )
+    }
+
+    /// The fallback selector must return a face with a real glyph for the
+    /// character, never a placeholder face that cmap-maps everything to one
+    /// boxed glyph (macOS ".LastResort"). Skips when the host has no Arial
+    /// or no emoji-capable face, where the assertion would be vacuous.
+    #[test]
+    fn fallback_selector_skips_placeholder_faces() {
+        let db = system_fontdb();
+        let Some(base) = query_family(&db, "Arial") else {
+            return;
+        };
+        if face_has_real_glyph(&db, base, '\u{1F600}') {
+            return; // Primary face covers it; no fallback needed.
+        }
+        if !db
+            .faces()
+            .any(|f| face_has_real_glyph(&db, f.id, '\u{1F600}'))
+        {
+            return;
+        }
+        let picked = svg_fallback_font_id('\u{1F600}', &[base], &db)
+            .expect("an emoji-capable face exists in the database");
+        assert!(face_has_real_glyph(&db, picked, '\u{1F600}'));
+        let face = db.face(picked).expect("picked face info");
+        assert!(
+            !face
+                .families
+                .iter()
+                .any(|(name, _)| name == ".LastResort" || name == "LastResort"),
+            "fallback must not select a last-resort placeholder face"
+        );
+
+        // Same contract for a CJK character the primary font lacks.
+        if !face_has_real_glyph(&db, base, '\u{6F22}')
+            && db
+                .faces()
+                .any(|f| face_has_real_glyph(&db, f.id, '\u{6F22}'))
+        {
+            let picked = svg_fallback_font_id('\u{6F22}', &[base], &db)
+                .expect("a CJK-capable face exists in the database");
+            assert!(face_has_real_glyph(&db, picked, '\u{6F22}'));
+        }
+    }
+
+    /// Regression: `A<emoji>A` in a Latin-only primary font rendered as
+    /// three placeholder boxes — the whole run was replaced by the
+    /// placeholder face. The emoji run must now differ from an
+    /// unassigned-codepoint run, which still renders placeholders.
+    #[test]
+    fn mixed_emoji_run_is_not_replaced_by_placeholder_glyphs() {
+        let db = system_fontdb();
+        let Some(base) = query_family(&db, "Arial") else {
+            return;
+        };
+        if face_has_real_glyph(&db, base, '\u{1F600}')
+            || !db
+                .faces()
+                .any(|f| face_has_real_glyph(&db, f.id, '\u{1F600}'))
+        {
+            return;
+        }
+        let emoji = render_svg(&text_svg("Arial", "A\u{1F600}A"));
+        let unassigned = render_svg(&text_svg("Arial", "A\u{E000}A"));
+        assert_ne!(
+            emoji, unassigned,
+            "mixed emoji run collapsed to placeholder glyphs"
         );
     }
 }

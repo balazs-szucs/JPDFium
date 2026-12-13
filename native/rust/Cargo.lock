@@ -549,6 +549,7 @@ dependencies = [
  "read-fonts 0.47.0",
  "resvg",
  "skera",
+ "skrifa 0.50.0",
  "tiny-skia",
  "usvg",
  "zopfli",
