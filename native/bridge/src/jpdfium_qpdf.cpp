@@ -2315,6 +2315,38 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             if (object.isStream() && (subtypeName.isNameAndEquals("/Form") ||
                                       dict.hasKey("/BBox") || dict.hasKey("/PatternType")))
                 contents.push_back(object);
+            // Type 3 CharProcs are content streams that paint with the Type 3
+            // font's resources, but carry no /BBox, /Subtype or /PatternType
+            // of their own, so the heuristic above misses them. Collect them
+            // by role, or glyphs drawn only from a CharProc look undrawn to
+            // the CID remap guard (and to any drawn-glyph subsetting).
+            if (subtypeName.isNameAndEquals("/Type3")) {
+                auto procs = dict.getKey("/CharProcs");
+                if (procs.isDictionary())
+                    for (auto const& item : procs.getDictAsMap())
+                        if (item.second.isStream()) contents.push_back(item.second);
+            }
+            // Same reasoning for annotation appearance streams: /AP values are
+            // form streams (possibly nested state dictionaries) that paint
+            // text, and a stream lacking /BBox and /Subtype would be missed.
+            if (dict.hasKey("/AP")) {
+                std::vector<QPDFObjectHandle> pending{dict.getKey("/AP")};
+                std::set<QPDFObjGen> seenAppearance;
+                while (!pending.empty()) {
+                    auto appearance = pending.back();
+                    pending.pop_back();
+                    if (appearance.isStream()) {
+                        contents.push_back(appearance);
+                        continue;
+                    }
+                    if (!appearance.isDictionary()) continue;
+                    if (appearance.isIndirect() &&
+                        !seenAppearance.insert(appearance.getObjGen()).second)
+                        continue;
+                    for (auto const& item : appearance.getDictAsMap())
+                        pending.push_back(item.second);
+                }
+            }
             bool cidDescendant =
                 subtypeName.isName() && (subtypeName.getName() == "/CIDFontType0" ||
                                          subtypeName.getName() == "/CIDFontType2");
