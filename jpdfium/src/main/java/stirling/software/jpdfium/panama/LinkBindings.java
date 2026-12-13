@@ -25,6 +25,10 @@ public final class LinkBindings {
         return Symbols.downcallCritical(name, desc);
     }
 
+    private static MethodHandle downcallOptional(String name, FunctionDescriptor desc) {
+        return Symbols.downcallOptional(name, desc);
+    }
+
     public static final MethodHandle FPDFLink_GetLinkAtPoint = downcallCritical("FPDFLink_GetLinkAtPoint",
             FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE));
 
@@ -39,4 +43,8 @@ public final class LinkBindings {
 
     public static final MethodHandle FPDFLink_GetAnnotRect = downcall("FPDFLink_GetAnnotRect",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+
+    /** Optional: the returned annotation handle is caller-owned and must be closed. */
+    public static final MethodHandle FPDFLink_GetAnnot = downcallOptional("FPDFLink_GetAnnot",
+            FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));
 }

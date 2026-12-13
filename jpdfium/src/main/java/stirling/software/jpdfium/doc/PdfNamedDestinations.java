@@ -1,7 +1,6 @@
 package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.panama.NativeRuntime;
-import stirling.software.jpdfium.panama.ActionBindings;
 import stirling.software.jpdfium.panama.DocBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 
@@ -58,32 +57,7 @@ public final class PdfNamedDestinations {
                 if (dest.equals(MemorySegment.NULL)) continue;
 
                 String name = FfmHelper.fromWideString(nameBuf, bufLen);
-
-                int pageIndex;
-                try {
-                    pageIndex = (int) ActionBindings.FPDFDest_GetDestPageIndex.invokeExact(rawDoc, dest);
-                } catch (Throwable t) {
-                    NativeRuntime.rethrowFatal(t);
-                    pageIndex = -1;
-                }
-
-                float x = 0;
-                float y = 0;
-                float zoom = 0;
-                ViewType viewType = ViewType.UNKNOWN;
-
-                try {
-                    MemorySegment numParams = arena.allocate(ValueLayout.JAVA_LONG);
-                    MemorySegment params = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
-                    long viewCode = (long) ActionBindings.FPDFDest_GetView.invokeExact(dest, numParams, params);
-                    viewType = ViewType.fromCode(viewCode);
-                    long np = numParams.get(ValueLayout.JAVA_LONG, 0);
-                    if (np >= 1) x = params.getAtIndex(ValueLayout.JAVA_FLOAT, 0);
-                    if (np >= 2) y = params.getAtIndex(ValueLayout.JAVA_FLOAT, 1);
-                    if (np >= 3) zoom = params.getAtIndex(ValueLayout.JAVA_FLOAT, 2);
-                } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
-
-                result.add(new NamedDestination(name, pageIndex, x, y, zoom, viewType));
+                result.add(toNamedDestination(rawDoc, dest, name));
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
             }
@@ -104,33 +78,24 @@ public final class PdfNamedDestinations {
             MemorySegment dest = (MemorySegment) DocBindings.FPDF_GetNamedDestByName.invokeExact(rawDoc, nameSeg);
             if (dest.equals(MemorySegment.NULL)) return null;
 
-            int pageIndex;
-            try {
-                pageIndex = (int) ActionBindings.FPDFDest_GetDestPageIndex.invokeExact(rawDoc, dest);
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                pageIndex = -1;
-            }
-
-            float x = 0;
-            float y = 0;
-            float zoom = 0;
-            ViewType viewType = ViewType.UNKNOWN;
-            try {
-                MemorySegment numParams = arena.allocate(ValueLayout.JAVA_LONG);
-                MemorySegment params = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
-                long viewCode = (long) ActionBindings.FPDFDest_GetView.invokeExact(dest, numParams, params);
-                viewType = ViewType.fromCode(viewCode);
-                long np = numParams.get(ValueLayout.JAVA_LONG, 0);
-                if (np >= 1) x = params.getAtIndex(ValueLayout.JAVA_FLOAT, 0);
-                if (np >= 2) y = params.getAtIndex(ValueLayout.JAVA_FLOAT, 1);
-                if (np >= 3) zoom = params.getAtIndex(ValueLayout.JAVA_FLOAT, 2);
-            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
-
-            return new NamedDestination(name, pageIndex, x, y, zoom, viewType);
+            return toNamedDestination(rawDoc, dest, name);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return null;
         }
+    }
+
+    private static NamedDestination toNamedDestination(MemorySegment rawDoc, MemorySegment dest, String name) {
+        PdfDestination resolved;
+        try {
+            resolved = PdfDestinationResolver.read(rawDoc, dest);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            resolved = new PdfDestination(-1, ViewType.UNKNOWN, List.of());
+        }
+        float x = resolved.x().orElse(0f);
+        float y = resolved.y().orElse(0f);
+        float zoom = resolved.zoom().orElse(0f);
+        return new NamedDestination(name, resolved.pageIndex(), x, y, zoom, resolved.viewType(), resolved.params());
     }
 }

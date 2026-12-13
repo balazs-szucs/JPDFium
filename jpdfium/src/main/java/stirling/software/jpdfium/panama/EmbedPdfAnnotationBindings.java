@@ -348,4 +348,8 @@ public final class EmbedPdfAnnotationBindings {
     /** Get page object number from destination handle. */
     public static final MethodHandle EPDFDest_GetPageObjectNumber = downcallOptional("EPDFDest_GetPageObjectNumber",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    /** Bitmask of destination view parameters spelled null in the file (bit i = parameter i). */
+    public static final MethodHandle EPDFDest_GetViewNullParams = downcallOptional("EPDFDest_GetViewNullParams",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
 }

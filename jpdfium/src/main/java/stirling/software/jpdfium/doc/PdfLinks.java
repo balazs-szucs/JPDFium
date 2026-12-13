@@ -64,7 +64,7 @@ public final class PdfLinks {
                 MemorySegment link = linkSeg.get(ValueLayout.ADDRESS, 0);
                 if (link.equals(MemorySegment.NULL)) break;
 
-                result.add(toLinkRecord(doc, link));
+                result.add(toLinkRecord(doc, page, link));
             }
         }
         return Collections.unmodifiableList(result);
@@ -86,31 +86,20 @@ public final class PdfLinks {
         } catch (Throwable t) { throw new JPDFiumException("FPDFLink_GetLinkAtPoint failed", t); }
 
         if (link.equals(MemorySegment.NULL)) return Optional.empty();
-        return Optional.of(toLinkRecord(doc, link));
+        return Optional.of(toLinkRecord(doc, page, link));
     }
 
-    private static PdfLink toLinkRecord(MemorySegment doc, MemorySegment link) {
+    private static PdfLink toLinkRecord(MemorySegment doc, MemorySegment page, MemorySegment link) {
         Rect rect = getLinkRect(link);
         ActionType actionType = ActionType.UNSUPPORTED;
         int pageIndex = -1;
         Optional<String> uri = Optional.empty();
+        Optional<String> filePath = Optional.empty();
+        Optional<PdfDestination> destination = Optional.empty();
+        Optional<String> namedDestination = Optional.empty();
 
-        MemorySegment dest;
-        try {
-            dest = (MemorySegment) LinkBindings.FPDFLink_GetDest.invokeExact(doc, link);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
-
-        if (!dest.equals(MemorySegment.NULL)) {
-            actionType = ActionType.GOTO;
-            try {
-                pageIndex = (int) ActionBindings.FPDFDest_GetDestPageIndex.invokeExact(doc, dest);
-            } catch (Throwable t) { throw new JPDFiumException(t); }
-        }
-
-        MemorySegment action;
-        try {
-            action = (MemorySegment) LinkBindings.FPDFLink_GetAction.invokeExact(link);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        MemorySegment dest = getLinkDest(doc, link);
+        MemorySegment action = getLinkAction(link);
 
         if (!action.equals(MemorySegment.NULL)) {
             long type;
@@ -119,22 +108,91 @@ public final class PdfLinks {
             } catch (Throwable t) { throw new JPDFiumException(t); }
             actionType = ActionType.fromCode(type);
 
-            if (actionType == ActionType.URI) {
-                uri = Optional.ofNullable(getUri(doc, action));
-            } else if (actionType == ActionType.GOTO && pageIndex < 0) {
-                MemorySegment actionDest;
-                try {
-                    actionDest = (MemorySegment) ActionBindings.FPDFAction_GetDest.invokeExact(doc, action);
-                } catch (Throwable t) { throw new JPDFiumException(t); }
-                if (!actionDest.equals(MemorySegment.NULL)) {
-                    try {
-                        pageIndex = (int) ActionBindings.FPDFDest_GetDestPageIndex.invokeExact(doc, actionDest);
-                    } catch (Throwable t) { throw new JPDFiumException(t); }
+            switch (actionType) {
+                case URI -> uri = Optional.ofNullable(getUri(doc, action));
+                case LAUNCH, EMBEDDED_GOTO -> filePath = Optional.ofNullable(getFilePath(action));
+                case REMOTE_GOTO -> {
+                    // The remote target file; pageIndex stays -1 because the
+                    // destination page is not in this document. An explicit
+                    // numeric remote destination still resolves through
+                    // PDFium (its pageIndex is the remote page number).
+                    filePath = Optional.ofNullable(getFilePath(action));
+                    MemorySegment actionDest = getActionDest(doc, action);
+                    MemorySegment remoteDest = !actionDest.equals(MemorySegment.NULL) ? actionDest : dest;
+                    if (!remoteDest.equals(MemorySegment.NULL)) {
+                        destination = Optional.of(PdfDestinationResolver.read(doc, remoteDest));
+                    }
+                }
+                case GOTO -> {
+                    // /Dest takes precedence over the action's /D when both
+                    // are present on the annotation.
+                    MemorySegment gotoDest = !dest.equals(MemorySegment.NULL) ? dest : getActionDest(doc, action);
+                    if (!gotoDest.equals(MemorySegment.NULL)) {
+                        destination = Optional.of(PdfDestinationResolver.read(doc, gotoDest));
+                        pageIndex = destination.get().pageIndex();
+                    }
+                }
+                default -> {
+                    if (!dest.equals(MemorySegment.NULL)) {
+                        destination = Optional.of(PdfDestinationResolver.read(doc, dest));
+                        pageIndex = destination.get().pageIndex();
+                    }
                 }
             }
+        } else if (!dest.equals(MemorySegment.NULL)) {
+            actionType = ActionType.GOTO;
+            destination = Optional.of(PdfDestinationResolver.read(doc, dest));
+            pageIndex = destination.get().pageIndex();
         }
 
-        return new PdfLink(rect, pageIndex, uri, actionType);
+        if (actionType == ActionType.GOTO) {
+            namedDestination = namedDestOf(page, link);
+        }
+
+        return new PdfLink(rect, pageIndex, uri, actionType, filePath, destination, namedDestination);
+    }
+
+    private static MemorySegment getLinkDest(MemorySegment doc, MemorySegment link) {
+        try {
+            return (MemorySegment) LinkBindings.FPDFLink_GetDest.invokeExact(doc, link);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+    }
+
+    private static MemorySegment getLinkAction(MemorySegment link) {
+        try {
+            return (MemorySegment) LinkBindings.FPDFLink_GetAction.invokeExact(link);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+    }
+
+    private static MemorySegment getActionDest(MemorySegment doc, MemorySegment action) {
+        try {
+            return (MemorySegment) ActionBindings.FPDFAction_GetDest.invokeExact(doc, action);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+    }
+
+    /**
+     * The name/string of the annotation's {@code /Dest} entry, when it is a
+     * named destination. PDFium returns the string value for both string and
+     * name-object entries; explicit array destinations return empty here.
+     */
+    private static Optional<String> namedDestOf(MemorySegment page, MemorySegment link) {
+        if (page == null || page.equals(MemorySegment.NULL)
+                || LinkBindings.FPDFLink_GetAnnot == null
+                || AnnotationBindings.FPDFPage_CloseAnnot == null) {
+            return Optional.empty();
+        }
+        MemorySegment annot;
+        try {
+            annot = (MemorySegment) LinkBindings.FPDFLink_GetAnnot.invokeExact(page, link);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        if (annot.equals(MemorySegment.NULL)) return Optional.empty();
+        try {
+            return PdfAnnotations.getAnnotStringValue(annot, "Dest");
+        } finally {
+            try {
+                AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot);
+            } catch (Throwable t) { throw new JPDFiumException(t); }
+        }
     }
 
     private static Rect getLinkRect(MemorySegment link) {
@@ -166,6 +224,23 @@ public final class PdfLinks {
             MemorySegment buf = arena.allocate(needed);
             try {
                 long _ = (long) ActionBindings.FPDFAction_GetURIPath.invokeExact(doc, action, buf, needed);
+            } catch (Throwable t) { throw new JPDFiumException(t); }
+            return FfmHelper.fromByteString(buf, needed);
+        }
+    }
+
+    private static String getFilePath(MemorySegment action) {
+        try (Arena arena = Arena.ofConfined()) {
+            long needed;
+            try {
+                needed = (long) ActionBindings.FPDFAction_GetFilePath.invokeExact(action,
+                        MemorySegment.NULL, 0L);
+            } catch (Throwable t) { throw new JPDFiumException(t); }
+            if (needed <= 1) return null;
+
+            MemorySegment buf = arena.allocate(needed);
+            try {
+                long _ = (long) ActionBindings.FPDFAction_GetFilePath.invokeExact(action, buf, needed);
             } catch (Throwable t) { throw new JPDFiumException(t); }
             return FfmHelper.fromByteString(buf, needed);
         }
