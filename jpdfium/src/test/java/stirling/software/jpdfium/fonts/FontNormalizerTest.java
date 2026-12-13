@@ -43,6 +43,7 @@ class FontNormalizerTest {
         assertTrue(fc.hasKerning());
         assertFalse(fc.isSubset());
         assertEquals("Arial", fc.family());
+        assertFalse(fc.variable(), "legacy constructor carries no variation data");
     }
 
     @Test

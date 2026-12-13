@@ -3,6 +3,7 @@ package stirling.software.jpdfium.doc;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.fonts.FontNormalizer;
 import stirling.software.jpdfium.panama.AnnotationBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
@@ -31,7 +32,8 @@ import java.util.TreeSet;
  * Enumerates every distinct font referenced by text objects on each page,
  * inside nested form XObjects, and across annotation appearance streams when
  * supported by the loaded native library, reporting the font name, family, weight, flags,
- * embedding status, italic angle, and font data size.
+ * embedding status, italic angle, font data size, and whether the embedded
+ * program is a variable font.
  *
  * <pre>{@code
  * try (PdfDocument doc = PdfDocument.open(Path.of("input.pdf"))) {
@@ -60,12 +62,24 @@ public final class PdfFontAuditor {
             String baseName,      // PostScript name (e.g. "TimesNewRomanPSMT")
             String familyName,    // Family name (e.g. "Times New Roman")
             boolean embedded,     // true if font data is embedded
-            int weight,           // 400=normal, 700=bold, -1=unknown
+            int weight,           // 400=normal, 700=bold, -1=unknown; for variable fonts
+                                  // this is the default-instance OS/2 weight class
             int flags,            // PDF font descriptor flags (ISO 32000-1 table 123)
             int italicAngle,      // Degrees counterclockwise from vertical
             long fontDataSize,    // Size of embedded font data in bytes (0 if not embedded)
-            Set<Integer> pages    // Set of page indices where this font appears
-    ) {}
+            Set<Integer> pages,   // Set of page indices where this font appears
+            boolean variable      // true if the embedded program is a variable font
+                                  // (SFNT fvar table); false when not embedded,
+                                  // unreadable, or known only from resources
+    ) {
+
+        /** Font information without variation data; {@code variable} is false. */
+        public FontInfo(String baseName, String familyName, boolean embedded, int weight,
+                        int flags, int italicAngle, long fontDataSize, Set<Integer> pages) {
+            this(baseName, familyName, embedded, weight, flags, italicAngle,
+                    fontDataSize, pages, false);
+        }
+    }
 
     /** Font descriptor flag constants (ISO 32000-1:2008 table 123). */
     public static final int FLAG_FIXED_PITCH   = 1;
@@ -226,6 +240,7 @@ public final class PdfFontAuditor {
             if (existing != null) {
                 existing.pages.addAll(fb.pages);
                 existing.embedded = existing.embedded && fb.embedded;
+                existing.variable |= fb.variable;
             } else {
                 merged.put(fb.baseName, fb);
             }
@@ -438,7 +453,8 @@ public final class PdfFontAuditor {
                     page.flags(),
                     page.italicAngle(),
                     page.fontDataSize(),
-                    usedPages);
+                    usedPages,
+                    page.variable());
         }
     }
 
@@ -481,7 +497,9 @@ public final class PdfFontAuditor {
                 fb.weight = getFontWeight(font);
                 fb.flags = getFontFlags(font);
                 fb.italicAngle = getFontItalicAngle(font);
-                fb.fontDataSize = getFontDataSize(font);
+                byte[] fontData = fb.embedded ? getFontData(font) : null;
+                fb.fontDataSize = fontData != null ? fontData.length : getFontDataSize(font);
+                fb.variable = fontData != null && FontNormalizer.isVariableFont(fontData);
                 fb.pages = new TreeSet<>();
                 fontMap.put(key, fb);
             }
@@ -586,6 +604,32 @@ public final class PdfFontAuditor {
         }
     }
 
+    /**
+     * Fetched embedded program bytes, or null when unavailable. Auditing
+     * materializes each distinct embedded program once so variable fonts
+     * (SFNT {@code fvar} presence) can be reported; programs too large to
+     * materialize as a byte array are reported as unreadable.
+     */
+    private static byte[] getFontData(MemorySegment font) {
+        if (PageEditBindings.FPDFFont_GetFontData == null) return null;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outBuflen = arena.allocate(ValueLayout.JAVA_LONG);
+            int ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(
+                    font, MemorySegment.NULL, 0L, outBuflen);
+            if (ok == 0) return null;
+            long len = outBuflen.get(ValueLayout.JAVA_LONG, 0);
+            if (len <= 0 || len > Integer.MAX_VALUE) return null;
+            MemorySegment buf = arena.allocate(len);
+            ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(
+                    font, buf, len, outBuflen);
+            if (ok == 0) return null;
+            return buf.asSlice(0, len).toArray(ValueLayout.JAVA_BYTE);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return null;
+        }
+    }
+
     private static long getFontDataSize(MemorySegment font) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outBuflen = arena.allocate(ValueLayout.JAVA_LONG);
@@ -606,11 +650,12 @@ public final class PdfFontAuditor {
         int flags;
         int italicAngle;
         long fontDataSize;
+        boolean variable;
         Set<Integer> pages;
 
         FontInfo build() {
             return new FontInfo(baseName, familyName, embedded, weight, flags,
-                    italicAngle, fontDataSize, Collections.unmodifiableSet(pages));
+                    italicAngle, fontDataSize, Collections.unmodifiableSet(pages), variable);
         }
     }
 }

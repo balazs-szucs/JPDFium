@@ -259,6 +259,13 @@ public final class FontLib {
         });
     }
 
+    /**
+     * Subset a font program to the given codepoints via HarfBuzz.
+     *
+     * <p>Variable fonts subset as variable fonts: {@code fvar}/{@code gvar}/
+     * {@code HVAR}, axes and named instances are retained and advances stay at
+     * the default instance. No axis pinning is offered.
+     */
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {

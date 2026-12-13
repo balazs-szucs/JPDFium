@@ -18,6 +18,8 @@ class FontInfoTest {
 
         FontInfo arial = new FontInfo("Arial", "TrueType", false);
         assertFalse(arial.isStandard14());
+        assertFalse(helvetica.variable(), "legacy constructor defaults variable=false");
+        assertTrue(new FontInfo("SynthVar-Regular", "TrueType", true, true).variable());
     }
 
     @Test

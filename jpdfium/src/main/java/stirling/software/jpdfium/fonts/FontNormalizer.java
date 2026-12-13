@@ -7,6 +7,11 @@ import stirling.software.jpdfium.util.NativeJsonParser;
 
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
  * Font normalization pipeline - fixes broken fonts that cause auto-redact failures,
@@ -132,7 +137,37 @@ public final class FontNormalizer {
      */
     public static FontClassification classify(byte[] fontData) {
         String json = FontLib.classify(fontData);
-        return parseClassificationJson(json);
+        return parseClassificationJson(json, fontData);
+    }
+
+    /**
+     * Whether the font program is a variable font (its SFNT directory carries
+     * an {@code fvar} table). Pure Java: works on any SFNT bytes, including
+     * programs extracted from PDFs, without loading the native library.
+     *
+     * @param fontData raw font bytes, possibly the first font of a TTC
+     * @return true when an in-bounds {@code fvar} table is present
+     * @throws IllegalArgumentException when {@code fontData} is null
+     */
+    public static boolean isVariableFont(byte[] fontData) {
+        if (fontData == null) throw new IllegalArgumentException("fontData must not be null");
+        return SfntVariableFont.isVariable(fontData);
+    }
+
+    /**
+     * Variation axes and named instances of a variable font, read Java-side
+     * from the {@code fvar} table with names resolved through the
+     * {@code name} table (Windows English preferred). This is metadata
+     * extraction only: no JP API pins an axis to produce a static font.
+     *
+     * @param fontData raw font bytes, possibly the first font of a TTC
+     * @return axes and named instances, or empty when the font is not a
+     *         variable font or its {@code fvar} cannot be parsed
+     * @throws IllegalArgumentException when {@code fontData} is null
+     */
+    public static Optional<VariableFontInfo> variableFontInfo(byte[] fontData) {
+        if (fontData == null) throw new IllegalArgumentException("fontData must not be null");
+        return SfntVariableFont.parse(fontData);
     }
 
     /**
@@ -140,6 +175,13 @@ public final class FontNormalizer {
      *
      * <p>Use {@code retainGids=true} to keep original glyph IDs so existing content streams
      * continue to reference correct glyphs after subsetting.
+     *
+     * <p>Variable fonts keep their variation data: {@code fvar}, {@code gvar} and
+     * {@code HVAR} are retained with axes, named instances and default-instance
+     * advances intact (verified on a synthetic {@code wght} font; glyphs not
+     * retained are dropped from the variation tables too). There is no axis
+     * pinning: the subset stays variable, and shaping it uses the default
+     * instance coordinates.
      *
      * @param fontData    raw font bytes
      * @param codepoints  Unicode codepoints to retain in the subset
@@ -184,10 +226,65 @@ public final class FontNormalizer {
      * @param hasKerning  true if font has kerning data
      * @param isSubset    true if font has a subset prefix (e.g., ABCDEF+Arial)
      * @param family      font family name
+     * @param variable    true if the SFNT directory carries an {@code fvar} table.
+     *                    The native classify JSON has no such field (older builds),
+     *                    so this is also read Java-side from the font bytes; see
+     *                    {@link #variableFontInfo(byte[])} for axes/named instances
      */
     public record FontClassification(FontType type, boolean sfnt, boolean hasCmap,
                                       int numGlyphs, int unitsPerEm, boolean hasKerning,
-                                      boolean isSubset, String family) {}
+                                      boolean isSubset, String family, boolean variable) {
+
+        /** Classification without variation data; {@code variable} is false. */
+        public FontClassification(FontType type, boolean sfnt, boolean hasCmap,
+                                  int numGlyphs, int unitsPerEm, boolean hasKerning,
+                                  boolean isSubset, String family) {
+            this(type, sfnt, hasCmap, numGlyphs, unitsPerEm, hasKerning,
+                    isSubset, family, false);
+        }
+    }
+
+    /**
+     * One variation axis from the {@code fvar} table.
+     *
+     * @param tag          axis tag (e.g. {@code wght})
+     * @param minimum      smallest permitted value
+     * @param defaultValue value used when no variation is applied
+     * @param maximum      largest permitted value
+     * @param name         axis name from the {@code name} table, or empty
+     */
+    public record VariableAxis(String tag, float minimum, float defaultValue,
+                               float maximum, String name) {}
+
+    /**
+     * One named instance from the {@code fvar} table.
+     *
+     * @param name        subfamily name resolved through the {@code name} table,
+     *                    or empty when unresolvable
+     * @param coordinates axis values by axis tag, in axis order; axes pinned
+     *                    by the instance may be absent
+     */
+    public record NamedInstance(String name, Map<String, Float> coordinates) {
+
+        public NamedInstance {
+            coordinates = Collections.unmodifiableMap(new LinkedHashMap<>(coordinates));
+        }
+    }
+
+    /**
+     * Variation axes and named instances of a variable font.
+     *
+     * @param axes      variation axes in {@code fvar} order
+     * @param instances named instances in {@code fvar} order
+     */
+    public record VariableFontInfo(List<VariableAxis> axes,
+                                   List<NamedInstance> instances) {
+
+        public VariableFontInfo {
+            axes = List.copyOf(axes);
+            instances = List.copyOf(instances);
+        }
+    }
 
     private static Result parseResultJson(String json) {
         if (json == null || json.isEmpty()) return new Result(0, 0, 0, 0, 0);
@@ -200,9 +297,15 @@ public final class FontNormalizer {
         );
     }
 
-    private static FontClassification parseClassificationJson(String json) {
+    private static FontClassification parseClassificationJson(String json, byte[] fontData) {
+        // Native classify JSON carries no variation field on current builds;
+        // accept one if a future build emits it, and otherwise read the
+        // SFNT directory Java-side so variable fonts are not indistinguishable
+        // from their static default master.
+        boolean variable = fontData != null && SfntVariableFont.isVariable(fontData);
         if (json == null || json.isEmpty()) {
-            return new FontClassification(FontType.UNKNOWN, false, false, 0, 0, false, false, "");
+            return new FontClassification(FontType.UNKNOWN, false, false, 0, 0, false, false, "",
+                    variable);
         }
         return new FontClassification(
                 FontType.fromName(NativeJsonParser.stringField(json, "type")),
@@ -212,7 +315,10 @@ public final class FontNormalizer {
                 NativeJsonParser.intField(json, "units_per_em"),
                 NativeJsonParser.boolField(json, "has_kerning"),
                 NativeJsonParser.boolField(json, "is_subset"),
-                NativeJsonParser.stringField(json, "family")
+                NativeJsonParser.stringField(json, "family"),
+                variable
+                        || NativeJsonParser.boolField(json, "is_variable")
+                        || NativeJsonParser.boolField(json, "variable")
         );
     }
 }
