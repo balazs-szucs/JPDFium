@@ -1,0 +1,10 @@
+F1 sans nonsymbolic
+F2 fixedpitch
+F3 serif
+F4 symbolic
+F5 script
+F6 italic
+F7 ALL CAPS LABEL
+F8 Small Cap Label
+F9 forcebold
+F10 serif italic

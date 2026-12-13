@@ -2238,6 +2238,18 @@ QPDFObjectHandle newDescriptor(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, 
     };
     bool italic = face->style_flags & FT_STYLE_FLAG_ITALIC;
     auto* os2 = static_cast<TT_OS2*>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
+    // ISO 32000-1 table 123 bits stampable from the face itself: FixedPitch
+    // (bit 1), Serif (bit 2), Script (bit 4), Italic (bit 7). PANOSE carries
+    // the serif/script classification: family type 2 is Latin text, whose
+    // serif style 2-10 names a serifed design (11-15 are sans); family type
+    // 3 is Latin script/handwritten. Fixed-width faces skip Serif: they are
+    // already classified by FixedPitch, and slab mono faces (PANOSE serif
+    // style 7, e.g. Liberation Mono) are not serif families in PDF usage.
+    // AllCap/SmallCap/ForceBold have no face signal and stay unset.
+    bool fixedWidth = FT_IS_FIXED_WIDTH(face) != 0;
+    bool serif =
+        os2 && os2->panose[0] == 2 && os2->panose[1] >= 2 && os2->panose[1] <= 10 && !fixedWidth;
+    bool script = os2 && os2->panose[0] == 3;
     auto bbox = QPDFObjectHandle::newArray();
     for (long v : {face->bbox.xMin, face->bbox.yMin, face->bbox.xMax, face->bbox.yMax})
         bbox.appendItem(scaled(v));
@@ -2245,7 +2257,8 @@ QPDFObjectHandle newDescriptor(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, 
     d.replaceKey("/Type", QPDFObjectHandle::newName("/FontDescriptor"));
     d.replaceKey("/FontName", font.getKey("/BaseFont"));
     d.replaceKey("/Flags", QPDFObjectHandle::newInteger((symbolic ? 4 : 32) | (italic ? 64 : 0) |
-                                                        (FT_IS_FIXED_WIDTH(face) ? 1 : 0)));
+                                                        (fixedWidth ? 1 : 0) | (serif ? 2 : 0) |
+                                                        (script ? 8 : 0)));
     d.replaceKey("/FontBBox", bbox);
     d.replaceKey("/ItalicAngle", QPDFObjectHandle::newInteger(italic ? -12 : 0));
     d.replaceKey("/Ascent", scaled(face->ascender));
@@ -2869,6 +2882,16 @@ std::string inspectFonts(QPDF& qpdf) {
             return false;
         };
         bool hasProgram = readableProgram(descriptor) || readableProgram(targetDescriptor);
+        // /Flags (ISO 32000-1 table 123) from the descriptor that carries the
+        // font, CID descendant first. -1 when a descriptor exists but has no
+        // integer /Flags; 0 when there is no descriptor at all.
+        auto descriptorFlags = [](QPDFObjectHandle const& desc) -> long long {
+            if (!desc.isDictionary()) return 0;
+            auto flags = desc.getKey("/Flags");
+            return flags.isInteger() ? flags.getIntValue() : -1;
+        };
+        long long flagsValue = descriptorFlags(targetDescriptor);
+        if (!flagsValue) flagsValue = descriptorFlags(descriptor);
         auto toUnicode = font.getKey("/ToUnicode");
         bool hasToUnicode = false;
         if (toUnicode.isStream()) {
@@ -2909,6 +2932,8 @@ std::string inspectFonts(QPDF& qpdf) {
                                             : stripPdfNamePrefix(encodingName)));
         json += "\",\"descriptor\":";
         json += boolJson(descriptor.isDictionary() || targetDescriptor.isDictionary());
+        json += ",\"flags\":";
+        json += std::to_string(flagsValue);
         json += ",\"program\":";
         json += boolJson(hasProgram);
         json += ",\"cid\":";

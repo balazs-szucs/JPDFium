@@ -131,7 +131,7 @@ namespace fs = std::filesystem;
  * @param fontName The base font name (e.g. "Arial,Bold", "ABCDEF+LiberationSans").
  * @return std::vector<uint8_t> Raw font bytes if found and successfully read, or empty vector.
  */
-static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) {
+static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName, int fontFlags = 0) {
     // Return early if no font name is supplied
     if (fontName.empty()) return {};
 
@@ -243,6 +243,45 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
             searchKeywords = {"liberationmono-regular", "dejavusansmono", "freemono", "courier",
                               "notosansmono-regular"};
         }
+    } else if ((fontFlags & 1) != 0 && (fontFlags & 4) == 0) {
+        // Name carries no family, but the descriptor's FixedPitch bit (bit 1,
+        // ISO 32000-1 table 123) classifies the original face as monospace.
+        // The Italic bit (bit 7) counts as an italic trait here; ForceBold
+        // (bit 19) deliberately does not: it thickens bold glyphs at small
+        // sizes, it does not make the face bold.
+        bool bold = lowerName.find("bold") != std::string::npos;
+        bool italic = (fontFlags & 64) != 0 || lowerName.find("oblique") != std::string::npos ||
+                      lowerName.find("italic") != std::string::npos;
+        if (bold && italic) {
+            searchKeywords = {"liberationmono-bolditalic", "dejavusansmono-boldoblique",
+                              "freemonoboldoblique", "courier-boldoblique"};
+        } else if (bold) {
+            searchKeywords = {"liberationmono-bold", "dejavusansmono-bold", "freemonobold",
+                              "courier-bold"};
+        } else if (italic) {
+            searchKeywords = {"liberationmono-italic", "dejavusansmono-oblique", "freemonooblique",
+                              "courier-oblique"};
+        } else {
+            searchKeywords = {"liberationmono-regular", "dejavusansmono", "freemono", "courier",
+                              "notosansmono-regular"};
+        }
+    } else if ((fontFlags & 2) != 0 && (fontFlags & 4) == 0) {
+        // Serif descriptor bit (bit 2) with a name that carries no family.
+        bool bold = lowerName.find("bold") != std::string::npos;
+        bool italic = (fontFlags & 64) != 0 || lowerName.find("italic") != std::string::npos;
+        if (bold && italic) {
+            searchKeywords = {"liberationserif-bolditalic", "dejavuserif-bolditalic",
+                              "times-bolditalic", "freeserifbolditalic"};
+        } else if (bold) {
+            searchKeywords = {"liberationserif-bold", "dejavuserif-bold", "times-bold",
+                              "freeserifbold"};
+        } else if (italic) {
+            searchKeywords = {"liberationserif-italic", "dejavuserif-italic", "times-italic",
+                              "freeserifitalic"};
+        } else {
+            searchKeywords = {"liberationserif-regular", "dejavuserif", "freeserif", "times",
+                              "notoserif-regular"};
+        }
     } else {
         // Use sanitized font name directly as primary keyword
         searchKeywords = {lowerName};
@@ -256,8 +295,11 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
 
     std::lock_guard<std::mutex> lock(s_font_mutex);
 
-    // Return cached result if this font was previously resolved
-    auto cit = s_font_data_cache.find(lowerName);
+    // Return cached result if this font was previously resolved. The
+    // descriptor flags join the key: one name with two flag sets must not
+    // share the first resolution.
+    std::string cacheKey = lowerName + '#' + std::to_string(fontFlags);
+    auto cit = s_font_data_cache.find(cacheKey);
     if (cit != s_font_data_cache.end()) return cit->second;
 
     // Scan font directories once on first request and index candidate font files
@@ -316,7 +358,7 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
                 std::vector<uint8_t> data(static_cast<size_t>(size));
                 file.seekg(0, std::ios::beg);
                 if (file.read(reinterpret_cast<char*>(data.data()), size)) {
-                    s_font_data_cache[lowerName] = data;
+                    s_font_data_cache[cacheKey] = data;
                     return data;
                 }
             }
@@ -324,7 +366,7 @@ static std::vector<uint8_t> loadSystemFontFallback(const std::string& fontName) 
     }
 
     // Cache negative lookup so repeated misses don't re-read disk
-    s_font_data_cache[lowerName] = {};
+    s_font_data_cache[cacheKey] = {};
     return {};
 }
 
@@ -344,7 +386,9 @@ bool loadFontDataWithFallback(FPDF_FONT font, std::vector<uint8_t>& outData) {
 
     char baseName[256] = {0};
     if (FPDFFont_GetBaseFontName(font, baseName, sizeof(baseName)) > 0 && baseName[0]) {
-        outData = loadSystemFontFallback(baseName);
+        // Descriptor flags let a family-less name (subset-tagged custom
+        // faces) still resolve by serif/mono/italic traits.
+        outData = loadSystemFontFallback(baseName, (int)FPDFFont_GetFlags(font));
         return !outData.empty();
     }
     return false;

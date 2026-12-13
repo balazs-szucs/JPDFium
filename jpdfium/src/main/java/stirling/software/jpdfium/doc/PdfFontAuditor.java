@@ -106,6 +106,9 @@ public final class PdfFontAuditor {
      * @param pages         page indices whose resource dictionaries reach this font; empty for
      *                      fonts that only exist in unused resources or AcroForm {@code /DR}
      * @param object        {@code "obj gen"} for an indirect font, empty for a direct one
+     * @param flags         descriptor {@code /Flags} (ISO 32000-1 table 123) of the font or
+     *                      its CID descendant; {@code -1} when a descriptor exists but carries
+     *                      no integer {@code /Flags}, {@code 0} when there is no descriptor
      */
     public record FontResource(
             String baseName,
@@ -118,8 +121,26 @@ public final class PdfFontAuditor {
             boolean hasToUnicode,
             String cidToGidMap,
             Set<Integer> pages,
-            String object
+            String object,
+            int flags
     ) {
+        /** Constructor without descriptor flags; flags default to {@code 0} (no descriptor). */
+        public FontResource(
+                String baseName,
+                String subtype,
+                String encoding,
+                boolean embedded,
+                boolean hasDescriptor,
+                boolean cid,
+                boolean cidKnown,
+                boolean hasToUnicode,
+                String cidToGidMap,
+                Set<Integer> pages,
+                String object) {
+            this(baseName, subtype, encoding, embedded, hasDescriptor, cid, cidKnown,
+                    hasToUnicode, cidToGidMap, pages, object, 0);
+        }
+
         /** True when no page resource dictionary reaches this font. */
         public boolean resourceOnly() {
             return pages.isEmpty();
@@ -226,6 +247,7 @@ public final class PdfFontAuditor {
             if (existing != null) {
                 existing.pages.addAll(fb.pages);
                 existing.embedded = existing.embedded && fb.embedded;
+                if (existing.flags == -1) existing.flags = fb.flags;
             } else {
                 merged.put(fb.baseName, fb);
             }
@@ -350,7 +372,8 @@ public final class PdfFontAuditor {
             List<FontResource> resources = new ArrayList<>();
             for (FontInfo font : audit(doc).nonEmbeddedFonts()) {
                 resources.add(new FontResource(
-                        font.baseName(), "", "", false, false, false, false, false, "", Set.of(), ""));
+                        font.baseName(), "", "", false, false, false, false, false, "", Set.of(), "",
+                        font.flags()));
             }
             return resources;
         } catch (Exception e) {
@@ -381,9 +404,19 @@ public final class PdfFontAuditor {
                     "true".equals(field.get("toUnicode")),
                     field.getOrDefault("cidToGid", ""),
                     parsePages(field.get("pages")),
-                    field.getOrDefault("object", "")));
+                    field.getOrDefault("object", ""),
+                    parseFlags(field.get("flags"))));
         }
         return resources;
+    }
+
+    private static int parseFlags(String flags) {
+        if (flags == null || flags.isEmpty()) return 0;
+        try {
+            return Integer.parseInt(flags.trim());
+        } catch (NumberFormatException malformed) {
+            return 0;
+        }
     }
 
     private static Set<Integer> parsePages(String pages) {
@@ -409,6 +442,10 @@ public final class PdfFontAuditor {
         private final String baseName;
         private boolean anyEmbedded = true;
         private boolean type3;
+        private boolean anyDescriptor;
+        // First descriptor /Flags seen (>= 0); -1 stays "descriptor without
+        // an integer /Flags" until a later resource supplies one.
+        private int descriptorFlags = -1;
         private final Set<Integer> pages = new TreeSet<>();
 
         ResourceAggregate(FontResource first) {
@@ -419,23 +456,33 @@ public final class PdfFontAuditor {
         void add(FontResource resource) {
             anyEmbedded &= resource.embedded();
             type3 |= "Type3".equals(resource.subtype());
+            anyDescriptor |= resource.hasDescriptor();
+            if (descriptorFlags < 0 && resource.flags() >= 0) {
+                descriptorFlags = resource.flags();
+            }
             pages.addAll(resource.pages());
         }
 
         FontInfo build(FontInfo page) {
             boolean effectiveEmbedded = anyEmbedded || type3;
             if (page == null) {
-                // No descriptor means no flags; zero is safer than reporting unknown flags.
-                return new FontInfo(baseName, "", effectiveEmbedded, -1, 0, 0, 0,
+                int flags = descriptorFlags >= 0 ? descriptorFlags : 0;
+                return new FontInfo(baseName, "", effectiveEmbedded, -1, flags, 0, 0,
                         Collections.unmodifiableSet(pages));
             }
             Set<Integer> usedPages = page.pages().isEmpty() ? pages : page.pages();
+            // A descriptor's /Flags are authoritative for the original font.
+            // PDFium's page flags describe the substituted fallback face when
+            // the font is not embedded (a custom Type1 face reports the
+            // fallback's FixedPitch bit), so they only stand in when no
+            // descriptor carries flags.
+            int flags = anyDescriptor && descriptorFlags >= 0 ? descriptorFlags : page.flags();
             return new FontInfo(
                     page.baseName(),
                     page.familyName(),
                     effectiveEmbedded,
                     page.weight(),
-                    page.flags(),
+                    flags,
                     page.italicAngle(),
                     page.fontDataSize(),
                     usedPages);

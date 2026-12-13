@@ -252,6 +252,7 @@ public final class PdfFontEmbedder {
         List<PdfFontAuditor.FontResource> resources = PdfFontAuditor.unembeddedResources(pdf);
         Set<String> names = new LinkedHashSet<>();
         Map<String, Boolean> substitutable = new HashMap<>();
+        Map<String, Integer> descriptorFlags = descriptorFlagsByName(resources);
         for (PdfFontAuditor.FontResource resource : resources) {
             names.add(resource.baseName());
             substitutable.merge(resource.baseName(), safeToSubstitute(resource), Boolean::logicalAnd);
@@ -268,6 +269,9 @@ public final class PdfFontEmbedder {
                 continue;
             }
             Face face = resolve(index, name);
+            if (face == null) {
+                face = resolveByFlags(index, descriptorFlags.getOrDefault(name, -1));
+            }
             if (face == null) {
                 Face restricted = restricted(index, name);
                 statuses.add(restricted == null
@@ -384,7 +388,7 @@ public final class PdfFontEmbedder {
         List<String> missing = allMissing.stream()
                 .filter(name -> substitutable.getOrDefault(name, true))
                 .toList();
-        Map<String, byte[]> found = programsFor(missing, fontDirs);
+        Map<String, byte[]> found = programsFor(missing, descriptorFlagsByName(resources), fontDirs);
         if (found.isEmpty() || !QpdfLib.embedFontsToFile(input, output, found, true)) {
             Files.copy(input, output, StandardCopyOption.REPLACE_EXISTING);
             return new FileResult(List.of(), allMissing);
@@ -394,13 +398,17 @@ public final class PdfFontEmbedder {
                 allMissing.stream().filter(n -> !unresolved.contains(n)).toList(), unresolved);
     }
 
-    private static Map<String, byte[]> programsFor(List<String> missing, Path... fontDirs)
+    private static Map<String, byte[]> programsFor(
+            List<String> missing, Map<String, Integer> descriptorFlags, Path... fontDirs)
             throws IOException {
         Map<String, Face> index = indexFor(fontDirs);
         Map<String, byte[]> found = new LinkedHashMap<>();
         Map<Face, byte[]> programs = new HashMap<>();
         for (String name : missing) {
             Face face = resolve(index, name);
+            if (face == null) {
+                face = resolveByFlags(index, descriptorFlags.getOrDefault(name, -1));
+            }
             if (face == null) continue;
             byte[] data = programs.get(face);
             if (data == null) programs.put(face, data = program(face));
@@ -433,7 +441,8 @@ public final class PdfFontEmbedder {
             }
             return PdfFontAuditor.audit(doc).nonEmbeddedFonts().stream()
                     .map(font -> new PdfFontAuditor.FontResource(
-                            font.baseName(), "", "", false, false, false, false, false, "", Set.of(), ""))
+                            font.baseName(), "", "", false, false, false, false, false, "", Set.of(), "",
+                            font.flags()))
                     .toList();
         }
     }
@@ -520,6 +529,58 @@ public final class PdfFontEmbedder {
 
     private static Face resolve(Map<String, Face> index, String name) {
         return lookup(index, name, true);
+    }
+
+    /** First known descriptor {@code /Flags} (>= 0) per base name, in resource order. */
+    private static Map<String, Integer> descriptorFlagsByName(
+            List<PdfFontAuditor.FontResource> resources) {
+        Map<String, Integer> byName = new LinkedHashMap<>();
+        for (PdfFontAuditor.FontResource resource : resources) {
+            if (resource.flags() >= 0) {
+                byName.putIfAbsent(resource.baseName(), resource.flags());
+            }
+        }
+        return byName;
+    }
+
+    /**
+     * Generic family fallback from descriptor flags when the name resolves
+     * nowhere: FixedPitch picks the mono group, Serif the serif group, and
+     * anything else nonsymbolic the sans group; the Italic bit picks the
+     * italic face. Symbolic-only and Script faces stay unresolved (no
+     * bundled face matches them, and a Latin generic would corrupt a symbol
+     * font's mapping). AllCap, SmallCap and ForceBold never select a face:
+     * ForceBold thickens bold glyphs at small sizes, it is not a weight.
+     */
+    private static Face resolveByFlags(Map<String, Face> index, int flags) {
+        if (flags < 0) return null;
+        boolean symbolic = (flags & PdfFontAuditor.FLAG_SYMBOLIC) != 0;
+        boolean nonsymbolic = (flags & PdfFontAuditor.FLAG_NONSYMBOLIC) != 0;
+        if ((symbolic && !nonsymbolic) || (flags & PdfFontAuditor.FLAG_SCRIPT) != 0) {
+            return null;
+        }
+        String lead;
+        if ((flags & PdfFontAuditor.FLAG_FIXED_PITCH) != 0) {
+            lead = "liberationmono";
+        } else if ((flags & PdfFontAuditor.FLAG_SERIF) != 0) {
+            lead = "liberationserif";
+        } else {
+            lead = "liberationsans";
+        }
+        List<String> group = null;
+        for (List<String> candidate : METRIC_COMPATIBLE) {
+            if (candidate.contains(lead)) {
+                group = candidate;
+                break;
+            }
+        }
+        if (group == null) return null;
+        String style = (flags & PdfFontAuditor.FLAG_ITALIC) != 0 ? "italic" : "";
+        for (String member : group) {
+            Face face = index.get(member + style);
+            if (face != null && face.embeddable()) return face;
+        }
+        return null;
     }
 
     private static Face restricted(Map<String, Face> index, String name) {
