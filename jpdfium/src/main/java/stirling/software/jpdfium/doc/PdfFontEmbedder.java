@@ -122,7 +122,9 @@ public final class PdfFontEmbedder {
 
     private static final int TTCF = 0x74746366;
     private static final Pattern TYPE1_NAME = Pattern.compile("/FontName\\s*/(\\S+)");
-    // Suffixes a metric-compatible face covers; Narrow, Black, Light or Neue change the metrics.
+    // Style suffixes a metric-compatible face covers. Black, Light and Neue change the
+    // metrics and are deliberately absent; stretch tokens are parsed separately below so a
+    // stretch request can only ever reach a face at a matching width.
     private static final Map<String, String> STYLES = Map.ofEntries(
             Map.entry("", ""), Map.entry("italic", "italic"),
             Map.entry("bold", "bold"), Map.entry("bolditalic", "bolditalic"),
@@ -134,6 +136,19 @@ public final class PdfFontEmbedder {
             Map.entry("regu", ""), Map.entry("ital", "italic"), Map.entry("reguital", "italic"),
             Map.entry("medi", "bold"), Map.entry("mediital", "bolditalic"),
             Map.entry("boldital", "bolditalic"));
+    // Stretch (width) tokens, longest first so "ultracondensed" wins over the "condensed"
+    // inside it. A regular-width face does not cover a stretch request, however close the
+    // family, so stretch candidates are generated separately from style candidates.
+    private static final List<String> STRETCH_TOKENS = List.of(
+            "ultracondensed", "extracondensed", "semicondensed", "ultraexpanded", "extraexpanded",
+            "semiexpanded", "ultrawide", "extrawide", "condensed", "expanded", "narrow", "wide");
+    // Tokens naming the same OS/2 width class: Condensed and Narrow are both class 3,
+    // Expanded and Wide class 7, and likewise for the extra and ultra pairs.
+    private static final Map<String, List<String>> STRETCH_SYNONYMS = Map.of(
+            "condensed", List.of("narrow"), "narrow", List.of("condensed"),
+            "expanded", List.of("wide"), "wide", List.of("expanded"),
+            "extraexpanded", List.of("extrawide"), "extrawide", List.of("extraexpanded"),
+            "ultraexpanded", List.of("ultrawide"), "ultrawide", List.of("ultraexpanded"));
     private static final List<List<String>> METRIC_COMPATIBLE = List.of(
             List.of("liberationsans", "helvetica", "arial", "nimbussans", "nimbussanl", "arimo", "freesans"),
             List.of("liberationserif", "times", "timesnewroman", "nimbusroman", "nimbusromno9l", "tinos",
@@ -537,14 +552,24 @@ public final class PdfFontEmbedder {
         if (key.isEmpty()) return null;
         Face face = index.get(key);
         if (face != null && (!embeddableOnly || face.embeddable())) return face;
+        // The same family under a synonym stretch token (ArialNarrow -> ArialCondensed) is
+        // still the requested family at the requested width, so it claims its own name
+        // before any metric-compatible alias, as bundled faces do.
+        for (String synonymKey : synonymStretchKeys(key)) {
+            Face candidate = index.get(synonymKey);
+            if (candidate != null && (!embeddableOnly || candidate.embeddable())) return candidate;
+        }
         for (List<String> group : bestGroups(key)) {
             String family = matchingFamily(key, group);
-            String style = STYLES.get(key.substring(family.length()));
-            if (style == null) continue;
+            String[] stretchStyle = stretchAndStyle(key.substring(family.length()));
+            if (stretchStyle == null) continue;
             for (String member : group) {
-                Face candidate = index.get(member + style);
-                if (candidate != null && (!embeddableOnly || candidate.embeddable())) {
-                    return candidate;
+                for (String candidateKey :
+                        stretchCandidateKeys(member, stretchStyle[0], stretchStyle[1])) {
+                    Face candidate = index.get(candidateKey);
+                    if (candidate != null && (!embeddableOnly || candidate.embeddable())) {
+                        return candidate;
+                    }
                 }
             }
         }
@@ -575,6 +600,68 @@ public final class PdfFontEmbedder {
             }
         }
         return best;
+    }
+
+    /**
+     * Split a metric-group suffix into stretch token and mapped style, or {@code null} when
+     * the suffix is neither a known style nor stretch plus a known style, in either order
+     * (e.g. {@code narrowbold} and {@code boldnarrow} both map to narrow bold). Weight tokens
+     * outside {@link #STYLES} such as Black or Light stay unresolved, stretch or not.
+     */
+    static String[] stretchAndStyle(String suffix) {
+        String style = STYLES.get(suffix);
+        if (style != null) return new String[] {"", style};
+        for (String token : STRETCH_TOKENS) {
+            if (suffix.startsWith(token)) {
+                String rest = STYLES.get(suffix.substring(token.length()));
+                if (rest != null) return new String[] {token, rest};
+            }
+            if (suffix.endsWith(token)) {
+                String rest = STYLES.get(suffix.substring(0, suffix.length() - token.length()));
+                if (rest != null) return new String[] {token, rest};
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Ordered index keys for one metric-group member at the requested stretch and style:
+     * the exact stretch token first (stretch before style, then style before stretch, as
+     * producers order them either way), then same-width-class synonyms. A stretch request
+     * never yields a regular-width key, and vice versa.
+     */
+    static List<String> stretchCandidateKeys(String member, String stretch, String style) {
+        LinkedHashSet<String> keys = new LinkedHashSet<>();
+        if (stretch.isEmpty()) {
+            keys.add(member + style);
+            return List.copyOf(keys);
+        }
+        keys.add(member + stretch + style);
+        keys.add(member + style + stretch);
+        for (String synonym : STRETCH_SYNONYMS.getOrDefault(stretch, List.of())) {
+            keys.add(member + synonym + style);
+            keys.add(member + style + synonym);
+        }
+        return List.copyOf(keys);
+    }
+
+    /**
+     * Keys obtained by swapping the stretch token in {@code key} for a same-width-class
+     * synonym. Only the longest stretch token in the key is swapped, and only when a family
+     * name precedes it, so a family that merely starts with a token such as Widefield is
+     * never rewritten.
+     */
+    static List<String> synonymStretchKeys(String key) {
+        for (String token : STRETCH_TOKENS) {
+            int at = key.indexOf(token, 1);
+            if (at < 0) continue;
+            List<String> keys = new ArrayList<>();
+            for (String synonym : STRETCH_SYNONYMS.getOrDefault(token, List.of())) {
+                keys.add(key.substring(0, at) + synonym + key.substring(at + token.length()));
+            }
+            return keys;
+        }
+        return List.of();
     }
 
     private static Map<String, Face> index(List<Path> dirs, Map<String, Face> bundled) {
@@ -711,9 +798,14 @@ public final class PdfFontEmbedder {
                 Face face = faces.get(i);
                 for (List<String> group : bestGroups(faceKey)) {
                     String family = matchingFamily(faceKey, group);
-                    String style = STYLES.get(faceKey.substring(family.length()));
-                    if (style == null) continue;
-                    for (String member : group) index.putIfAbsent(member + style, face);
+                    String[] stretchStyle = stretchAndStyle(faceKey.substring(family.length()));
+                    if (stretchStyle == null) continue;
+                    for (String member : group) {
+                        for (String alias :
+                                stretchCandidateKeys(member, stretchStyle[0], stretchStyle[1])) {
+                            index.putIfAbsent(alias, face);
+                        }
+                    }
                 }
             }
             BUNDLED_LOADER = new WeakReference<>(manifest.loader());

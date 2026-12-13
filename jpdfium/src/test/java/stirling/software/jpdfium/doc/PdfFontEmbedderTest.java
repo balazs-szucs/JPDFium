@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -218,6 +219,103 @@ class PdfFontEmbedderTest {
         assertTrue(PdfFontEmbedder.diagnose("NimbusRomNo9L-MediItal", empty).source()
                 .endsWith("LiberationSerif-BoldItalic.ttf.xz"));
         assertTrue(PdfFontEmbedder.diagnose("ArialUnicodeMS", empty).resolved());
+    }
+
+    @Test
+    void stretchParsingAndCandidatesKeepWidthAndWeightApart() {
+        assertArrayEquals(new String[] {"narrow", "bold"}, PdfFontEmbedder.stretchAndStyle("narrowbold"));
+        assertArrayEquals(new String[] {"narrow", "bold"}, PdfFontEmbedder.stretchAndStyle("boldnarrow"));
+        assertArrayEquals(new String[] {"condensed", ""}, PdfFontEmbedder.stretchAndStyle("condensed"));
+        assertArrayEquals(new String[] {"", "bold"}, PdfFontEmbedder.stretchAndStyle("bold"));
+        assertArrayEquals(new String[] {"wide", "bolditalic"},
+                PdfFontEmbedder.stretchAndStyle("widebolditalic"));
+        // Black and Light change the metrics and stay unaliased, stretch or not.
+        assertNull(PdfFontEmbedder.stretchAndStyle("black"));
+        assertNull(PdfFontEmbedder.stretchAndStyle("narrowblack"));
+        assertNull(PdfFontEmbedder.stretchAndStyle("neuelight"));
+        assertEquals(List.of("arialnarrowbold", "arialboldnarrow", "arialcondensedbold",
+                "arialboldcondensed"),
+                PdfFontEmbedder.stretchCandidateKeys("arial", "narrow", "bold"));
+        assertEquals(List.of("arialbold"), PdfFontEmbedder.stretchCandidateKeys("arial", "", "bold"));
+        assertEquals(List.of("synthsanscondensedbold"),
+                PdfFontEmbedder.synonymStretchKeys("synthsansnarrowbold"));
+        assertEquals(List.of("synthsansexpanded"), PdfFontEmbedder.synonymStretchKeys("synthsanswide"));
+        assertTrue(PdfFontEmbedder.synonymStretchKeys("arial").isEmpty());
+        assertTrue(PdfFontEmbedder.synonymStretchKeys("widefield").isEmpty());
+    }
+
+    @Test
+    void stretchRequestPrefersTheMetricCompatibleStretchFace(@TempDir Path temp) throws Exception {
+        Path dir = Files.createDirectories(temp.resolve("fonts"));
+        writeSyntheticFace(dir.resolve("LiberationSansNarrow.ttf"), "LiberationSansNarrow", 3, 400);
+        writeSyntheticFace(dir.resolve("LiberationSansNarrow-Bold.ttf"),
+                "LiberationSansNarrow-Bold", 3, 700);
+        writeSyntheticFace(dir.resolve("LiberationSansExpanded.ttf"), "LiberationSansExpanded", 7, 400);
+        writeSyntheticFace(dir.resolve("SynthSans-Condensed.ttf"), "SynthSans-Condensed", 3, 400);
+
+        assertTrue(PdfFontEmbedder.diagnose("ArialNarrow", dir).source()
+                .endsWith("LiberationSansNarrow.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose("ArialNarrow-Bold", dir).source()
+                .endsWith("LiberationSansNarrow-Bold.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose("ArialNarrow-SemiBold", dir).source()
+                .endsWith("LiberationSansNarrow-Bold.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose("ArialExpanded", dir).source()
+                .endsWith("LiberationSansExpanded.ttf"));
+        // Same family under the synonym token at the same width.
+        assertTrue(PdfFontEmbedder.diagnose("SynthSansNarrow", dir).source()
+                .endsWith("SynthSans-Condensed.ttf"));
+        // A regular-width request must not be handed a stretch face.
+        PdfFontEmbedder.FontStatus regular = PdfFontEmbedder.diagnose("Arial", dir);
+        assertTrue(regular.resolved(), regular.toString());
+        assertFalse(regular.source().contains("Narrow") || regular.source().contains("Expanded"),
+                regular.toString());
+        // Black is a weight change, not a stretch, and stays unresolved.
+        assertFalse(PdfFontEmbedder.diagnose("ArialNarrow-Black", dir).resolved());
+    }
+
+    /** Minimal sfnt holding only the OS/2 and name tables the Java indexer reads. */
+    private static void writeSyntheticFace(Path file, String postScriptName, int widthClass,
+            int weightClass) throws Exception {
+        String fullName = postScriptName.replace('-', ' ');
+        byte[][] strings = {
+            postScriptName.getBytes(StandardCharsets.UTF_16BE),
+            fullName.getBytes(StandardCharsets.UTF_16BE),
+        };
+        int[] nameIds = {6, 4};
+        int nameCount = strings.length;
+        int nameTableLength = 6 + 12 * nameCount;
+        for (byte[] string : strings) nameTableLength += string.length;
+        int os2Length = 96;
+        int headerLength = 12 + 16 * 2;
+        int os2Offset = headerLength;
+        int nameOffset = os2Offset + os2Length;
+        ByteBuffer buffer = ByteBuffer.allocate(nameOffset + nameTableLength);
+        buffer.putInt(0x00010000).putShort((short) 2).putShort((short) 32).putShort((short) 1)
+                .putShort((short) 0);
+        putTag(buffer, 12, "OS/2");
+        buffer.putInt(16, 0).putInt(20, os2Offset).putInt(24, os2Length);
+        putTag(buffer, 28, "name");
+        buffer.putInt(32, 0).putInt(36, nameOffset).putInt(40, nameTableLength);
+        buffer.putShort(os2Offset + 4, (short) weightClass);
+        buffer.putShort(os2Offset + 6, (short) widthClass);
+        buffer.putShort(nameOffset, (short) 0);
+        buffer.putShort(nameOffset + 2, (short) nameCount);
+        buffer.putShort(nameOffset + 4, (short) (6 + 12 * nameCount));
+        int stringOffset = 0;
+        for (int i = 0; i < nameCount; i++) {
+            int record = nameOffset + 6 + 12 * i;
+            buffer.putShort(record, (short) 3).putShort(record + 2, (short) 1)
+                    .putShort(record + 4, (short) 0x409).putShort(record + 6, (short) nameIds[i])
+                    .putShort(record + 8, (short) strings[i].length)
+                    .putShort(record + 10, (short) stringOffset);
+            buffer.put(nameOffset + 6 + 12 * nameCount + stringOffset, strings[i]);
+            stringOffset += strings[i].length;
+        }
+        Files.write(file, buffer.array());
+    }
+
+    private static void putTag(ByteBuffer buffer, int offset, String tag) {
+        buffer.putInt(offset, ByteBuffer.wrap(tag.getBytes(StandardCharsets.US_ASCII)).getInt());
     }
 
     @Test
