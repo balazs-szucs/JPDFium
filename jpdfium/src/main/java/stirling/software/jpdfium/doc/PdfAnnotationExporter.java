@@ -107,6 +107,7 @@ public final class PdfAnnotationExporter {
      * @return number of annotations successfully created
      */
     public static int importAnnotations(PdfDocument doc, List<AnnotationData> data) {
+        PdfAnnotations.noteAnnotationMutation();
         int created = 0;
         for (AnnotationData d : data) {
             if (d.pageIndex() < 0 || d.pageIndex() >= doc.pageCount()) continue;

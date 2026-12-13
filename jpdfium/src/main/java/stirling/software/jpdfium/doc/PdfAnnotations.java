@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
@@ -34,7 +35,34 @@ public final class PdfAnnotations {
 
     private static final int[] EMPTY_OBJECT_NUMBERS = new int[0];
 
+    /**
+     * Monotonic counter bumped at the start of every annotation-mutating API in
+     * this library. {@code PdfPage.annotations()} stamps its cached enumeration
+     * with the value it was filled at and refills when the stamp differs, so a
+     * mutation made through a retained raw page segment (which never touches
+     * the owning {@code PdfPage} or its document generation) is still detected.
+     * Bumping is global and conservative: a mutation on one page refills caches
+     * on every page, which is correct because segment handles carry no owner
+     * back-reference to scope the invalidation narrower.
+     */
+    private static final AtomicLong MUTATION_EPOCH = new AtomicLong(0);
+
     private PdfAnnotations() {}
+
+    /** Returns the current annotation mutation epoch; see {@link PdfAnnotations}. */
+    public static long annotationMutationEpoch() {
+        return MUTATION_EPOCH.get();
+    }
+
+    /**
+     * Records that an annotation mutation is about to happen, invalidating
+     * every cached {@code PdfPage.annotations()} enumeration. Called at the
+     * start of each mutating annotation API so a partially-applied mutation
+     * that throws cannot leave a stale cache behind.
+     */
+    public static void noteAnnotationMutation() {
+        MUTATION_EPOCH.incrementAndGet();
+    }
 
     /**
      * Returns the count of annotations on a page.
@@ -105,6 +133,7 @@ public final class PdfAnnotations {
      * @return the index of the created annotation
      */
     public static int create(MemorySegment page, AnnotationType type, Rect rect) {
+        noteAnnotationMutation();
         MemorySegment annot;
         try {
             annot = (MemorySegment) AnnotationBindings.FPDFPage_CreateAnnot.invokeExact(page, type.code());
@@ -133,6 +162,7 @@ public final class PdfAnnotations {
      * @param content the text to set
      */
     public static void setContents(MemorySegment page, int index, String content) {
+        noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment key = arena.allocateFrom(AnnotationKeys.CONTENTS);
@@ -157,6 +187,7 @@ public final class PdfAnnotations {
      * @param a     alpha (0-255)
      */
     public static void setColor(MemorySegment page, int index, int r, int g, int b, int a) {
+        noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) AnnotationBindings.FPDFAnnot_SetColor.invokeExact(annot, 0, r, g, b, a);
@@ -173,6 +204,7 @@ public final class PdfAnnotations {
      * @param flags annotation flags bitmask
      */
     public static void setFlags(MemorySegment page, int index, int flags) {
+        noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) AnnotationBindings.FPDFAnnot_SetFlags.invokeExact(annot, flags);
@@ -189,6 +221,7 @@ public final class PdfAnnotations {
      * @return true if removal succeeded
      */
     public static boolean remove(MemorySegment page, int index) {
+        noteAnnotationMutation();
         try {
             return (int) AnnotationBindings.FPDFPage_RemoveAnnot.invokeExact(page, index) != 0;
         } catch (Throwable t) { throw new JPDFiumException("FPDFPage_RemoveAnnot failed", t); }
@@ -213,6 +246,7 @@ public final class PdfAnnotations {
      *     value, so the crop fails instead of reporting success
      */
     public static int[] clipToRect(MemorySegment page, Rect crop) {
+        noteAnnotationMutation();
         int n = count(page);
         if (n <= 0) return EMPTY_OBJECT_NUMBERS;
         List<Integer> removed = new ArrayList<>();

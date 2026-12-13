@@ -180,6 +180,7 @@ public final class PdfAnnotationBuilder {
             return 0;  // stub bridge keeps its historical no-op contract
         }
 
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot;
         try {
             annot = (MemorySegment) AnnotationBindings.FPDFPage_CreateAnnot.invokeExact(rawPage, type.code());

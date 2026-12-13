@@ -37,6 +37,7 @@ public final class PdfSelectiveFlatten {
      * @return number of annotations flattened
      */
     public static int flatten(MemorySegment rawPage, Set<AnnotationType> types) {
+        PdfAnnotations.noteAnnotationMutation();
         int count;
         try {
             count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);

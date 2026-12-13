@@ -1088,6 +1088,7 @@ public final class PdfDocument implements AutoCloseable {
                 } finally {
                     // A failed pass can still have baked the pages before it.
                     markContentModified();
+                    PdfAnnotations.noteAnnotationMutation();
                 }
             }
             case FULL -> {
@@ -1104,6 +1105,7 @@ public final class PdfDocument implements AutoCloseable {
                     JpdfiumLib.docFlattenAnnotations(handle);
                 } finally {
                     if (hadAnnotations) markContentModified();
+                    PdfAnnotations.noteAnnotationMutation();
                 }
                 int count = pageCount();
                 List<byte[]> jpegs = new ArrayList<>(count);

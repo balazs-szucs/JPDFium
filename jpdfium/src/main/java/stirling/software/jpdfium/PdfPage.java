@@ -67,6 +67,19 @@ public final class PdfPage implements AutoCloseable {
     private final AtomicBoolean progressiveActive = new AtomicBoolean(false);
     private final AtomicReference<ProgressiveSession> activeSession = new AtomicReference<>();
 
+    // Cached annotation enumeration for annotations(). Valid only while all
+    // three stamps still match: the owning document's content generation, the
+    // global annotation mutation epoch (bumped by every segment-taking
+    // annotation mutator, including ones called with a retained raw segment),
+    // and the native annotation count (catches add/remove by any remaining
+    // path, including long-handle native calls and document-level passes).
+    // PdfPage is confined to its opening thread, so plain fields suffice;
+    // volatile only publishes the filled list to a misusing thread.
+    private volatile List<Annotation> cachedAnnotations;
+    private volatile int cachedAnnotationCount = -1;
+    private volatile int cachedAnnotationGeneration = -1;
+    private volatile long cachedAnnotationEpoch = -1L;
+
     private PdfPage(PdfDocument ownerDoc, long handle, int pageIndex) {
         this.ownerDoc = ownerDoc;
         this.ownerEpoch = ownerDoc.structureEpoch();
@@ -856,6 +869,7 @@ public final class PdfPage implements AutoCloseable {
 
     public void redactRegion(Rect rect, int argbColor) {
         ensureOpen();
+        invalidateAnnotationCache();
         JpdfiumLib.redactRegion(handle, rect.x(), rect.y(), rect.width(), rect.height(), argbColor, true);
         ownerDoc.markContentModified();
     }
@@ -870,6 +884,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void redactRegion(Rect rect, int argbColor, boolean removeContent) {
         ensureOpen();
+        invalidateAnnotationCache();
         requireContentRemoval(removeContent);
         JpdfiumLib.redactRegion(handle, rect.x(), rect.y(), rect.width(), rect.height(), argbColor, true);
         ownerDoc.markContentModified();
@@ -877,6 +892,7 @@ public final class PdfPage implements AutoCloseable {
 
     public void redactPattern(String regexPattern, int argbColor) {
         ensureOpen();
+        invalidateAnnotationCache();
         JpdfiumLib.redactPattern(handle, regexPattern, argbColor, true);
         ownerDoc.markContentModified();
     }
@@ -889,6 +905,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void redactPattern(String regexPattern, int argbColor, boolean removeContent) {
         ensureOpen();
+        invalidateAnnotationCache();
         requireContentRemoval(removeContent);
         JpdfiumLib.redactPattern(handle, regexPattern, argbColor, true);
         ownerDoc.markContentModified();
@@ -909,6 +926,7 @@ public final class PdfPage implements AutoCloseable {
     public void redactWords(String[] words, int argbColor, float padding,
                              boolean wholeWord, boolean useRegex, boolean removeContent) {
         ensureOpen();
+        invalidateAnnotationCache();
         requireContentRemoval(removeContent);
         JpdfiumLib.redactWords(handle, words, argbColor, padding, wholeWord, useRegex, true);
         ownerDoc.markContentModified();
@@ -936,6 +954,7 @@ public final class PdfPage implements AutoCloseable {
                               boolean wholeWord, boolean useRegex, boolean removeContent,
                               boolean caseSensitive) {
         ensureOpen();
+        invalidateAnnotationCache();
         requireContentRemoval(removeContent);
         int removed = JpdfiumLib.redactWordsEx(handle, words, argbColor, padding,
                 wholeWord, useRegex, true, caseSensitive);
@@ -947,6 +966,7 @@ public final class PdfPage implements AutoCloseable {
                               boolean wholeWord, boolean useRegex, boolean removeContent,
                               boolean caseSensitive) {
         ensureOpen();
+        invalidateAnnotationCache();
         requireContentRemoval(removeContent);
         int removed = JpdfiumLib.redactWordsEx(handle, wordsPtrs, wordCount, argbColor, padding,
                 wholeWord, useRegex, true, caseSensitive);
@@ -985,6 +1005,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public int markRedactRegion(Rect rect, int argbColor) {
         ensureOpen();
+        invalidateAnnotationCache();
         int annotIndex = JpdfiumLib.annotCreateRedact(handle, rect.x(), rect.y(),
                 rect.width(), rect.height(), argbColor);
         ownerDoc.markContentModified();
@@ -1009,6 +1030,7 @@ public final class PdfPage implements AutoCloseable {
                                 boolean wholeWord, boolean useRegex,
                                 boolean caseSensitive) {
         ensureOpen();
+        invalidateAnnotationCache();
         int created = JpdfiumLib.redactMarkWords(handle, words, padding,
                 wholeWord, useRegex, caseSensitive, argbColor);
         ownerDoc.markContentModified();
@@ -1019,6 +1041,7 @@ public final class PdfPage implements AutoCloseable {
                                 boolean wholeWord, boolean useRegex,
                                 boolean caseSensitive) {
         ensureOpen();
+        invalidateAnnotationCache();
         int created = JpdfiumLib.redactMarkWords(handle, wordsPtrs, wordCount, padding,
                 wholeWord, useRegex, caseSensitive, argbColor);
         ownerDoc.markContentModified();
@@ -1049,6 +1072,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void unmarkRedaction(int annotIndex) {
         ensureOpen();
+        invalidateAnnotationCache();
         JpdfiumLib.annotRemoveRedact(handle, annotIndex);
         ownerDoc.markContentModified();
     }
@@ -1058,6 +1082,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void clearPendingRedactions() {
         ensureOpen();
+        invalidateAnnotationCache();
         JpdfiumLib.annotClearRedacts(handle);
         ownerDoc.markContentModified();
     }
@@ -1081,6 +1106,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public int commitRedactions(int argbColor, boolean removeContent) {
         ensureOpen();
+        invalidateAnnotationCache();
         requireContentRemoval(removeContent);
         int committed = JpdfiumLib.redactCommit(handle, argbColor, removeContent);
         if (committed > 0) ownerDoc.markContentModified();
@@ -1142,9 +1168,56 @@ public final class PdfPage implements AutoCloseable {
 
     /**
      * List all annotations on this page.
+     *
+     * <p>Repeated calls without an intervening annotation mutation return the
+     * cached enumeration instead of re-marshalling every annotation from the
+     * native page. The cache is validated against the document content
+     * generation, the library-wide annotation mutation epoch bumped by the
+     * {@code PdfAnnotations} / {@code PdfAnnotationBuilder} /
+     * {@code EmbedPdfAnnotations} mutators, and the native annotation count,
+     * and is dropped by this page's own mutating operations and by
+     * {@link #close()}. The returned list is unmodifiable and {@link Annotation}
+     * records are immutable, so sharing it is caller-mutation safe.
+     *
+     * <p>In-place edits made directly through raw FFM handles
+     * ({@link #rawHandle()} plus the panama bindings) bypassing those APIs keep
+     * the count unchanged and are outside this guarantee, matching
+     * {@link #rawHandle()}'s contract; add/remove through any path is still
+     * detected via the count check.
      */
     public List<Annotation> annotations() {
-        return PdfAnnotations.list(rawHandleForRead());
+        ensureOpen();
+        List<Annotation> cached = cachedAnnotations;
+        if (cached != null
+                && cachedAnnotationGeneration == ownerDoc.contentGeneration()
+                && cachedAnnotationEpoch == PdfAnnotations.annotationMutationEpoch()
+                && PdfAnnotations.count(rawPageSegment) == cachedAnnotationCount) {
+            return cached;
+        }
+        int generation = ownerDoc.contentGeneration();
+        long epoch = PdfAnnotations.annotationMutationEpoch();
+        int count = PdfAnnotations.count(rawPageSegment);
+        List<Annotation> fresh = PdfAnnotations.list(rawPageSegment);
+        cachedAnnotations = fresh;
+        cachedAnnotationCount = count;
+        cachedAnnotationGeneration = generation;
+        cachedAnnotationEpoch = epoch;
+        return fresh;
+    }
+
+    /**
+     * Drops the cached annotation enumeration and bumps the global mutation
+     * epoch so caches on other {@code PdfPage} instances of the same page (or
+     * the same document) refill too. Called at the start of every mutating
+     * operation on this page that can add, remove, or update annotations, so
+     * a partially-applied mutation that throws cannot leave a stale cache.
+     */
+    private void invalidateAnnotationCache() {
+        cachedAnnotations = null;
+        cachedAnnotationCount = -1;
+        cachedAnnotationGeneration = -1;
+        cachedAnnotationEpoch = -1L;
+        PdfAnnotations.noteAnnotationMutation();
     }
 
     /**
@@ -1187,6 +1260,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten() {
         ensureOpen();
+        invalidateAnnotationCache();
         JpdfiumLib.pageFlatten(handle);
         ownerDoc.markContentModified();
     }
@@ -1194,6 +1268,7 @@ public final class PdfPage implements AutoCloseable {
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
+        invalidateAnnotationCache();
         JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
     }
@@ -1222,6 +1297,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten(FlattenMode mode, int dpi) {
         ensureOpen();
+        invalidateAnnotationCache();
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
         switch (mode) {
             case ANNOTATIONS -> flatten();
@@ -1424,6 +1500,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean redactInRect(Rect rect, boolean recurseForms, boolean drawBlackBoxes) {
         ensureOpen();
+        invalidateAnnotationCache();
         if (rect == null) throw new IllegalArgumentException("rect must not be null");
         MethodHandle redactHandle = EmbedPdfTextBindings.EPDFText_RedactInRect;
         if (redactHandle == null) {
@@ -1473,6 +1550,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
+        invalidateAnnotationCache();
         return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
     }
 
@@ -1483,6 +1561,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
+        invalidateAnnotationCache();
         return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
     }
 
@@ -1557,6 +1636,10 @@ public final class PdfPage implements AutoCloseable {
         // abandons pending progressive state on page close as a backstop).
         synchronized (this) {
             if (!closed.compareAndSet(false, true)) return;
+            cachedAnnotations = null;
+            cachedAnnotationCount = -1;
+            cachedAnnotationGeneration = -1;
+            cachedAnnotationEpoch = -1L;
             // Retire the active session first, while the native page is still
             // valid, so its explicit progressive close runs instead of
             // depending on the abandon backstop. A session failure is

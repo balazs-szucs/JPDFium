@@ -79,6 +79,7 @@ public final class EmbedPdfAnnotations {
      * @param b     blue (0-255)
      */
     public static void setColor(MemorySegment page, int index, int type, int r, int g, int b) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetColor.invokeExact(annot, type, r, g, b);
@@ -113,6 +114,7 @@ public final class EmbedPdfAnnotations {
      * Set annotation opacity (0 = transparent, 255 = opaque).
      */
     public static void setOpacity(MemorySegment page, int index, int alpha) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             float opacity = Math.clamp(alpha, 0, 255) / 255.0f;
@@ -141,6 +143,7 @@ public final class EmbedPdfAnnotations {
      * This is the most reliable way to create a standard-compliant AP.
      */
     public static void generateAppearance(MemorySegment page, int index) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GenerateAppearance.invokeExact(annot);
@@ -166,6 +169,7 @@ public final class EmbedPdfAnnotations {
      * Set annotation rotation in degrees.
      */
     public static void setRotation(MemorySegment page, int index, float degrees) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetRotate.invokeExact(annot, degrees);
@@ -206,6 +210,7 @@ public final class EmbedPdfAnnotations {
      * @param rt 0 = unknown (removes /RT), 1 = reply, 2 = group
      */
     public static void setReplyType(MemorySegment page, int index, int rt) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetReplyType.invokeExact(annot, rt);
@@ -219,6 +224,7 @@ public final class EmbedPdfAnnotations {
      * The overlay text is displayed in the redacted area after applying.
      */
     public static void setOverlayText(MemorySegment page, int index, String text) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment textSeg = text != null ? FfmHelper.toWideString(arena, text) : MemorySegment.NULL;
@@ -268,6 +274,7 @@ public final class EmbedPdfAnnotations {
      * @return count of non-redact annotations removed as a side effect
      */
     public static int applyRedactionWithCount(MemorySegment page, int index) {
+        PdfAnnotations.noteAnnotationMutation();
         MethodHandle apply = EmbedPdfAnnotationBindings.EPDFPage_ApplyRedactions;
         if (apply == null) {
             throw new UnsupportedOperationException("EPDFPage_ApplyRedactions is not supported by this PDFium build");
@@ -330,6 +337,7 @@ public final class EmbedPdfAnnotations {
      * Acrobat's {@code /RO} key has been removed.
      */
     private static ApplyAllResult applyAllRedactMarks(MemorySegment page) {
+        PdfAnnotations.noteAnnotationMutation();
         MethodHandle apply = EmbedPdfAnnotationBindings.EPDFPage_ApplyRedactions;
         if (apply == null) {
             throw new UnsupportedOperationException("EPDFPage_ApplyRedactions is not supported by this PDFium build");
@@ -414,6 +422,7 @@ public final class EmbedPdfAnnotations {
      * @param index annotation index
      */
     public static void flatten(MemorySegment page, int index) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             MethodHandle single = EmbedPdfAnnotationBindings.EPDFAnnot_Flatten;
@@ -447,6 +456,7 @@ public final class EmbedPdfAnnotations {
      * @param intent Intent name without leading slash (e.g. "FreeTextCallout")
      */
     public static void setIntent(MemorySegment page, int index, String intent) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment intentSeg = arena.allocateFrom(intent);
@@ -464,6 +474,7 @@ public final class EmbedPdfAnnotations {
      * @param width border width in points
      */
     public static void setBorderStyle(MemorySegment page, int index, int style, float width) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderStyle.invokeExact(annot, style, width);
@@ -483,6 +494,7 @@ public final class EmbedPdfAnnotations {
      */
     public static void setFreeTextFont(MemorySegment page, int index, int fontId, float size,
                                        int r, int g, int b) {
+        PdfAnnotations.noteAnnotationMutation();
         if (EmbedPdfAnnotationBindings.EPDFAnnot_SetDefaultAppearanceRegisteredFont == null) {
             throw new JPDFiumException("EPDFAnnot_SetDefaultAppearanceRegisteredFont not in this native build");
         }
@@ -508,6 +520,7 @@ public final class EmbedPdfAnnotations {
      * @param alignment 0=left, 1=center, 2=right
      */
     public static void setTextAlignment(MemorySegment page, int index, int alignment) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetTextAlignment.invokeExact(annot, alignment);
@@ -523,6 +536,7 @@ public final class EmbedPdfAnnotations {
      */
     @SuppressWarnings("cast") // (int) is required for the invokeExact signature-polymorphic return typing
     public static void setIcon(MemorySegment page, int index, int icon) {
+        PdfAnnotations.noteAnnotationMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             MethodHandle setIcon = EmbedPdfAnnotationBindings.EPDFAnnot_SetIcon;
@@ -560,6 +574,7 @@ public final class EmbedPdfAnnotations {
      * @return true if the key was removed or already absent
      */
     public static boolean removeKey(MemorySegment page, int index, String key) {
+        PdfAnnotations.noteAnnotationMutation();
         MethodHandle removeKey = EmbedPdfAnnotationBindings.EPDFAnnot_RemoveKey;
         if (removeKey == null) {
             throw new UnsupportedOperationException("EPDFAnnot_RemoveKey is not supported by this PDFium build");
@@ -583,6 +598,7 @@ public final class EmbedPdfAnnotations {
      * @param top top coordinate
      */
     public static void setRect(MemorySegment page, int index, float left, float bottom, float right, float top) {
+        PdfAnnotations.noteAnnotationMutation();
         MethodHandle setRect = EmbedPdfAnnotationBindings.EPDFAnnot_SetRect;
         if (setRect == null) {
             throw new UnsupportedOperationException("EPDFAnnot_SetRect is not supported by this PDFium build");
@@ -627,6 +643,7 @@ public final class EmbedPdfAnnotations {
      * @return true on success
      */
     public static boolean removeAnnotByObjectNumber(MemorySegment page, int objNum) {
+        PdfAnnotations.noteAnnotationMutation();
         MethodHandle removeObj = EmbedPdfAnnotationBindings.EPDFPage_RemoveAnnotByObjectNumber;
         if (removeObj == null) {
             throw new UnsupportedOperationException("EPDFPage_RemoveAnnotByObjectNumber is not supported by this PDFium build");
@@ -645,6 +662,7 @@ public final class EmbedPdfAnnotations {
      * @return true on success
      */
     public static boolean moveAnnots(MemorySegment page, int[] fromIndices, int toIndex) {
+        PdfAnnotations.noteAnnotationMutation();
         MethodHandle move = EmbedPdfAnnotationBindings.EPDFPage_MoveAnnots;
         if (move == null) {
             throw new UnsupportedOperationException("EPDFPage_MoveAnnots is not supported by this PDFium build");

@@ -140,6 +140,7 @@ public final class PdfWebLinks {
      * @return number of link annotations removed
      */
     public static int removeAllLinks(MemorySegment rawPage) {
+        PdfAnnotations.noteAnnotationMutation();
         int count;
         try {
             count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
