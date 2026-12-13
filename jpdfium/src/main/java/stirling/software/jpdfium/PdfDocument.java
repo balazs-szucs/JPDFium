@@ -57,6 +57,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -97,6 +98,29 @@ public final class PdfDocument implements AutoCloseable {
 
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
+
+    /**
+     * Cache of shared native page loads by index. Every {@link #page(int)}
+     * call returns a fresh {@link PdfPage} facade over the cached load, so a
+     * repeated open of the same index does not re-run {@code FPDF_LoadPage}
+     * (which parses page content and builds a fresh {@code CPDF_Page} per
+     * call in this bridge). Guarded by {@link #pageCacheLock}; access-ordered
+     * so idle eviction drops the least-recently-used load first. Coherence is
+     * enforced three ways: the structural epoch (a hit requires the epoch the
+     * load was taken at), the page-dictionary object number recorded at load
+     * (a hit requires the same object number at the index now, which catches
+     * index remapping by raw structural operations), and explicit
+     * {@link #invalidatePageCache()} calls from the same-document structural
+     * mutators (posterize / reorder / split). Mutating the page mapping
+     * through {@link #rawHandle()} directly remains outside the
+     * execution-domain guarantee, as documented there.
+     */
+    private final Object pageCacheLock = new Object();
+    private final LinkedHashMap<Integer, PdfPage.SharedPage> pageCache =
+            new LinkedHashMap<>(16, 0.75f, true);
+
+    /** Idle (unreferenced) shared loads retained for reuse; bounds native retention on full-document scans. */
+    private static final int MAX_IDLE_CACHED_PAGES = 32;
 
     /**
      * Temporary file this document owns, deleted on {@link #close()}.
@@ -151,9 +175,15 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        // Drain the page cache before the epoch moves, while cached loads
+        // still belong to the live generation and can be closed cleanly;
+        // loads still referenced by facades are dropped from the cache and
+        // native-closed by their last release (stale-safe in the bridge).
+        RuntimeException cacheFailure = drainPageCache();
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        if (cacheFailure != null) throw cacheFailure;
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -768,16 +798,152 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Open a page for rendering or editing. The returned handle owns native
-     * state and must be closed by the caller; it is invalidated by structural
-     * document operations (see {@link PdfPage}).
+     * Open a page for rendering or editing. The returned handle must be
+     * closed by the caller; it is invalidated by structural document
+     * operations (see {@link PdfPage}).
+     *
+     * <p>Repeated calls for the same index reuse one shared native page
+     * load instead of re-running {@code FPDF_LoadPage} per call. Each call
+     * still returns a distinct {@link PdfPage} facade with its own close
+     * lifecycle (facades for the same load are {@linkplain PdfPage#equals
+     * equal}), and closing one facade never disturbs its siblings. The
+     * shared load is retained by this document (bounded for idle loads)
+     * until eviction, structural invalidation, or {@link #close()}.
      *
      * @param index zero-based page index
      * @return open page handle
      */
     public PdfPage page(int index) {
-        ensureOpen();
-        return PdfPage.open(this, handle, index);
+        synchronized (pageCacheLock) {
+            ensureOpen();
+            PdfPage.SharedPage core = pageCache.get(index);
+            if (core != null && isCacheHitValid(core, index)) {
+                core.refs++;
+                return new PdfPage(core);
+            }
+            if (core != null) {
+                // Stale or remapped entry: drop it without disturbing any
+                // live facades (they keep their reference; the last release
+                // native-closes the load).
+                pageCache.remove(index);
+                core.inCache = false;
+                if (core.refs == 0) closeSharedNativeLocked(core);
+            }
+            core = PdfPage.loadShared(this, handle, index);
+            core.refs = 1;
+            core.inCache = true;
+            pageCache.put(index, core);
+            evictIdleOverflowLocked();
+            return new PdfPage(core);
+        }
+    }
+
+    /**
+     * A cached load may be reused only for the generation it was taken at,
+     * while still native-open, and while the index still holds the same
+     * page dictionary. The object-number check catches index remapping by
+     * structural operations that neither replace the document handle nor
+     * route through this class (append-then-delete reordering, posterize
+     * tiling, page splitting); it is skipped only when the bridge cannot
+     * report object numbers at all (recorded 0 at load).
+     */
+    private boolean isCacheHitValid(PdfPage.SharedPage core, int index) {
+        if (core.nativeClosed) return false;
+        if (core.ownerEpoch != structureEpoch.get()) return false;
+        if (core.pageObjectNumber == 0) return true;
+        return getPageObjectNumber(index) == core.pageObjectNumber;
+    }
+
+    /** Drops every cached load, native-closing the idle ones. Live facades keep their loads. Caller must hold {@link #pageCacheLock}. */
+    private RuntimeException drainPageCacheLocked() {
+        RuntimeException failure = null;
+        for (PdfPage.SharedPage core : pageCache.values()) {
+            core.inCache = false;
+            if (core.refs == 0) {
+                try {
+                    closeSharedNativeLocked(core);
+                } catch (RuntimeException e) {
+                    if (failure == null) failure = e;
+                    else failure.addSuppressed(e);
+                }
+            }
+        }
+        pageCache.clear();
+        return failure;
+    }
+
+    /** {@link #drainPageCacheLocked()} under the cache lock. */
+    private RuntimeException drainPageCache() {
+        synchronized (pageCacheLock) {
+            return drainPageCacheLocked();
+        }
+    }
+
+    /**
+     * Drop every cached page load (native-closing idle ones) without
+     * invalidating live {@link PdfPage} facades.
+     *
+     * <p><strong>Internal use only.</strong> Called automatically by
+     * same-document structural operations that remap indices (posterize,
+     * page reorder, page splitting, page rasterization) and by
+     * {@link #refreshRawHandle()}. External callers must not invoke this;
+     * the invariant is maintained automatically by every library operation
+     * that remaps pages.
+     */
+    public void invalidatePageCache() {
+        RuntimeException failure = drainPageCache();
+        if (failure != null) throw failure;
+    }
+
+    /** Releases one facade's share of a shared load. Called by {@link PdfPage#close()}. */
+    void releaseSharedPage(PdfPage.SharedPage core) {
+        synchronized (pageCacheLock) {
+            if (core.refs > 0) core.refs--;
+            if (core.refs == 0 && !core.inCache) {
+                closeSharedNativeLocked(core);
+            }
+        }
+    }
+
+    /**
+     * Evicts a shared load and native-closes it when no facade remains.
+     * Called before a native page replacement deletes the old page
+     * dictionary, preserving the pre-cache ordering (page freed first).
+     */
+    void evictAndCloseShared(PdfPage.SharedPage core) {
+        synchronized (pageCacheLock) {
+            if (pageCache.get(core.pageIndex) == core) {
+                pageCache.remove(core.pageIndex);
+            }
+            core.inCache = false;
+            if (core.refs == 0) closeSharedNativeLocked(core);
+        }
+    }
+
+    /** Native-closes a shared load exactly once. Caller must hold {@link #pageCacheLock}. */
+    private void closeSharedNativeLocked(PdfPage.SharedPage core) {
+        if (core.nativeClosed) return;
+        core.nativeClosed = true;
+        JpdfiumLib.pageClose(core.handle);
+    }
+
+    /** Evicts least-recently-used idle loads beyond {@link #MAX_IDLE_CACHED_PAGES}. Caller must hold {@link #pageCacheLock}. */
+    private void evictIdleOverflowLocked() {
+        int idle = 0;
+        for (PdfPage.SharedPage core : pageCache.values()) {
+            if (core.refs == 0) idle++;
+        }
+        var it = pageCache.entrySet().iterator();
+        while (idle > MAX_IDLE_CACHED_PAGES && it.hasNext()) {
+            var eldest = it.next();
+            PdfPage.SharedPage core = eldest.getValue();
+            if (core.refs == 0) {
+                it.remove();
+                core.inCache = false;
+                closeSharedNativeLocked(core);
+                idle--;
+            }
+        }
     }
 
     /**
@@ -1022,9 +1188,19 @@ public final class PdfDocument implements AutoCloseable {
                 long pageHandle = JpdfiumLib.pageOpen(handle, pageIndex);
                 try {
                     JpdfiumLib.pageFlatten(pageHandle);
+                } catch (RuntimeException failure) {
+                    // A failed pass can still have baked the page, so cached
+                    // loads (which snapshot pre-bake state) must not serve it.
+                    try {
+                        invalidatePageCache();
+                    } catch (RuntimeException invalidateFailure) {
+                        failure.addSuppressed(invalidateFailure);
+                    }
+                    throw failure;
                 } finally {
                     JpdfiumLib.pageClose(pageHandle);
                 }
+                invalidatePageCache();
                 markContentModified();
             }
             case FULL -> convertPageToImage(pageIndex, dpi);
@@ -1082,13 +1258,24 @@ public final class PdfDocument implements AutoCloseable {
         switch (mode) {
             case ANNOTATIONS -> {
                 // Flatten rewrites page content in place and keeps every open page
-                // valid, so a partial pass only needs the content flag.
+                // valid, so a partial pass only needs the content flag. Cached
+                // loads snapshot pre-bake page state, though, so idle loads are
+                // drained for reload (live facades keep their loads, exactly as
+                // independently loaded pages behaved before the cache).
                 try {
                     JpdfiumLib.docFlattenAnnotationsDisplay(handle);
+                } catch (RuntimeException failure) {
+                    try {
+                        invalidatePageCache();
+                    } catch (RuntimeException invalidateFailure) {
+                        failure.addSuppressed(invalidateFailure);
+                    }
+                    throw failure;
                 } finally {
                     // A failed pass can still have baked the pages before it.
                     markContentModified();
                 }
+                invalidatePageCache();
             }
             case FULL -> {
                 if (dpi <= 0) throw new IllegalArgumentException("dpi must be > 0");
@@ -1105,6 +1292,11 @@ public final class PdfDocument implements AutoCloseable {
                 } finally {
                     if (hadAnnotations) markContentModified();
                 }
+                // The bake mutates page dictionaries natively; cached loads
+                // taken before it snapshot the unbaked pages. Drain them so
+                // the raster pass below loads the baked content, matching
+                // the pre-cache fresh-load ordering.
+                invalidatePageCache();
                 int count = pageCount();
                 List<byte[]> jpegs = new ArrayList<>(count);
                 float[] widths = new float[count];
@@ -1120,6 +1312,9 @@ public final class PdfDocument implements AutoCloseable {
                         jpegs.add(encodeJpeg(img, 0.85f));
                     }
                 }
+                // Free retained loads before replacement deletes their page
+                // dictionaries, as the pre-cache lifecycle did.
+                invalidatePageCache();
                 for (int i = 0; i < count; i++) {
                     JpdfiumLib.pageReplaceWithJpeg(handle, i, jpegs.get(i), widths[i], heights[i]);
                 }
@@ -1488,6 +1683,8 @@ public final class PdfDocument implements AutoCloseable {
         try (PdfPage page = page(pageIndex)) {
             page.flattenForDisplay();
         }
+        // Free the retained load before raster replacement deletes its page.
+        invalidatePageCache();
         JpdfiumLib.pageToImage(handle, pageIndex, dpi);
         // The page is replaced by an image, so the document no longer matches
         // the bytes it was opened with.
@@ -1821,21 +2018,47 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        RuntimeException cacheFailure = null;
         try {
-            JpdfiumLib.docClose(handle);
+            // Native-close idle cached loads while the document generation
+            // is still live (clean FPDF_ClosePage). Loads still referenced
+            // by live facades are NOT retired here: a page stays usable
+            // after its document closes (the bridge page wrapper keeps the
+            // DocCore alive), so those loads are dropped from the cache and
+            // native-closed by their last facade release instead.
+            // Failures are aggregated and rethrown after docClose.
+            synchronized (pageCacheLock) {
+                List<PdfPage.SharedPage> cores = new ArrayList<>(pageCache.values());
+                pageCache.clear();
+                for (PdfPage.SharedPage core : cores) {
+                    core.inCache = false;
+                    if (core.refs > 0) continue;
+                    try {
+                        closeSharedNativeLocked(core);
+                    } catch (RuntimeException e) {
+                        if (cacheFailure == null) cacheFailure = e;
+                        else cacheFailure.addSuppressed(e);
+                    }
+                }
+            }
         } finally {
-            // PDFium has released its handle on the temp file, so it can go now.
-            // A still-locked file (Windows) falls back to delete-on-exit rather
-            // than leaving document content behind for an unbounded time.
-            Path tmp = ownedTempFile;
-            if (tmp != null) {
-                ownedTempFile = null;
-                try {
-                    Files.deleteIfExists(tmp);
-                } catch (IOException | RuntimeException ignored) {
-                    tmp.toFile().deleteOnExit();
+            try {
+                JpdfiumLib.docClose(handle);
+            } finally {
+                // PDFium has released its handle on the temp file, so it can go now.
+                // A still-locked file (Windows) falls back to delete-on-exit rather
+                // than leaving document content behind for an unbounded time.
+                Path tmp = ownedTempFile;
+                if (tmp != null) {
+                    ownedTempFile = null;
+                    try {
+                        Files.deleteIfExists(tmp);
+                    } catch (IOException | RuntimeException ignored) {
+                        tmp.toFile().deleteOnExit();
+                    }
                 }
             }
         }
+        if (cacheFailure != null) throw cacheFailure;
     }
 }

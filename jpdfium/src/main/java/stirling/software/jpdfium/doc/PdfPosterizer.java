@@ -162,5 +162,7 @@ public final class PdfPosterizer {
                 PageEditBindings.FPDFPage_Delete.invokeExact(rawDoc, p);
             } catch (Throwable t) { throw new JPDFiumException("FPDFPage_Delete failed", t); }
         }
+        // Indices now hold the appended tiles, not the pages cached at load.
+        doc.invalidatePageCache();
     }
 }

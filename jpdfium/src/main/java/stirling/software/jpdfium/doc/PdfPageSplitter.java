@@ -134,6 +134,10 @@ public final class PdfPageSplitter {
             splitCount++;
         }
 
+        // Splitting inserted copies and deleted originals, remapping every
+        // index after each split; the per-hit object-number check guards
+        // mid-loop page() calls, this clears the retained loads at the end.
+        doc.invalidatePageCache();
         return splitCount;
     }
 

@@ -52,37 +52,120 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Represents an open page within a {@link PdfDocument}.
  *
+ * <p><strong>Shared native load:</strong> repeated {@link PdfDocument#page(int)}
+ * calls for the same index share one native page load through a common
+ * {@link SharedPage}; each call returns a distinct facade with its own
+ * lifecycle. Closing one facade never disturbs sibling facades for the same
+ * or another index, and two facades for the same underlying page are
+ * {@linkplain #equals(Object) equal}. The native load itself is load-counted
+ * by the owning document's reference count and retired when the last facade
+ * closes and the document's page cache evicts it.
+ *
  * <p><strong>Thread safety:</strong> Confined to the thread that opened it.
  * Obtain a new instance per thread if concurrent access is needed.
  */
 public final class PdfPage implements AutoCloseable {
 
+    /**
+     * One native page load ({@code FPDF_LoadPage}) plus its bridge wrapper,
+     * shared by every {@link PdfPage} facade handed out for the same document
+     * index while the owning document's cache retains it. The bridge owns the
+     * native page independently per load (a fresh {@code CPDF_Page} per
+     * {@code FPDF_LoadPage}); sharing is therefore a Java-side reference-count
+     * discipline, not a native one: {@code refs}/{@code inCache}/
+     * {@code nativeClosed} are guarded by the owning document's page-cache
+     * lock, and the native page is closed exactly once, when the last facade
+     * releases it after eviction (or when the document closes).
+     */
+    static final class SharedPage {
+        final PdfDocument ownerDoc;
+        final int pageIndex;
+        final int ownerEpoch;
+        final long handle;
+        final MemorySegment rawPageSegment;
+        final MemorySegment rawDocSegment;
+        /** Page-dictionary object number at load time; 0 when the bridge cannot report it. */
+        final int pageObjectNumber;
+        /** Native progressive state is keyed by the raw page, so at most one session may run per load. */
+        final AtomicBoolean progressiveActive = new AtomicBoolean(false);
+        volatile boolean nativeClosed;
+        // Guarded by ownerDoc.pageCacheLock.
+        int refs;
+        boolean inCache;
+
+        SharedPage(PdfDocument ownerDoc, long handle, int pageIndex) {
+            this.ownerDoc = ownerDoc;
+            this.pageIndex = pageIndex;
+            this.ownerEpoch = ownerDoc.structureEpoch();
+            this.handle = handle;
+            this.rawPageSegment = JpdfiumLib.pageRawHandle(handle);
+            this.rawDocSegment = JpdfiumLib.pageDocRawHandle(handle);
+            int objNum = 0;
+            try {
+                objNum = ownerDoc.getPageObjectNumber(pageIndex);
+            } catch (RuntimeException lookupFailed) {
+                // Validation is best-effort: an unreportable object number
+                // (0) disables it and structural invalidation still applies.
+                objNum = 0;
+            }
+            this.pageObjectNumber = objNum;
+        }
+    }
+
+    private final SharedPage shared;
     private final PdfDocument ownerDoc;
-    private final int ownerEpoch;
     private final long handle;
     private final int pageIndex;
     private final MemorySegment rawPageSegment;
     private final MemorySegment rawDocSegment;
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final AtomicBoolean progressiveActive = new AtomicBoolean(false);
     private final AtomicReference<ProgressiveSession> activeSession = new AtomicReference<>();
 
-    private PdfPage(PdfDocument ownerDoc, long handle, int pageIndex) {
-        this.ownerDoc = ownerDoc;
-        this.ownerEpoch = ownerDoc.structureEpoch();
-        this.handle = handle;
-        this.pageIndex = pageIndex;
-        this.rawPageSegment = JpdfiumLib.pageRawHandle(handle);
-        this.rawDocSegment = JpdfiumLib.pageDocRawHandle(handle);
+    PdfPage(SharedPage shared) {
+        this.shared = shared;
+        this.ownerDoc = shared.ownerDoc;
+        this.handle = shared.handle;
+        this.pageIndex = shared.pageIndex;
+        this.rawPageSegment = shared.rawPageSegment;
+        this.rawDocSegment = shared.rawDocSegment;
     }
 
-    static PdfPage open(PdfDocument ownerDoc, long docHandle, int index) {
-        return new PdfPage(ownerDoc, JpdfiumLib.pageOpen(docHandle, index), index);
+    static SharedPage loadShared(PdfDocument ownerDoc, long docHandle, int index) {
+        long handle = JpdfiumLib.pageOpen(docHandle, index);
+        try {
+            return new SharedPage(ownerDoc, handle, index);
+        } catch (RuntimeException | Error failure) {
+            // The native load succeeded but wrapper construction failed; do
+            // not leak the loaded page.
+            try {
+                JpdfiumLib.pageClose(handle);
+            } catch (Throwable cleanupFailure) {
+                if (cleanupFailure != failure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
+        }
     }
 
     /** True once a structural document operation freed this page's native state. */
     boolean isStale() {
-        return ownerEpoch != ownerDoc.structureEpoch();
+        return shared.ownerEpoch != ownerDoc.structureEpoch();
+    }
+
+    /**
+     * Two facades are equal when they wrap the same shared native page load
+     * of the same document generation, even though each facade is a distinct
+     * object with its own close lifecycle.
+     */
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof PdfPage that && that.shared == this.shared;
+    }
+
+    @Override
+    public int hashCode() {
+        return System.identityHashCode(shared);
     }
 
     /**
@@ -449,7 +532,7 @@ public final class PdfPage implements AutoCloseable {
         // with close() so the page cannot be freed mid-start.
         synchronized (this) {
             ensureOpen();
-            if (!progressiveActive.compareAndSet(false, true)) {
+            if (!shared.progressiveActive.compareAndSet(false, true)) {
                 throw new IllegalStateException("A progressive render session is already active on this page");
             }
             boolean started = false;
@@ -465,14 +548,14 @@ public final class PdfPage implements AutoCloseable {
                 return session;
             } finally {
                 if (!started) {
-                    progressiveActive.set(false);
+                    shared.progressiveActive.set(false);
                 }
             }
         }
     }
 
     void releaseProgressive() {
-        progressiveActive.set(false);
+        shared.progressiveActive.set(false);
     }
 
     void clearSession(ProgressiveSession session) {
@@ -496,7 +579,7 @@ public final class PdfPage implements AutoCloseable {
         JpdfiumLib.checkRenderIntoArgs(buffer.pixels(), buffer.width(), buffer.height());
         synchronized (this) {
             ensureOpen();
-            if (!progressiveActive.compareAndSet(false, true)) {
+            if (!shared.progressiveActive.compareAndSet(false, true)) {
                 throw new IllegalStateException("A progressive render session is already active on this page");
             }
             PdfiumBuffers.RenderLease lease = null;
@@ -528,7 +611,7 @@ public final class PdfPage implements AutoCloseable {
                         constructionFailure.addSuppressed(cleanupFailure);
                     }
                 } finally {
-                    progressiveActive.set(false);
+                    shared.progressiveActive.set(false);
                 }
                 throw constructionFailure;
             }
@@ -1232,6 +1315,10 @@ public final class PdfPage implements AutoCloseable {
                 float hPt = sz.height();
                 byte[] jpegBytes = PdfDocument.encodeJpeg(renderAt(dpi).toBufferedImage(), 0.85f);
                 close();
+                // Free the shared native load before the page is replaced, as
+                // the pre-cache lifecycle did: replacement deletes the old
+                // page dictionary out from under any still-loaded page.
+                ownerDoc.evictAndCloseShared(shared);
                 ownerDoc.replacePageWithJpeg(pageIndex, jpegBytes, wPt, hPt);
                 ownerDoc.invalidateOpenPages();
                 ownerDoc.markContentModified();
@@ -1530,11 +1617,13 @@ public final class PdfPage implements AutoCloseable {
      * Returns true if this page has been closed or invalidated.
      */
     public boolean isClosed() {
-        return closed.get();
+        return closed.get() || shared.nativeClosed;
     }
 
     private void ensureOpen() {
-        if (closed.get()) throw new IllegalStateException("PdfPage is already closed");
+        if (closed.get() || shared.nativeClosed) {
+            throw new IllegalStateException("PdfPage is already closed");
+        }
         if (isStale()) {
             throw new IllegalStateException(
                     "PdfPage was invalidated by a structural document operation "
@@ -1544,26 +1633,29 @@ public final class PdfPage implements AutoCloseable {
     }
 
     /**
-     * Close this page handle and release native state. Idempotent; also retires
-     * any in-flight {@link ProgressiveSession}.
+     * Close this page facade and release its share of the native page load.
+     * Idempotent; also retires any in-flight {@link ProgressiveSession}.
+     * Sibling facades for the same index stay usable: the shared native load
+     * is closed only when its last facade releases it after eviction from
+     * the owning document's cache (or at document close).
      */
     @Override
     public void close() {
         // Lifecycle: OPEN → teardown under this monitor → CLOSED.
-        // compareAndSet, not check-then-set: a lost race here closes the same
-        // native page twice and corrupts the heap. Synchronized with
-        // ProgressiveSession step/close on this monitor so an in-flight
-        // continue cannot race native page cleanup (the native layer also
-        // abandons pending progressive state on page close as a backstop).
+        // compareAndSet, not check-then-set: a lost race here releases the
+        // same facade twice. Synchronized with ProgressiveSession step/close
+        // on this monitor so an in-flight continue cannot race teardown
+        // (the native layer also abandons pending progressive state on page
+        // close as a backstop).
+        Throwable sessionFailure = null;
         synchronized (this) {
             if (!closed.compareAndSet(false, true)) return;
             // Retire the active session first, while the native page is still
             // valid, so its explicit progressive close runs instead of
             // depending on the abandon backstop. A session failure is
-            // aggregated, never silently dropped, but native page retirement
-            // still proceeds.
+            // aggregated, never silently dropped, but the shared-load
+            // release still proceeds.
             ProgressiveSession session = activeSession.getAndSet(null);  // NOPMD - closed by closeForOwnerTeardown below
-            Throwable sessionFailure = null;
             if (session != null) {
                 try {
                     session.closeForOwnerTeardown();
@@ -1571,31 +1663,34 @@ public final class PdfPage implements AutoCloseable {
                     sessionFailure = t;
                 }
             }
-            try {
-                // jpdfium_page_close handles stale wrappers without touching freed
-                // PDFium state, and releases the DocCore reference held by this page.
-                // Skipping the call leaks the DocCore (replacement FPDF_DOCUMENT, byte
-                // buffer, loaded fonts) for the life of the process.
-                JpdfiumLib.pageClose(handle);
-            } catch (RuntimeException re) {
-                if (sessionFailure != null) {
-                    re.addSuppressed(sessionFailure);
-                }
+        }
+        // Release outside this monitor: lock order is page-cache lock before
+        // the runtime domain, and this facade's monitor must not be held
+        // while taking the cache lock. When this was the last facade and the
+        // load is no longer cached, the release closes the native page
+        // (jpdfium_page_close handles stale wrappers without touching freed
+        // PDFium state, and releases the DocCore reference held by the page;
+        // skipping the call leaks the DocCore for the life of the process).
+        Throwable releaseFailure = null;
+        try {
+            ownerDoc.releaseSharedPage(shared);
+        } catch (Throwable t) {
+            releaseFailure = t;
+        }
+        Throwable failure = sessionFailure;
+        if (releaseFailure != null) {
+            if (failure == null) {
+                failure = releaseFailure;
+            } else if (releaseFailure != failure) {
+                failure.addSuppressed(releaseFailure);
+            }
+        }
+        if (failure != null) {
+            NativeRuntime.rethrowFatal(failure);
+            if (failure instanceof RuntimeException re) {
                 throw re;
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                if (sessionFailure != null) {
-                    t.addSuppressed(sessionFailure);
-                }
-                throw new JPDFiumException("page close failed", t);
             }
-            if (sessionFailure != null) {
-                NativeRuntime.rethrowFatal(sessionFailure);
-                if (sessionFailure instanceof RuntimeException re) {
-                    throw re;
-                }
-                throw new JPDFiumException("progressive session close failed", sessionFailure);
-            }
+            throw new JPDFiumException("page close failed", failure);
         }
     }
 }

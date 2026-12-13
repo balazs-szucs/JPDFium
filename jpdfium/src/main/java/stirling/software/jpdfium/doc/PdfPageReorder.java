@@ -163,6 +163,8 @@ public final class PdfPageReorder {
         for (int i = pageCount - 1; i >= 0; i--) {
             PdfPageEditor.deletePage(rawDocSegment, i);
         }
+        // Every index now holds a different page than the cached loads.
+        doc.invalidatePageCache();
     }
 
     /**

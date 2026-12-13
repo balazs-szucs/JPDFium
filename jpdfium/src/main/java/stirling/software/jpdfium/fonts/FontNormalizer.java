@@ -53,7 +53,19 @@ public final class FontNormalizer {
      */
     public static Result normalizePage(PdfDocument doc, int pageIndex) {
         LOG.log(Level.DEBUG, "Normalizing fonts on page {0}", pageIndex);
-        String json = FontLib.normalizePage(doc.nativeHandle(), pageIndex);
+        String json;
+        try {
+            json = FontLib.normalizePage(doc.nativeHandle(), pageIndex);
+        } finally {
+            // Normalization rewrites font objects natively by index, bypassing
+            // loaded pages; cached loads snapshot the pre-normalization fonts.
+            // Drain them even on failure (a partial pass may have rewritten).
+            try {
+                doc.invalidatePageCache();
+            } catch (RuntimeException invalidateFailure) {
+                LOG.log(Level.WARNING, "page cache invalidation failed", invalidateFailure);
+            }
+        }
         Result result = parseResultJson(json);
         LOG.log(Level.INFO,
                 "Page {0}: {1} fonts processed, {2} ToUnicode fixed, {3} widths repaired, {4} Type1 converted, {5} re-subset",
