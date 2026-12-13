@@ -43,7 +43,8 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * {@link #embed} takes programs keyed by exact {@code /BaseFont} (subset prefix included)
  * and embeds each into every matching font, replacing a program already there. TrueType,
  * OpenType, bare CFF and Type 1 (PFB or PFA) programs are accepted; a collection is narrowed to
- * the face named by the key, else its first face.
+ * the face named by the key, a single-face collection is unwrapped, and a multi-face collection
+ * with no matching face is refused rather than silently embedding its first face.
  *
  * {@code embedMissing} finds the non-embedded fonts in use, looks each up by PostScript or
  * full name in the bundled fallback set and then the given font directories (the system ones
@@ -890,12 +891,20 @@ public final class PdfFontEmbedder {
         ByteBuffer b = ByteBuffer.wrap(data);
         if (data.length < 16 || b.getInt(0) != TTCF) return data;
         String wanted = key(name);
-        for (int f = 0; f < b.getInt(8); f++) {
+        int faces = b.getInt(8);
+        if (faces < 1) {
+            throw new IllegalArgumentException("invalid font collection face count: " + faces);
+        }
+        for (int f = 0; f < faces; f++) {
             if (names(b, b.getInt(12 + 4 * f)).stream().map(PdfFontEmbedder::key).anyMatch(wanted::equals)) {
                 return extractFace(data, b.getInt(12 + 4 * f));
             }
         }
-        return extractFace(data, b.getInt(12));
+        if (faces == 1) return extractFace(data, b.getInt(12));
+        // Embedding the first face under another face's name would silently
+        // swap its glyphs and widths for a different typeface.
+        throw new IllegalArgumentException(
+                "font collection has no face matching /BaseFont " + name + " (" + faces + " faces)");
     }
 
     private static byte[] extractFace(byte[] collection, int face) {

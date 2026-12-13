@@ -7,6 +7,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -54,13 +55,86 @@ public final class FontLib {
 
     private FontLib() {}
 
+    private static final int TTCF = 0x74746366;
+
+    /**
+     * Resolve a TrueType/OpenType collection to the single face the native loaders will use.
+     *
+     * <p>A PDF {@code /FontFile2} stream or a raw font file has no face index, and every native
+     * loader here (FreeType, HarfBuzz, Rust read-fonts/skera) opens face 0 of a collection
+     * ({@code ttcf}) silently. A multi-face collection therefore must not reach them: glyphs,
+     * advances and coverage would come from its first face even when the caller meant another
+     * face (for example the bold face named by a PDF {@code /BaseFont}). A single-face
+     * collection carries no ambiguity, so it is unwrapped to that face; a multi-face one is
+     * rejected for the caller to extract by name first (see
+     * {@code PdfFontEmbedder.embed(byte[], java.util.Map)}).
+     */
+    private static byte[] onlyFace(byte[] fontData) {
+        if (fontData == null || fontData.length < 12) return fontData;
+        ByteBuffer b = ByteBuffer.wrap(fontData);
+        if (b.getInt(0) != TTCF) return fontData;
+        int faces = b.getInt(8);
+        if (faces < 1 || faces > 1024 || 12L + 4L * faces > fontData.length) {
+            throw new IllegalArgumentException("invalid font collection face count: " + faces);
+        }
+        if (faces > 1) {
+            throw new IllegalArgumentException("font collection has " + faces
+                    + " faces; extract the intended face by name before subsetting, shaping,"
+                    + " coverage or classification");
+        }
+        return extractFace(fontData, b.getInt(12));
+    }
+
+    /** Copy one face out of a collection as a standalone font, rewriting table offsets. */
+    private static byte[] extractFace(byte[] collection, int face) {
+        ByteBuffer in = ByteBuffer.wrap(collection);
+        requireRange(in, face, 12);
+        int tables = in.getShort(face + 4) & 0xFFFF;
+        if (tables < 1 || tables > 4096) {
+            throw new IllegalArgumentException("invalid font collection table count: " + tables);
+        }
+        int header = 12 + 16 * tables;
+        requireRange(in, face, header);
+        long size = header;
+        for (int i = 0; i < tables; i++) {
+            int record = face + 12 + 16 * i;
+            int offset = in.getInt(record + 8);
+            int length = in.getInt(record + 12);
+            if (length < 0) throw new IllegalArgumentException("negative font table length");
+            requireRange(in, offset, length);
+            size += (length + 3) & ~3L;
+        }
+        if (size > 64L * 1024 * 1024) {
+            throw new IllegalArgumentException("font face is unreasonably large: " + size);
+        }
+        ByteBuffer out =
+                ByteBuffer.allocate((int) size).put(0, collection, face, header);
+        for (int i = 0, pos = header; i < tables; i++) {
+            int record = 12 + 16 * i;
+            int offset = in.getInt(face + record + 8);
+            int length = in.getInt(face + record + 12);
+            out.put(pos, collection, offset, length).putInt(record + 8, pos);
+            pos += (length + 3) & ~3;
+        }
+        return out.array();
+    }
+
+    private static void requireRange(ByteBuffer buffer, int offset, int length) {
+        if (offset < 0 || length < 0 || offset > buffer.capacity() - length) {
+            throw new IllegalArgumentException("font table is outside the collection");
+        }
+    }
+
     /**
      * Per-codepoint coverage: result[i] is true when the font program has a
      * glyph for codepoints[i]. Drives rewrite-vs-regenerate decisions.
+     *
+     * @throws IllegalArgumentException if {@code fontData} is a multi-face font collection
      */
     public static boolean[] coversText(byte[] fontData, int[] codepoints) {
         if (fontData == null || fontData.length == 0) throw new IllegalArgumentException("fontData must not be empty");
         if (codepoints == null || codepoints.length == 0) throw new IllegalArgumentException("codepoints must not be empty");
+        byte[] data = onlyFace(fontData);
         if (jpdfium_font_covers_text == null) {
             throw new JPDFiumException(
                     "jpdfium_font_covers_text not in this native build");
@@ -70,7 +144,7 @@ public final class FontLib {
                 try (Arena a = Arena.ofConfined()) {
                     MemorySegment out = a.allocate(JAVA_BYTE, codepoints.length);
                     JpdfiumLib.check((int) jpdfium_font_covers_text.invokeExact(
-                            a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
+                            a.allocateFrom(JAVA_BYTE, data), (long) data.length,
                             a.allocateFrom(JAVA_INT, codepoints), codepoints.length, out),
                             "fontCoversText");
                     boolean[] covered = new boolean[codepoints.length];
@@ -106,6 +180,7 @@ public final class FontLib {
         if (!Float.isFinite(fontSize) || fontSize <= 0 || fontSize > Integer.MAX_VALUE / 64.0) {
             throw new IllegalArgumentException("fontSize must be finite and fit a 26.6 fixed-point scale");
         }
+        byte[] data = onlyFace(fontData);
         return PdfiumRuntime.execute(() -> {
             try {
                 if (jpdfium_text_shape_packed != null) {
@@ -113,7 +188,7 @@ public final class FontLib {
                         MemorySegment outSeg = a.allocate(ADDRESS);
                         MemorySegment countSeg = a.allocate(JAVA_INT);
                         JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
-                                a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
+                                a.allocateFrom(JAVA_BYTE, data), (long) data.length,
                                 a.allocateFrom(text), fontSize, outSeg, countSeg), "textShape");
                         int count = countSeg.get(JAVA_INT, 0);
                         if (count <= 0) {
@@ -144,7 +219,7 @@ public final class FontLib {
                 try (Arena a = Arena.ofConfined()) {
                     MemorySegment ptrSeg = a.allocate(ADDRESS);
                     JpdfiumLib.check((int) jpdfium_text_shape.invokeExact(
-                            a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
+                            a.allocateFrom(JAVA_BYTE, data), (long) data.length,
                             a.allocateFrom(text), fontSize, ptrSeg), "textShape");
                     MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
                     String json;
@@ -190,11 +265,12 @@ public final class FontLib {
     }
 
     public static String classify(byte[] fontData) {
+        byte[] data = onlyFace(fontData);
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
                 JpdfiumLib.check(JpdfiumH.jpdfium_font_classify(
-                        a.allocateFrom(JAVA_BYTE, fontData), fontData.length, ptrSeg), "fontClassify");
+                        a.allocateFrom(JAVA_BYTE, data), data.length, ptrSeg), "fontClassify");
                 MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);
                 String result = FfmHelper.readNativeString(strPtr);
                 JpdfiumH.jpdfium_free_string(strPtr);
@@ -260,12 +336,13 @@ public final class FontLib {
     }
 
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
+        byte[] data = onlyFace(fontData);
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
                 MemorySegment lenSeg = a.allocate(JAVA_LONG);
                 JpdfiumLib.check(JpdfiumH.jpdfium_font_subset(
-                        a.allocateFrom(JAVA_BYTE, fontData), fontData.length,
+                        a.allocateFrom(JAVA_BYTE, data), data.length,
                         a.allocateFrom(JAVA_INT, codepoints), codepoints.length,
                         retainGids ? 1 : 0,
                         ptrSeg, lenSeg), "fontSubset");

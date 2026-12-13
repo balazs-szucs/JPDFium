@@ -145,6 +145,9 @@ public final class FontNormalizer {
      * @param codepoints  Unicode codepoints to retain in the subset
      * @param retainGids  if true, keep original GIDs (HB_SUBSET_FLAGS_RETAIN_GIDS)
      * @return subsetted font bytes
+     * @throws IllegalArgumentException if {@code fontData} is a multi-face font collection;
+     *                                  extract the intended face first, since the native
+     *                                  subsetters would otherwise silently subset face 0
      */
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
         return FontLib.subset(fontData, codepoints, retainGids);
