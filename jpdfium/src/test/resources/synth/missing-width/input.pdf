@@ -1,0 +1,85 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 8 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 609 >>
+stream
+BT /F1 12 Tf 0 Tc 0 Tw 100 700 Td (ABABAB) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 100 680 Td (CCCCCC) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 100 660 Td (Hello World) Tj ET
+BT /F2 12 Tf 0 Tc 0 Tw 100 620 Td (AAAAAA) Tj ET
+BT /F2 12 Tf 0 Tc 0 Tw 100 600 Td (iiiiii) Tj ET
+BT /F2 12 Tf 0 Tc 0 Tw 100 580 Td (Hello World) Tj ET
+BT /F3 12 Tf 0 Tc 0 Tw 100 540 Td (AAAAAA) Tj ET
+BT /F3 12 Tf 0 Tc 0 Tw 100 520 Td (iiiiii) Tj ET
+BT /F3 12 Tf 0 Tc 0 Tw 100 500 Td (Hello World) Tj ET
+BT /F4 12 Tf 0 Tc 0 Tw 100 460 Td <004100410041004100410041> Tj ET
+BT /F4 12 Tf 0 Tc 0 Tw 100 440 Td <00480065006C006C006F00200057006F0072006C0064> Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /PartialArial /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [1000 200] >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /TrueType /BaseFont /PlainArial /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /FakeCID /Encoding /Identity-H /DescendantFonts [9 0 R] /ToUnicode 11 0 R >>
+endobj
+9 0 obj
+<< /Type /Font /Subtype /CIDFontType2 /BaseFont /FakeCID /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 10 0 R >>
+endobj
+10 0 obj
+<< /Type /FontDescriptor /FontName /FakeCID /Flags 32 /FontBBox [0 0 1000 1000] /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>
+endobj
+11 0 obj
+<< /Length 438 >>
+stream
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Custom def /CMapType 2 def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+9 beginbfchar
+<0041> <0041>
+<0048> <0048>
+<0057> <0057>
+<0065> <0065>
+<006C> <006C>
+<006F> <006F>
+<0020> <0020>
+<0072> <0072>
+<0064> <0064>
+endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end
+
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000271 00000 n 
+0000000931 00000 n 
+0000001080 00000 n 
+0000001181 00000 n 
+0000001278 00000 n 
+0000001411 00000 n 
+0000001583 00000 n 
+0000001733 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+2223
+%%EOF

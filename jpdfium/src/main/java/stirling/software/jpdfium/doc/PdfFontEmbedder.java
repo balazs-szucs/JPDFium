@@ -58,7 +58,13 @@ import stirling.software.jpdfium.panama.QpdfLib;
  *
  * A font without a descriptor or {@code /Widths} gains them from the program, and the
  * subtype follows the program's outlines with the code-to-glyph mapping pinned by an explicit
- * encoding and {@code /ToUnicode}; existing widths are kept, so text never moves. A simple
+ * encoding and {@code /ToUnicode}; existing widths are kept, so text never moves. A newly
+ * created descriptor records {@code /MissingWidth} from the program (its {@code .notdef}
+ * advance, then its space advance, then one em) so codes outside a pre-existing
+ * {@code /Widths} range advance instead of collapsing to the spec default 0, and a program
+ * that lacks widths (zero advances for glyphs it still paints) records that fallback in the
+ * synthesized {@code /Widths} instead of cementing zeros that make characters overprint and
+ * extraction drop repeats; a declared {@code /MissingWidth} wins over the program values. A simple
  * non-symbolic font backed by a TrueType or OpenType program that permits subsetting is
  * embedded as a subset of the glyphs its codes can reach; Type 1 and bare CFF programs are
  * embedded whole. Signed

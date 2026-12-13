@@ -1894,14 +1894,63 @@ FT_UInt glyphForCode(FT_Face face, int code, bool symbolic, SimpleEncoding const
     return 0;
 }
 
+// Advance in font units, or -1 when FreeType cannot supply one. A zero
+// result is a real answer (space, unmapped glyphs); an error is not.
+FT_Fixed advanceOf(FT_Face face, FT_UInt glyph) {
+    FT_Fixed advance = 0;
+    return FT_Get_Advance(face, glyph, FT_LOAD_NO_SCALE, &advance) == 0 ? advance : FT_Fixed(-1);
+}
+
+long scaledWidth(FT_Face face, FT_Fixed advance) {
+    return advance * 1000 / (face->units_per_EM ? face->units_per_EM : 1000);
+}
+
+// True when the glyph paints anything (outline points or a non-empty box).
+bool glyphHasInk(FT_Face face, FT_UInt glyph) {
+    if (FT_Load_Glyph(face, glyph, FT_LOAD_NO_SCALE)) return false;
+    auto& slot = face->glyph;
+    return slot->outline.n_points > 0 || slot->metrics.width > 0 || slot->metrics.height > 0;
+}
+
+// PDF units (1000 per em) to record for a glyph whose program advance is
+// missing or zero despite painted ink, and for /MissingWidth itself: the
+// document's own declaration first, then the .notdef advance, then the
+// space advance, then one full em. The last resort keeps characters
+// separable when the program lacks widths altogether (a zero-/Widths
+// entry makes every such glyph overprint at one origin, and extraction
+// then drops the repeats).
+long fallbackWidth(QPDFObjectHandle const& font, FT_Face face, bool symbolic,
+                   SimpleEncoding const& enc) {
+    auto descriptor = font.getKey("/FontDescriptor");
+    auto declared =
+        descriptor.isDictionary() ? descriptor.getKey("/MissingWidth") : QPDFObjectHandle();
+    if (declared.isInteger() && declared.getIntValue() > 0) return declared.getIntValue();
+    if (FT_Fixed adv = advanceOf(face, 0); adv > 0) return scaledWidth(face, adv);
+    if (FT_Fixed adv = advanceOf(face, glyphForCode(face, 32, symbolic, enc)); adv > 0)
+        return scaledWidth(face, adv);
+    return 1000;
+}
+
 void addWidths(QPDFObjectHandle font, FT_Face face, bool symbolic) {
     auto enc = parseEncoding(font);
+    long fallback = -1;
     auto widths = QPDFObjectHandle::newArray();
     for (int code = 0; code < 256; ++code) {
-        FT_Fixed advance = 0;
-        FT_Get_Advance(face, glyphForCode(face, code, symbolic, enc), FT_LOAD_NO_SCALE, &advance);
-        widths.appendItem(QPDFObjectHandle::newInteger(
-            advance * 1000 / (face->units_per_EM ? face->units_per_EM : 1000)));
+        FT_UInt glyph = glyphForCode(face, code, symbolic, enc);
+        FT_Fixed advance = advanceOf(face, glyph);
+        // A program that lacks widths (broken hmtx, charstrings without
+        // hsbw) reports a zero advance for glyphs it still paints. A
+        // legitimately empty zero-advance glyph (space, an inkless
+        // .notdef) keeps its 0; an inked one takes the fallback so the
+        // synthesized /Widths does not cement the collapse.
+        long width;
+        if (advance > 0 || (advance == 0 && !glyphHasInk(face, glyph))) {
+            width = scaledWidth(face, advance);
+        } else {
+            if (fallback < 0) fallback = fallbackWidth(font, face, symbolic, enc);
+            width = fallback;
+        }
+        widths.appendItem(QPDFObjectHandle::newInteger(width));
     }
     font.replaceKey("/FirstChar", QPDFObjectHandle::newInteger(0));
     font.replaceKey("/LastChar", QPDFObjectHandle::newInteger(255));
@@ -2253,6 +2302,12 @@ QPDFObjectHandle newDescriptor(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, 
     d.replaceKey("/CapHeight", scaled(os2 && os2->sCapHeight ? os2->sCapHeight : face->ascender));
     d.replaceKey("/StemV",
                  QPDFObjectHandle::newInteger(face->style_flags & FT_STYLE_FLAG_BOLD ? 120 : 80));
+    // Codes outside a pre-existing /Widths range take /MissingWidth. Without
+    // it they keep the spec default 0 and overprint at one origin even
+    // though the program just embedded can paint them, so record the same
+    // fallback addWidths substitutes for inked zero-advance glyphs.
+    d.replaceKey("/MissingWidth", QPDFObjectHandle::newInteger(
+                                      fallbackWidth(font, face, symbolic, parseEncoding(font))));
     return qpdf.makeIndirectObject(d);
 }
 
