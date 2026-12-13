@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -358,11 +359,16 @@ public final class PdfFontEmbedder {
         List<Path> dirs = fontDirs.length == 0 ? List.of() : List.of(fontDirs);
         // Rebuild when the bundled pack appears later, e.g. from another thread's loader.
         Map<String, Face> bundled = bundledFaces();
-        CachedIndex cached = INDEXES.get(dirs);
-        if (cached != null && cached.bundled() == bundled) return cached.faces();
-        Map<String, Face> faces = index(dirs, bundled);
-        INDEXES.put(dirs, new CachedIndex(bundled, faces));
-        return faces;
+        // Build at most once per distinct dir list: without the lock, parallel
+        // folder conversion stampedes and every worker re-scans the same
+        // directories before the first build lands in the cache.
+        synchronized (INDEXES) {
+            CachedIndex cached = INDEXES.get(dirs);
+            if (cached != null && cached.bundled() == bundled) return cached.faces();
+            Map<String, Face> faces = index(dirs, bundled);
+            INDEXES.put(dirs, new CachedIndex(bundled, faces));
+            return faces;
+        }
     }
 
     private static String source(Face face) {
@@ -577,7 +583,11 @@ public final class PdfFontEmbedder {
         return best;
     }
 
+    /** Index builds so far; visible to tests that pin cache reuse across files. */
+    static final AtomicInteger INDEX_BUILDS = new AtomicInteger();
+
     private static Map<String, Face> index(List<Path> dirs, Map<String, Face> bundled) {
+        INDEX_BUILDS.incrementAndGet();
         boolean bundledFirst = dirs.isEmpty();
         Map<String, Face> index = new HashMap<>();
         if (bundledFirst) index.putAll(bundled);
