@@ -57,6 +57,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -94,6 +95,18 @@ public final class PdfDocument implements AutoCloseable {
      * opened with, so retained open-time source bytes stay valid.
      */
     private final AtomicInteger contentGeneration = new AtomicInteger(0);
+
+    /**
+     * Immutable outline tree cached by {@link #bookmarks()}, stamped with the
+     * structure epoch, content generation and raw segment it was built from.
+     * Any bump of {@link #structureEpoch}/{@link #contentGeneration} (every
+     * {@link #markContentModified()}, {@link #refreshRawHandle()} and raw/native
+     * handle escape) therefore invalidates it, as does {@link #close()}.
+     * Published as one volatile holder so stamp and tree are never torn.
+     */
+    private volatile CachedBookmarks cachedBookmarks;
+
+    private record CachedBookmarks(int epoch, int generation, MemorySegment rawSegment, List<Bookmark> tree) {}
 
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
@@ -154,6 +167,7 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        cachedBookmarks = null;
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -178,6 +192,7 @@ public final class PdfDocument implements AutoCloseable {
     /** Records a content mutation so retained open-time bytes are not reused. */
     public void markContentModified() {
         contentGeneration.incrementAndGet();
+        cachedBookmarks = null;
         contentModified = true;
     }
 
@@ -1659,9 +1674,61 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Get the document's complete bookmark tree.
+     *
+     * <p>The tree is built once per document state and then served from cache:
+     * rebuilding walks the native outline with a foreign-function call (and an
+     * arena allocation) per entry, so repeated enumeration of a large outline
+     * dominated caller time. The cached tree is immutable at every level and
+     * is returned as-is; mutation attempts throw
+     * {@link UnsupportedOperationException} and cannot poison later calls.
+     *
+     * <p>Invalidation follows the document mutation counters: any
+     * {@link #markContentModified()}/{@link #refreshRawHandle()} bump (which
+     * every typed edit, page edit, reload and {@link #rawHandle()}/
+     * {@link #nativeHandle()} escape performs) and {@link #close()} drop the
+     * cached tree, so the next call rebuilds it from the live document. The
+     * bookmark editor ({@code PdfBookmarkEditor.setBookmarks(doc, ...)}) writes
+     * a separate file/byte array and does not change this document, so it
+     * needs no invalidation. Writing through {@link #rawHandleForRead()} is a
+     * documented misuse whose effects JPDFium cannot see; use
+     * {@code PdfBookmarks.list(MemorySegment)} directly for an always-fresh
+     * native read.
+     *
+     * @return root-level bookmarks (each may have children), immutable
      */
     public List<Bookmark> bookmarks() {
-        return PdfBookmarks.list(rawHandleForRead());
+        MemorySegment raw = rawHandleForRead();
+        int epoch = structureEpoch.get();
+        int generation = contentGeneration.get();
+        CachedBookmarks snap = cachedBookmarks;
+        if (snap != null && snap.epoch() == epoch && snap.generation() == generation
+                && snap.rawSegment() == raw) {
+            return snap.tree();
+        }
+        List<Bookmark> tree = immutableCopy(PdfBookmarks.list(raw));
+        // Publish only if no mutation/reload raced the native rebuild; a lost
+        // race still returns the tree just built, it is simply not cached.
+        if (!closed.get() && structureEpoch.get() == epoch && contentGeneration.get() == generation
+                && rawDocSegment == raw) {
+            cachedBookmarks = new CachedBookmarks(epoch, generation, raw, tree);
+        }
+        return tree;
+    }
+
+    /** Deep-copies a freshly read outline into unmodifiable lists at every level. */
+    private static List<Bookmark> immutableCopy(List<Bookmark> bookmarks) {
+        if (bookmarks == null || bookmarks.isEmpty()) return List.of();
+        List<Bookmark> copy = new ArrayList<>(bookmarks.size());
+        for (Bookmark bookmark : bookmarks) {
+            copy.add(new Bookmark(
+                    bookmark.title(),
+                    bookmark.pageIndex(),
+                    immutableCopy(bookmark.children()),
+                    bookmark.actionType(),
+                    bookmark.uri(),
+                    bookmark.filePath()));
+        }
+        return Collections.unmodifiableList(copy);
     }
 
     /**
@@ -1821,6 +1888,7 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        cachedBookmarks = null;
         try {
             JpdfiumLib.docClose(handle);
         } finally {
