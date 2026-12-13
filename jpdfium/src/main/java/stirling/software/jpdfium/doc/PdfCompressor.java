@@ -13,8 +13,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
@@ -86,6 +90,9 @@ public final class PdfCompressor {
     // Upper bound on an inflated metadata stream: a crafted /Metadata Flate bomb
     // must not be able to exhaust the heap.
     private static final int MAX_XMP_BYTES = 4 << 20;
+    // Bounds for the per-snapshot decoded object-stream cache below.
+    private static final int MAX_CACHED_STREAM_ENTRIES = 64;
+    private static final int MAX_CACHED_STREAM_BYTES = 16 << 20;
     private static final byte[] FILTER_KEY = "/Filter".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] FLATE_FILTER = "/FlateDecode".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] STREAM_KEY = "stream".getBytes(StandardCharsets.US_ASCII);
@@ -239,8 +246,11 @@ public final class PdfCompressor {
 
         // 1. A PDF/A conformance claim pins the file's structure and colour
         //    handling; lossy image passes and metadata removal would break it,
-        //    so preserve conformance instead.
-        int pdfPart = pdfaPart(sourceBytes, markers);
+        //    so preserve conformance instead. One decoded-stream cache serves
+        //    both this check and the PDF/X check below, so the catalog
+        //    /Metadata stream is extracted and inflated only once per snapshot.
+        ObjectStreamCache objectStreams = new ObjectStreamCache();
+        int pdfPart = pdfaPart(sourceBytes, markers, objectStreams);
         boolean pdfA = pdfPart >= 1;
         boolean pdfA1 = pdfPart == 1;
         if (pdfA) {
@@ -251,7 +261,7 @@ public final class PdfCompressor {
         // JBIG2 is forbidden by PDF/X-1a and PDF/X-3 (PDF 1.3 profiles) and only
         // allowed from PDF/X-4 on. CCITT G4 is permitted by every PDF/X part.
         boolean jbig2 = opts.jbig2();
-        if (jbig2 && !pdfxAllowsJbig2(sourceBytes)) {
+        if (jbig2 && !pdfxAllowsJbig2(sourceBytes, markers, objectStreams)) {
             jbig2 = false;
             warnings.add("JBIG2 requested but the PDF/X profile forbids it; "
                     + "bilevel images keep their existing encoding");
@@ -581,10 +591,14 @@ public final class PdfCompressor {
     // catalog's /Metadata stream is inflated, never the whole file, so a large
     // embedded image is not decompressed just to look for a claim.
     static int pdfaPart(byte[] pdf) {
-        return pdfaPart(pdf, scanMarkers(pdf));
+        return pdfaPart(pdf, new ObjectStreamCache());
     }
 
-    private static int pdfaPart(byte[] pdf, Markers m) {
+    static int pdfaPart(byte[] pdf, ObjectStreamCache cache) {
+        return pdfaPart(pdf, scanMarkers(pdf), cache);
+    }
+
+    static int pdfaPart(byte[] pdf, Markers m, ObjectStreamCache cache) {
         if (pdf == null) {
             return -1;
         }
@@ -593,7 +607,7 @@ public final class PdfCompressor {
                 || m.first[N_GTS_PDFA1] >= 0;
         byte[] xmp = null;
         if (!rawPdfa) {
-            xmp = catalogMetadata(pdf, m);
+            xmp = catalogMetadata(pdf, m, cache);
             if (xmp == null || !containsAny(xmp, PDFA_MARKERS)) {
                 return -1;
             }
@@ -608,13 +622,20 @@ public final class PdfCompressor {
     // reference, extracts that object's stream, and inflates it if Flate-encoded.
     // Returns null when it cannot be read (missing, encrypted, or filtered with
     // an unsupported codec), in which case the file is not treated as PDF/A.
-    private static byte[] catalogMetadata(byte[] pdf, Markers m) {
+    private static byte[] catalogMetadata(byte[] pdf, Markers m, ObjectStreamCache cache) {
         // A page, image or font /Metadata entry can precede the catalog's, so scan
         // every /Metadata reference and return the first stream that carries a
-        // PDF/A claim, falling back to the first decodable stream.
+        // PDF/A claim, falling back to the first decodable stream. A reference
+        // repeated within one scan decodes to the same bytes as its first
+        // occurrence, which was already claim-checked, so it is skipped.
         byte[] firstDecoded = null;
+        Set<Long> seen = new HashSet<>();
         for (int k = 0; k < m.metadataCount(); k++) {
-            byte[] decoded = decodeMetadata(pdf, m.metadata()[k]);
+            int[] ref = indirectRef(pdf, m.metadata()[k] + METADATA_MARKER.length);
+            if (ref == null || !seen.add(ObjectStreamCache.key(ref[0], ref[1]))) {
+                continue;
+            }
+            byte[] decoded = cache.decodeMetadata(pdf, ref[0], ref[1]);
             if (decoded != null) {
                 if (containsAny(decoded, PDFA_MARKERS)) {
                     return decoded;
@@ -627,12 +648,10 @@ public final class PdfCompressor {
         return firstDecoded;
     }
 
-    private static byte[] decodeMetadata(byte[] pdf, int at) {
-        int[] ref = indirectRef(pdf, at + METADATA_MARKER.length);
-        if (ref == null) {
-            return null;
-        }
-        ObjectStream s = objectStream(pdf, ref[0], ref[1]);
+    // Extracts and (when Flate-encoded) inflates one object's stream; null when
+    // the object is missing or carries an unsupported filter.
+    private static byte[] decodeObjectStream(byte[] pdf, int num, int gen) {
+        ObjectStream s = objectStream(pdf, num, gen);
         if (s == null) {
             return null;
         }
@@ -641,6 +660,77 @@ public final class PdfCompressor {
         }
         // Any other declared filter (DCTDecode, etc.) is not decodable here.
         return indexOf(s.dict(), FILTER_KEY) >= 0 ? null : s.data();
+    }
+
+    // Bounded cache of decoded object streams keyed by (object number,
+    // generation), scoped to one document-bytes snapshot: the PDF/A and PDF/X
+    // detection passes share one instance, so a stream referenced repeatedly
+    // (within one scan or across both passes) is located and inflated once.
+    // Access-order LRU capped by entry count and total decoded bytes; misses
+    // (unreadable objects) are cached as null. Every hit returns a defensive
+    // copy and every store keeps its own copy, so caller mutation cannot
+    // poison the cache. Not thread-safe: confined to one detection pass.
+    static final class ObjectStreamCache {
+
+        private final LinkedHashMap<Long, byte[]> decoded =
+                new LinkedHashMap<>(16, 0.75f, true);
+        private long totalBytes;
+        private int hits;
+        private int misses;
+
+        static long key(int num, int gen) {
+            return ((long) num << 32) | (gen & 0xFFFF_FFFFL);
+        }
+
+        byte[] decodeMetadata(byte[] pdf, int num, int gen) {
+            long key = key(num, gen);
+            if (decoded.containsKey(key)) {
+                hits++;
+                byte[] hit = decoded.get(key);
+                return hit == null ? null : hit.clone();
+            }
+            misses++;
+            byte[] value = decodeObjectStream(pdf, num, gen);
+            if (value == null) {
+                decoded.put(key, null);
+                evictOverflow();
+            } else if (value.length <= MAX_CACHED_STREAM_BYTES) {
+                byte[] previous = decoded.put(key, value.clone());
+                if (previous != null) {
+                    totalBytes -= previous.length;
+                }
+                totalBytes += value.length;
+                evictOverflow();
+            }
+            return value;
+        }
+
+        private void evictOverflow() {
+            while (decoded.size() > MAX_CACHED_STREAM_ENTRIES
+                    || totalBytes > MAX_CACHED_STREAM_BYTES) {
+                var iterator = decoded.entrySet().iterator();
+                if (!iterator.hasNext()) {
+                    break;
+                }
+                Map.Entry<Long, byte[]> eldest = iterator.next();
+                if (eldest.getValue() != null) {
+                    totalBytes -= eldest.getValue().length;
+                }
+                iterator.remove();
+            }
+        }
+
+        int hits() {
+            return hits;
+        }
+
+        int misses() {
+            return misses;
+        }
+
+        int size() {
+            return decoded.size();
+        }
     }
 
     private record ObjectStream(byte[] dict, byte[] data) {}
@@ -760,7 +850,7 @@ public final class PdfCompressor {
 
     // Marker sweep over the raw bytes: one forward pass records the first offset
     // of every needle and every /Metadata offset. -1 means absent.
-    private record Markers(int[] first, int[] metadata, int metadataCount) {}
+    record Markers(int[] first, int[] metadata, int metadataCount) {}
 
     private static Markers scanMarkers(byte[] pdf) {
         if (pdf == null) {
@@ -837,6 +927,14 @@ public final class PdfCompressor {
     // is scanned first, then the catalog metadata stream, mirroring the PDF/A
     // claim detection above.
     static boolean pdfxAllowsJbig2(byte[] pdf) {
+        return pdfxAllowsJbig2(pdf, new ObjectStreamCache());
+    }
+
+    static boolean pdfxAllowsJbig2(byte[] pdf, ObjectStreamCache cache) {
+        return pdfxAllowsJbig2(pdf, null, cache);
+    }
+
+    static boolean pdfxAllowsJbig2(byte[] pdf, Markers markers, ObjectStreamCache cache) {
         if (pdf == null) {
             return true;
         }
@@ -844,7 +942,7 @@ public final class PdfCompressor {
         if (claim.isPresent()) {
             return claim.get();
         }
-        byte[] xmp = catalogMetadata(pdf, scanMarkers(pdf));
+        byte[] xmp = catalogMetadata(pdf, markers != null ? markers : scanMarkers(pdf), cache);
         if (xmp == null) {
             return true;
         }
