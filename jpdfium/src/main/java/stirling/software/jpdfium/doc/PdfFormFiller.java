@@ -210,6 +210,11 @@ public final class PdfFormFiller {
      *
      * @return a {@link FillResult} describing which fields were filled and which were skipped
      * @throws FormFillException if the PDFium form environment cannot be initialised
+     *
+     * <p>JavaScript is never executed: values are written directly, bypassing
+     * keystroke/format/validate scripts, and the /CO calculation chain does
+     * not run afterwards. Affected fields are named in
+     * {@link FillResult#warnings()} instead of silently implying viewer results.
      */
     public FillResult apply() {
         MemorySegment rawDoc = document.rawHandle();
@@ -218,12 +223,13 @@ public final class PdfFormFiller {
         List<String> filledList = new ArrayList<>();
         List<String> skippedList = new ArrayList<>();
         Set<Integer> pagesToFlatten = new LinkedHashSet<>();
+        Map<String, List<FormFieldActionTrigger>> triggersByField = new LinkedHashMap<>();
 
         FormEnv formEnv = initFormEnvironment(rawDoc);
         try {  // NOPMD - form environment needs ordered native teardown
             Map<String, List<RadioMember>> radioGroupMembers = new LinkedHashMap<>();
 
-            processStandardFields(formEnv, pageCount, filledList, pagesToFlatten, radioGroupMembers);
+            processStandardFields(formEnv, pageCount, filledList, pagesToFlatten, radioGroupMembers, triggersByField);
             processRadioGroups(formEnv.formHandle, radioGroupMembers, filledList, pagesToFlatten);
             collectSkipped(filledList, skippedList);
 
@@ -232,11 +238,12 @@ public final class PdfFormFiller {
             formEnv.arena().close();
         }
 
+        List<String> warnings = buildJavaScriptWarnings(rawDoc, filledList, triggersByField);
         int flattenedPages = flattenTouchedPages(pagesToFlatten);
         if (!filledList.isEmpty()) {
             document.markContentModified();
         }
-        return new FillResult(List.copyOf(filledList), List.copyOf(skippedList), flattenedPages);
+        return new FillResult(List.copyOf(filledList), List.copyOf(skippedList), flattenedPages, warnings);
     }
 
     record FormEnv(MemorySegment formHandle, Arena arena) {}
@@ -263,7 +270,8 @@ public final class PdfFormFiller {
     private void processStandardFields(FormEnv formEnv, int pageCount,
                                         List<String> filledList,
                                         Set<Integer> pagesToFlatten,
-                                        Map<String, List<RadioMember>> radioGroupMembers) {
+                                        Map<String, List<RadioMember>> radioGroupMembers,
+                                        Map<String, List<FormFieldActionTrigger>> triggersByField) {
         for (int pageIdx = 0; pageIdx < pageCount; pageIdx++) {
             boolean[] pageModified = {false};
             PdfPage pdfPage = document.page(pageIdx);
@@ -277,7 +285,7 @@ public final class PdfFormFiller {
                     if (MemorySegment.NULL.equals(annot)) continue;
                     try {
                         processAnnotation(formEnv.formHandle, rawPage, annot, annotIdx, pageIdx,
-                                filledList, pageModified, radioGroupMembers);
+                                filledList, pageModified, radioGroupMembers, triggersByField);
                     } finally {
                         safeSilent0(AnnotationBindings.FPDFPage_CloseAnnot, annot);
                     }
@@ -324,14 +332,28 @@ public final class PdfFormFiller {
     private void processAnnotation(MemorySegment formHandle, MemorySegment rawPage,
                                     MemorySegment annot, int annotIdx, int pageIdx,
                                     List<String> filledList, boolean[] pageModified,
-                                    Map<String, List<RadioMember>> radioGroupMembers) throws Throwable {
+                                    Map<String, List<RadioMember>> radioGroupMembers,
+                                    Map<String, List<FormFieldActionTrigger>> triggersByField) throws Throwable {
         int subtype = safeInt0(AnnotationBindings.FPDFAnnot_GetSubtype, annot);
         if (subtype != 20) return; // 20 = FPDF_ANNOT_WIDGET
 
+        String fieldName = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldName, formHandle, annot);
+        // Audit only (never executed): record which JS triggers this field
+        // carries, including read-only calculated fields that never fill.
+        if (!fieldName.isEmpty()) {
+            List<FormFieldActionTrigger> present =
+                    FieldActionProbe.presentTriggers(formHandle, annot);
+            triggersByField.merge(fieldName, present, (a, b) -> {
+                java.util.EnumSet<FormFieldActionTrigger> union =
+                        java.util.EnumSet.copyOf(a.isEmpty()
+                                ? java.util.EnumSet.noneOf(FormFieldActionTrigger.class) : java.util.EnumSet.copyOf(a));
+                union.addAll(b);
+                return List.copyOf(union);
+            });
+        }
+
         int flags = safeInt0b(AnnotationBindings.FPDFAnnot_GetFormFieldFlags, formHandle, annot);
         if ((flags & 1) != 0) return; // read-only
-
-        String fieldName = readWideString(AnnotationBindings.FPDFAnnot_GetFormFieldName, formHandle, annot);
         int typeCode = safeInt0b(AnnotationBindings.FPDFAnnot_GetFormFieldType, formHandle, annot);
         FormFieldType ft = FormFieldType.fromCode(typeCode);
 
@@ -589,6 +611,65 @@ public final class PdfFormFiller {
             }
         }
         return indices;
+    }
+
+    /**
+     * Honesty warnings for JavaScript this library cannot run: filled
+     * fields whose /K, /F, /V, /Fo or /Bl scripts were bypassed, filled
+     * fields whose /C script did not run, and calculated fields whose
+     * stored values may be stale now that their inputs changed.
+     */
+    private List<String> buildJavaScriptWarnings(
+            MemorySegment rawDoc, List<String> filledList,
+            Map<String, List<FormFieldActionTrigger>> triggersByField) {
+        List<String> warnings = new ArrayList<>();
+        Set<String> calcWarned = new LinkedHashSet<>();
+        for (String name : filledList) {
+            List<FormFieldActionTrigger> triggers = triggersByField.getOrDefault(name, List.of());
+            List<String> otherKeys = new ArrayList<>();
+            for (FormFieldActionTrigger t : triggers) {
+                if (t != FormFieldActionTrigger.CALCULATE) otherKeys.add(t.pdfKey());
+            }
+            if (!otherKeys.isEmpty()) {
+                warnings.add("Field '" + name + "' has JavaScript additional actions ("
+                        + String.join(", ", otherKeys) + ") that were not executed; "
+                        + "the written value bypasses them.");
+            }
+            if (triggers.contains(FormFieldActionTrigger.CALCULATE)) {
+                warnings.add("Field '" + name + "' has a /C JavaScript calculate action "
+                        + "that was not executed; JPDFium never runs JavaScript or the "
+                        + "/CO calculation chain.");
+                calcWarned.add(name);
+            }
+        }
+        if (!filledList.isEmpty()) {
+            FieldActionProbe.CalculationOrder co = FieldActionProbe.calculationOrder(rawDoc);
+            Set<String> staleWarned = new LinkedHashSet<>();
+            if (co.known()) {
+                for (int i = 0; i < co.fieldNames().size(); i++) {
+                    String name = co.fieldNames().get(i);
+                    if (name.isEmpty() || calcWarned.contains(name) || staleWarned.contains(name)) continue;
+                    if (triggersByField.getOrDefault(name, List.of())
+                            .contains(FormFieldActionTrigger.CALCULATE)) {
+                        warnings.add("Field '" + name + "' is #" + i + " in the /CO calculation "
+                                + "order and has a /C JavaScript calculate action; its stored "
+                                + "value was not recalculated after filling and may be stale "
+                                + "in the saved file.");
+                        staleWarned.add(name);
+                    }
+                }
+            }
+            for (Map.Entry<String, List<FormFieldActionTrigger>> e : triggersByField.entrySet()) {
+                String name = e.getKey();
+                if (calcWarned.contains(name) || staleWarned.contains(name)) continue;
+                if (!e.getValue().contains(FormFieldActionTrigger.CALCULATE)) continue;
+                String where = co.known() ? "not listed in /CO" : "/CO could not be read";
+                warnings.add("Field '" + name + "' (" + where + ") has a /C JavaScript "
+                        + "calculate action; its stored value was not recalculated after "
+                        + "filling and may be stale in the saved file.");
+            }
+        }
+        return List.copyOf(warnings);
     }
 
     private void collectSkipped(List<String> filled, List<String> skipped) {

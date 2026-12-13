@@ -93,6 +93,47 @@ public final class FormFillBindings {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS,
                     NativeLayouts.C_ULONG, ADDRESS));
 
+    /** Fully qualified terminal-field name by EPDF form-model index (UTF-16LE). */
+    public static final MethodHandle EPDFForm_GetFieldName = downcallOptional(
+            "EPDFForm_GetFieldName",
+            FunctionDescriptor.of(NativeLayouts.C_ULONG, ADDRESS, JAVA_INT, ADDRESS,
+                    NativeLayouts.C_ULONG));
+
+    /** Raw entry count of the /AcroForm /CO calculation-order array. */
+    public static final MethodHandle EPDFForm_CountCalculationOrder = downcallOptional(
+            "EPDFForm_CountCalculationOrder", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    /** EPDF form-model field index at a /CO position, or -1 when unresolved. */
+    public static final MethodHandle EPDFForm_GetCalculationOrderFieldIndex = downcallOptional(
+            "EPDFForm_GetCalculationOrderFieldIndex",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+    /** Annotation-plane /AA events ({@code EPDF_ANNOT_ACTION_*}): focus = 5, blur = 6. */
+    public static final int EPDF_ANNOT_ACTION_FOCUS = 5;
+    public static final int EPDF_ANNOT_ACTION_BLUR = 6;
+
+    /** Detached action model for an annotation /A or /AA event; NULL when absent. */
+    public static final MethodHandle EPDFAnnot_GetActionModel = downcallOptional(
+            "EPDFAnnot_GetActionModel", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+
+    /** Release a detached EPDF action model. Extracts only; never executes. */
+    public static final MethodHandle EPDFAction_CloseModel = downcallOptional(
+            "EPDFAction_CloseModel", FunctionDescriptor.ofVoid(ADDRESS));
+
+    /** Root node id of a detached action model (uint32; -1 == INVALID). */
+    public static final MethodHandle EPDFAction_GetRootNode = downcallOptional(
+            "EPDFAction_GetRootNode", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    /** Whether a node carries /JS belonging to a JavaScript/Rendition action. */
+    public static final MethodHandle EPDFAction_NodeHasJavaScript = downcallOptional(
+            "EPDFAction_NodeHasJavaScript", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+    /** Decoded /JS of a node as UTF-16LE; returns required byte length incl. NUL. */
+    public static final MethodHandle EPDFAction_GetNodeJavaScript = downcallOptional(
+            "EPDFAction_GetNodeJavaScript",
+            FunctionDescriptor.of(NativeLayouts.C_ULONG, ADDRESS, JAVA_INT, ADDRESS,
+                    NativeLayouts.C_ULONG));
+
     /** Invoke {@code EPDFForm_ResetField} with the native C {@code unsigned long} size. */
     public static int resetField(MemorySegment document, int fieldObjNum, MemorySegment buffer,
                                  int bufferSize, MemorySegment outCount) throws Throwable {

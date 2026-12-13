@@ -21,6 +21,11 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  *
  * <p>Requires a FORMHANDLE obtained via FPDFDOC_InitFormFillEnvironment.
  * Each widget annotation is inspected for field type, name, value, options, etc.
+ *
+ * <p>JavaScript is never executed: {@link FormField#additionalActionTriggers()}
+ * and {@link FormField#calculationOrderIndex()} expose the declared /AA
+ * triggers and /CO slot so callers can tell stored values that a viewer's
+ * calculate chain might have replaced.
  */
 public final class PdfFormReader {
 
@@ -34,11 +39,12 @@ public final class PdfFormReader {
      * @return all form fields found
      */
     public static List<FormField> readAll(MemorySegment rawDoc, List<MemorySegment> pages) {
+        FieldActionProbe.CalculationOrder co = FieldActionProbe.calculationOrder(rawDoc);
         try (var res = initFormResource(rawDoc)) {
             if (res.formHandle.equals(MemorySegment.NULL)) return Collections.emptyList();
             List<FormField> fields = new ArrayList<>();
             for (int p = 0; p < pages.size(); p++) {
-                fields.addAll(readPageInternal(res.formHandle, pages.get(p), p));
+                fields.addAll(readPageInternal(res.formHandle, pages.get(p), p, co));
             }
             return Collections.unmodifiableList(fields);
         }
@@ -53,27 +59,30 @@ public final class PdfFormReader {
      * @return form fields on this page
      */
     public static List<FormField> readPage(MemorySegment rawDoc, MemorySegment rawPage, int pageIndex) {
+        FieldActionProbe.CalculationOrder co = FieldActionProbe.calculationOrder(rawDoc);
         try (var res = initFormResource(rawDoc)) {
             if (res.formHandle.equals(MemorySegment.NULL)) return Collections.emptyList();
-            return readPageInternal(res.formHandle, rawPage, pageIndex);
+            return readPageInternal(res.formHandle, rawPage, pageIndex, co);
         }
     }
 
-    private static List<FormField> readPageInternal(MemorySegment formHandle, MemorySegment rawPage, int pageIndex) {
+    private static List<FormField> readPageInternal(MemorySegment formHandle, MemorySegment rawPage, int pageIndex,
+                                                      FieldActionProbe.CalculationOrder co) {
         // FORM_OnAfterLoadPage is required for export values, IsChecked, and other
         // form-field metadata to become available on the annotations.
         try { FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, formHandle); }
         catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
         try {
-            return readPageAnnotations(formHandle, rawPage, pageIndex);
+            return readPageAnnotations(formHandle, rawPage, pageIndex, co);
         } finally {
             try { FormFillBindings.FORM_OnBeforeClosePage.invokeExact(rawPage, formHandle); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
     }
 
-    private static List<FormField> readPageAnnotations(MemorySegment formHandle, MemorySegment rawPage, int pageIndex) {
+    private static List<FormField> readPageAnnotations(MemorySegment formHandle, MemorySegment rawPage, int pageIndex,
+                                                         FieldActionProbe.CalculationOrder co) {
         int annotCount;
         try {
             annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
@@ -136,8 +145,14 @@ public final class PdfFormReader {
                 }
 
                 Rect rect = getAnnotRect(annot);
+                // Read-only audit: which JS triggers exist (never executed here)
+                // and this field's slot in the declared /CO chain, if readable.
+                List<FormFieldActionTrigger> triggers =
+                        FieldActionProbe.presentTriggers(formHandle, annot);
+                int coIndex = co.known() ? co.fieldNames().indexOf(name) : -2;
                 fields.add(new FormField(pageIndex, name, fieldType, value, exportValue,
-                        checked, readOnly, required, tooltip, options, selectedIndices, rect));
+                        checked, readOnly, required, tooltip, options, selectedIndices, rect,
+                        triggers, coIndex));
             } finally {
                 try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
                 catch (Throwable t) { NativeRuntime.rethrowFatal(t); }

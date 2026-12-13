@@ -151,15 +151,40 @@ public final class DocInfo {
         b.estimatedTextPages = textPages;
         b.blankPages = Collections.unmodifiableList(blanks);
 
-        // JavaScript
+        // JavaScript: named document actions plus annotation additional
+        // actions (/AA). Counting only the former reported AA-only
+        // documents as script-free. Scripts are counted, never executed.
         try {
             b.javaScriptCount = (int) JavaScriptBindings.FPDFDoc_GetJavaScriptActionCount.invokeExact(rawDoc);
-            b.hasJavaScript = b.javaScriptCount > 0;
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
-            b.hasJavaScript = false;
             b.javaScriptCount = 0;
         }
+        if (totalAnnots > 0) {
+            // Second page pass (pages are not all held open at once): the
+            // inspector needs every page handle live simultaneously.
+            List<PdfPage> aaPages = new ArrayList<>();
+            List<MemorySegment> rawPages = new ArrayList<>();
+            try {
+                for (int i = 0; i < b.pageCount; i++) {
+                    PdfPage page = doc.page(i);
+                    aaPages.add(page);
+                    rawPages.add(page.rawHandle());
+                }
+                b.javaScriptCount += PdfJavaScriptInspector.annotationScripts(rawDoc, rawPages).size();
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+            } finally {
+                for (PdfPage open : aaPages) {
+                    try {
+                        open.close();
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                    }
+                }
+            }
+        }
+        b.hasJavaScript = b.javaScriptCount > 0;
 
         // Signatures
         b.signatureCount = PdfSignatures.count(rawDoc);
@@ -206,7 +231,9 @@ public final class DocInfo {
     public boolean isEncrypted() { return encrypted; }
     public int pageCount() { return pageCount; }
     public List<PageSize> pageSizes() { return pageSizes; }
+    /** True when named document JavaScript or any /AA script exists (none is executed). */
     public boolean hasJavaScript() { return hasJavaScript; }
+    /** Named document actions plus annotation /AA scripts (K/F/V/C/Fo/Bl). */
     public int javaScriptCount() { return javaScriptCount; }
     public boolean hasSignatures() { return hasSignatures; }
     public int signatureCount() { return signatureCount; }

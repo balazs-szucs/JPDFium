@@ -533,6 +533,9 @@ public final class PdfAnnotationExchange {
                 warnings.add("Skipped XFDF form fields: "
                         + String.join(", ", result.skippedFields()));
             }
+            // Propagate JS-honesty warnings (bypassed /AA, stale /C values):
+            // imported values bypass scripts just like direct fills do.
+            warnings.addAll(result.warnings());
             return result.filledCount();
         } catch (RuntimeException e) {
             warnings.add("Failed to import XFDF form fields: " + e.getMessage());

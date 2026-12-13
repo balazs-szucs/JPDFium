@@ -125,6 +125,16 @@ public final class AnnotationBindings {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
     public static final MethodHandle FPDFAnnot_GetFormFieldExportValue = downcall("FPDFAnnot_GetFormFieldExportValue",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+    // Event types for FPDFAnnot_GetFormAdditionalActionJavaScript
+    // (FPDF_ANNOT_AACTION_* in fpdf_annot.h). Only these four field events
+    // are accepted; any other value (including 0..3) returns 0. Focus and
+    // blur (/Fo, /Bl) are annotation-plane events exposed separately via
+    // EPDFAnnot_GetActionModel.
+    public static final int FPDF_ANNOT_AACTION_KEY_STROKE = 12;
+    public static final int FPDF_ANNOT_AACTION_FORMAT = 13;
+    public static final int FPDF_ANNOT_AACTION_VALIDATE = 14;
+    public static final int FPDF_ANNOT_AACTION_CALCULATE = 15;
+
     public static final MethodHandle FPDFAnnot_GetFormAdditionalActionJavaScript = downcall("FPDFAnnot_GetFormAdditionalActionJavaScript",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
 
