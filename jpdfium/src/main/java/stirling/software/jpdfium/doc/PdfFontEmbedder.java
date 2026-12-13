@@ -154,7 +154,17 @@ public final class PdfFontEmbedder {
             List.of("droidsansfallbackfull", "notosanssc", "arialunicode", "arialunicodems"),
             List.of("notosansarabic", "traditionalarabic"),
             List.of("liberationsans", "swiss742"),
-            List.of("droidsansfallbackfull", "notosanssc", "gonotocurrent"));
+            List.of("droidsansfallbackfull", "notosanssc", "gonotocurrent"),
+            // Korean sans (gothic): Malgun Gothic, Dotum/Gulim, Apple SD Gothic Neo,
+            // Noto Sans KR/CJK KR and the Nanum Gothic/Square families.
+            List.of("droidsansfallbackfull", "malgungothic", "dotum", "dotumche", "gulim",
+                    "gulimche", "applesdgothicneo", "notosanskr", "notosanscjkkr", "nanumgothic",
+                    "nanumbarungothic", "nanumsquare", "nanumsquarer", "nanumsquareround",
+                    "nanumsquareroundr"),
+            // Korean serif (batang/myeongjo): Batang, Gungsuh, Apple Myungjo,
+            // Noto Serif KR/CJK KR and Nanum Myeongjo.
+            List.of("droidsansfallbackfull", "batang", "batangche", "gungsuh", "gungsuhche",
+                    "applemyungjo", "notoserifkr", "notoserifcjkkr", "nanummyeongjo"));
     private static final String FONT_MANIFEST = "/fonts/manifest.tsv";
     private static final String FONT_RESOURCE_ROOT = "/fonts/";
     private static volatile Map<String, Face> BUNDLED_FACES;
