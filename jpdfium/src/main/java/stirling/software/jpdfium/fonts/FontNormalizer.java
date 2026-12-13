@@ -145,6 +145,9 @@ public final class FontNormalizer {
      * @param codepoints  Unicode codepoints to retain in the subset
      * @param retainGids  if true, keep original GIDs (HB_SUBSET_FLAGS_RETAIN_GIDS)
      * @return subsetted font bytes
+     * @throws IllegalArgumentException when the OS/2 {@code fsType} forbids subsetting:
+     *                                  restricted licence (0x0002), bitmap-only embedding
+     *                                  (0x0200), or the no-subsetting bit (0x0100)
      */
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
         return FontLib.subset(fontData, codepoints, retainGids);

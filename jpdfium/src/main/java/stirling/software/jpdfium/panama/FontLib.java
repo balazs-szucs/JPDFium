@@ -7,6 +7,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -259,7 +260,64 @@ public final class FontLib {
         });
     }
 
+    /** OS/2 fsType bit 1: embedding restricted by licence; no embedding permitted. */
+    private static final int FS_TYPE_RESTRICTED = 0x0002;
+    /** OS/2 fsType bit 8: subsetting not permitted; the program may only be embedded whole. */
+    private static final int FS_TYPE_NO_SUBSETTING = 0x0100;
+    /** OS/2 fsType bit 9: bitmap-only embedding; outline programs must not be embedded. */
+    private static final int FS_TYPE_BITMAP_ONLY = 0x0200;
+
+    /**
+     * The OS/2 {@code fsType} embedding-permission bits of a font program, or 0 when the
+     * program carries no OS/2 table (bare CFF/Type 1) or cannot be parsed. For a collection
+     * the first face is read. Values below 0 are reserved for "unknown" by callers.
+     */
+    public static int fsType(byte[] fontData) {
+        if (fontData == null || fontData.length < 12) return 0;
+        try {
+            ByteBuffer b = ByteBuffer.wrap(fontData);
+            int face = b.getInt(0) == 0x74746366 && fontData.length >= 16 ? b.getInt(12) : 0;
+            if (face < 0 || face + 6 > fontData.length) return 0;
+            for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
+                int record = face + 12 + 16 * i;
+                if (record + 16 > fontData.length) break;
+                if (b.getInt(record) == 0x4F532F32) {
+                    int offset = b.getInt(record + 8);
+                    if (offset < 0 || offset + 10 > fontData.length) return 0;
+                    return b.getShort(offset + 8) & 0xFFFF;
+                }
+            }
+        } catch (RuntimeException malformed) {
+            return 0;
+        }
+        return 0;
+    }
+
+    /**
+     * Whether {@code fsType} permits embedding the program at all. The restricted-licence
+     * and bitmap-only bits forbid embedding regardless of any other bits in combination;
+     * installable (0), editable (0x0008) and preview-and-print (0x0004) all permit it, as
+     * does the no-subsetting bit (embedding whole is the permitted form). A negative value
+     * means "unknown" and is permitted, matching the manifest fallback.
+     */
+    public static boolean embeddingPermitted(int fsType) {
+        return fsType < 0 || (fsType & (FS_TYPE_RESTRICTED | FS_TYPE_BITMAP_ONLY)) == 0;
+    }
+
+    /** Whether {@code fsType} permits subsetting in addition to embedding; see bit 8 above. */
+    public static boolean subsettingPermitted(int fsType) {
+        return embeddingPermitted(fsType)
+                && (fsType < 0 || (fsType & FS_TYPE_NO_SUBSETTING) == 0);
+    }
+
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
+        int fsType = fsType(fontData);
+        if (!subsettingPermitted(fsType)) {
+            throw new IllegalArgumentException("subsetting not permitted by fsType 0x"
+                    + Integer.toHexString(fsType)
+                    + ": restricted licence, bitmap-only embedding, or the no-subsetting bit"
+                    + " (0x0100) is set; embed the program whole where embedding is permitted");
+        }
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
