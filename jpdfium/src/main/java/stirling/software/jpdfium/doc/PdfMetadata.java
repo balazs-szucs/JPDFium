@@ -19,6 +19,15 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  * <p>All metadata values are extracted via PDFium's {@code FPDF_GetMetaText}
  * using the double-call buffer pattern.
  *
+ * <p>Each instance caches the values it has read (one slot per
+ * {@link MetadataTag}), so repeated queries on a held instance do not
+ * re-enter native code. Tags not yet read on this instance still load
+ * natively on demand. The cache cannot observe writes made through other
+ * APIs after a value was read here: create a fresh instance via
+ * {@link #of(MemorySegment)} after mutating the document to see new values.
+ * ({@code PdfDocument.metadata(...)} layers a setter-invalidated,
+ * generation-keyed snapshot on top of this reader.)
+ *
  * <pre>{@code
  * try (var doc = PdfDocument.open(Path.of("input.pdf"))) {
  *     PdfMetadata meta = PdfMetadata.of(doc);
@@ -32,8 +41,16 @@ public final class PdfMetadata {
 
     private final MemorySegment rawDocSegment;
 
+    /** Per-tag cache, indexed by {@link MetadataTag#ordinal()}; slots guarded by {@link #cacheLock}. */
+    private final Object cacheLock = new Object();
+    private final Optional<String>[] cachedValues;
+    private final boolean[] cachedLoaded;
+
+    @SuppressWarnings("unchecked")
     private PdfMetadata(MemorySegment rawDocSegment) {
         this.rawDocSegment = rawDocSegment;
+        this.cachedValues = (Optional<String>[]) new Optional<?>[MetadataTag.values().length];
+        this.cachedLoaded = new boolean[MetadataTag.values().length];
     }
 
     /**
@@ -61,6 +78,19 @@ public final class PdfMetadata {
      * @return the value, or empty if not present
      */
     public Optional<String> get(MetadataTag tag) {
+        synchronized (cacheLock) {
+            int slot = tag.ordinal();
+            if (cachedLoaded[slot]) {
+                return cachedValues[slot];
+            }
+            Optional<String> value = loadUncached(tag);
+            cachedValues[slot] = value;
+            cachedLoaded[slot] = true;
+            return value;
+        }
+    }
+
+    private Optional<String> loadUncached(MetadataTag tag) {
         if (rawDocSegment == null || rawDocSegment.equals(MemorySegment.NULL) || rawDocSegment.address() == 0) {
             return Optional.empty();
         }

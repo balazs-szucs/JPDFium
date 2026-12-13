@@ -57,6 +57,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -97,6 +99,35 @@ public final class PdfDocument implements AutoCloseable {
 
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
+
+    /**
+     * Cached document-information snapshot: /Info metadata map, page count and
+     * /Trapped status, loaded lazily on first query and served without further
+     * native calls until the document changes. Each holder is tagged with the
+     * {@link #contentGeneration} it was loaded at, so a snapshot can never be
+     * served across a mutation; the caches are also cleared eagerly by
+     * {@link #markContentModified()}, {@link #refreshRawHandle()} and
+     * {@link #close()}. Every metadata setter ({@link #setMetadata},
+     * {@link #setTrappedFalse}, the XMP redactors) and every page-count-changing
+     * edit reaches one of those hooks before it can change the values, because
+     * they all go through {@link #rawHandle()}/{@link #nativeHandle()} (which
+     * mark the document modified) or an explicit refresh. Writes made through a
+     * previously obtained raw handle remain invisible, matching the documented
+     * {@link #rawHandle()} contract.
+     */
+    private record InfoSnapshot(int generation, Map<String, String> values) {}
+    private record IntSnapshot(int generation, int value) {}
+
+    private final Object infoCacheLock = new Object();
+    private volatile InfoSnapshot metadataSnapshot;
+    private volatile IntSnapshot pageCountSnapshot;
+    private volatile IntSnapshot trappedSnapshot;
+
+    private void invalidateInfoCache() {
+        metadataSnapshot = null;
+        pageCountSnapshot = null;
+        trappedSnapshot = null;
+    }
 
     /**
      * Temporary file this document owns, deleted on {@link #close()}.
@@ -154,6 +185,8 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        // The native document was replaced, so any cached info snapshot is stale.
+        invalidateInfoCache();
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -179,6 +212,9 @@ public final class PdfDocument implements AutoCloseable {
     public void markContentModified() {
         contentGeneration.incrementAndGet();
         contentModified = true;
+        // Any edit can in principle change /Info values or the page count, so
+        // drop the cached info snapshot; the next query reloads it natively.
+        invalidateInfoCache();
     }
 
     /**
@@ -764,7 +800,21 @@ public final class PdfDocument implements AutoCloseable {
      */
     public int pageCount() {
         ensureOpen();
-        return JpdfiumLib.docPageCount(handle);
+        int generation = contentGeneration.get();
+        IntSnapshot snapshot = pageCountSnapshot;
+        if (snapshot != null && snapshot.generation() == generation) {
+            return snapshot.value();
+        }
+        synchronized (infoCacheLock) {
+            generation = contentGeneration.get();
+            snapshot = pageCountSnapshot;
+            if (snapshot != null && snapshot.generation() == generation) {
+                return snapshot.value();
+            }
+            int loaded = JpdfiumLib.docPageCount(handle);
+            pageCountSnapshot = new IntSnapshot(generation, loaded);
+            return loaded;
+        }
     }
 
     /**
@@ -1541,6 +1591,24 @@ public final class PdfDocument implements AutoCloseable {
     /** Get /Trapped status matching {@link DocBindings} constants. */
     public int getTrapped() {
         ensureOpen();
+        int generation = contentGeneration.get();
+        IntSnapshot snapshot = trappedSnapshot;
+        if (snapshot != null && snapshot.generation() == generation) {
+            return snapshot.value();
+        }
+        synchronized (infoCacheLock) {
+            generation = contentGeneration.get();
+            snapshot = trappedSnapshot;
+            if (snapshot != null && snapshot.generation() == generation) {
+                return snapshot.value();
+            }
+            int loaded = loadTrapped();
+            trappedSnapshot = new IntSnapshot(generation, loaded);
+            return loaded;
+        }
+    }
+
+    private int loadTrapped() {
         if (DocBindings.EPDF_GetMetaTrapped == null) return DocBindings.PDFTRAPPED_NOTSET;
         try {
             return (int) DocBindings.EPDF_GetMetaTrapped.invokeExact(rawHandleForRead());
@@ -1610,21 +1678,51 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Get all document metadata as key->value map.
+     *
+     * <p>Values come from a per-document cached snapshot (see the info-cache
+     * note on this class): repeated queries do not re-enter native code until
+     * the document is edited. The returned map is a fresh mutable copy, so
+     * callers may modify it without affecting the cache.
      */
     public Map<String, String> metadata() {
-        return PdfMetadata.of(rawHandleForRead()).all();
+        ensureOpen();
+        return new LinkedHashMap<>(metadataSnapshot());
     }
 
     /**
      * Get a specific metadata value by tag (e.g., "Title", "Author", "Creator").
+     * Only the standard {@link MetadataTag} keys are recognised; any other tag
+     * (including {@code null}) yields {@link Optional#empty()} without touching
+     * native code, exactly as before caching was added.
      */
     public Optional<String> metadata(String tag) {
         for (MetadataTag metadataTag : MetadataTag.values()) {
             if (metadataTag.pdfKey().equalsIgnoreCase(tag)) {
-                return PdfMetadata.of(rawHandleForRead()).get(metadataTag);
+                ensureOpen();
+                return Optional.ofNullable(metadataSnapshot().get(metadataTag.pdfKey()));
             }
         }
         return Optional.empty();
+    }
+
+    /** Immutable /Info snapshot, loaded natively on first use after a mutation. */
+    private Map<String, String> metadataSnapshot() {
+        int generation = contentGeneration.get();
+        InfoSnapshot snapshot = metadataSnapshot;
+        if (snapshot != null && snapshot.generation() == generation) {
+            return snapshot.values();
+        }
+        synchronized (infoCacheLock) {
+            generation = contentGeneration.get();
+            snapshot = metadataSnapshot;
+            if (snapshot != null && snapshot.generation() == generation) {
+                return snapshot.values();
+            }
+            Map<String, String> loaded =
+                    Collections.unmodifiableMap(new LinkedHashMap<>(PdfMetadata.of(rawHandleForRead()).all()));
+            metadataSnapshot = new InfoSnapshot(generation, loaded);
+            return loaded;
+        }
     }
 
     /**
@@ -1824,6 +1922,7 @@ public final class PdfDocument implements AutoCloseable {
         try {
             JpdfiumLib.docClose(handle);
         } finally {
+            invalidateInfoCache();
             // PDFium has released its handle on the temp file, so it can go now.
             // A still-locked file (Windows) falls back to delete-on-exit rather
             // than leaving document content behind for an unbounded time.
