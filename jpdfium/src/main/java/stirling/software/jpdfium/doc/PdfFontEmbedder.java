@@ -62,8 +62,12 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * non-symbolic font backed by a TrueType or OpenType program that permits subsetting is
  * embedded as a subset of the glyphs its codes can reach; Type 1 and bare CFF programs are
  * embedded whole. Signed
- * documents are refused because the rewrite invalidates their signatures, and a CIDFont keeps
- * its CID-to-glyph mapping, so its program must use the original glyph order.
+ * documents are refused because the rewrite invalidates their signatures. In missing-font
+ * embedding, a programless Identity CID font is remapped through its /ToUnicode CMap (a
+ * rebuilt /CIDToGIDMap for TrueType donors) and, when its donor permits subsetting, embedded
+ * as a subset of the drawn glyphs with retained glyph IDs; a descendant with no /W gains
+ * donor widths for the mapped CIDs whose advance differs from /DW. Explicit embedding keeps
+ * the CID-to-glyph mapping as-is, so its program must use the original glyph order.
  */
 public final class PdfFontEmbedder {
 
@@ -473,6 +477,15 @@ public final class PdfFontEmbedder {
             if (subset) start = 7;
         }
         int end = name.length();
+        // Type0 producers (iText CFF output) suffix the encoding onto the
+        // /BaseFont, e.g. "Foo-Identity-H"; that is not a distinct face.
+        for (String suffix : new String[] {"-Identity-H", "-Identity-V"}) {
+            if (end - start > suffix.length()
+                    && name.regionMatches(end - suffix.length(), suffix, 0, suffix.length())) {
+                end -= suffix.length();
+                break;
+            }
+        }
         if (trimSuffixes) {
             boolean trimmed = true;
             while (trimmed) {

@@ -2198,6 +2198,51 @@ bool donorCoversDrawnCids(FT_Face face, std::map<uint32_t, uint32_t> const& unic
     });
 }
 
+// A retained-GID subset keeps every required glyph at its original GID, so
+// an Identity CIDToGIDMap, a generated remap stream, and /W entries stay
+// valid unchanged. Accept the subset only when each required glyph still
+// loads and still maps from its Unicode value.
+bool subsetCoversCids(FT_Library lib, std::string const& subset, std::set<FT_UInt> const& glyphs,
+                      std::map<FT_UInt, uint32_t> const& unicodeByGid) {
+    FT_Face face = nullptr;
+    if (subset.empty() || FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(subset.data()),
+                                             FT_Long(subset.size()), 0, &face))
+        return false;
+    bool covers = !FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+    for (FT_UInt gid : glyphs) {
+        if (!covers || FT_Load_Glyph(face, gid, FT_LOAD_NO_SCALE)) covers = false;
+    }
+    for (auto const& [gid, unicode] : unicodeByGid) {
+        if (!covers || FT_Get_Char_Index(face, unicode) != gid) covers = false;
+    }
+    FT_Done_Face(face);
+    return covers;
+}
+
+// A programless CID descendant often declares only /DW, so every substituted
+// glyph would take the default width whatever the donor's advance is. Add
+// /W entries for the mapped CIDs whose donor advance differs from /DW; an
+// existing /W (even partial) is the author's layout and is never touched.
+void addCidWidths(QPDFObjectHandle target, FT_Face face,
+                  std::map<uint32_t, FT_UInt> const& gidByCid) {
+    if (target.hasKey("/W") || !face->units_per_EM) return;
+    auto dw = target.getKey("/DW");
+    long long defaultWidth = dw.isInteger() ? dw.getIntValue() : 1000;
+    auto widths = QPDFObjectHandle::newArray();
+    for (auto const& [cid, gid] : gidByCid) {
+        if (FT_Load_Glyph(face, gid, FT_LOAD_NO_SCALE)) continue;
+        // With FT_LOAD_NO_SCALE on an unsized face, advance.x is in font units.
+        long long width =
+            (static_cast<long long>(face->glyph->advance.x) * 1000) / face->units_per_EM;
+        if (width == defaultWidth) continue;
+        widths.appendItem(QPDFObjectHandle::newInteger(cid));
+        auto single = QPDFObjectHandle::newArray();
+        single.appendItem(QPDFObjectHandle::newInteger(width));
+        widths.appendItem(single);
+    }
+    if (widths.getArrayNItems()) target.replaceKey("/W", widths);
+}
+
 void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool symbolic) {
     auto enc = parseEncoding(font);
     auto unicodeOf = unicodeByGlyph(face, symbolic);
@@ -2502,6 +2547,49 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 if (resolvable) subset = subsetProgram(program, glyphs);
                 if (!reachesSameGlyphs(lib, subset, program.face, enc)) subset.clear();
                 if (subset.empty()) glyphs.clear();
+            } else if (cid && !hasProgram && mode == 1 && !program.noSubsetting &&
+                       (program.kind == ProgramKind::TrueType ||
+                        program.kind == ProgramKind::OpenType) &&
+                       !cidUnicode.empty()) {
+                // Programless CID fonts were embedded whole: a page drawing
+                // a handful of CJK glyphs carried the donor's full
+                // multi-megabyte glyf or CFF program. Subset to the drawn
+                // glyphs only, with retained GIDs, so an Identity
+                // CIDToGIDMap, the remap stream built below, and /W entries
+                // stay valid unchanged. The drawn-code scan is the coverage
+                // proof: when it fails, or no drawn code resolves, the whole
+                // program is kept instead.
+                if (auto drawn = drawnCids(font); drawn && !drawn->empty()) {
+                    std::map<FT_UInt, uint32_t> unicodeByGid;
+                    glyphs.insert(0);
+                    bool coverable = true;
+                    for (uint32_t code : *drawn) {
+                        auto entry = cidUnicode.find(code);
+                        if (entry != cidUnicode.end()) {
+                            FT_UInt gid = FT_Get_Char_Index(program.face, entry->second);
+                            if (!gid) {
+                                coverable = false;
+                                break;
+                            }
+                            glyphs.insert(gid);
+                            unicodeByGid.emplace(gid, entry->second);
+                        } else if (!cidRemap && code < FT_UInt(program.face->num_glyphs)) {
+                            // Identity order without a ToUnicode entry: the
+                            // CID itself is the glyph that must stay reachable.
+                            glyphs.insert(FT_UInt(code));
+                        } else {
+                            coverable = false;
+                            break;
+                        }
+                    }
+                    if (coverable) {
+                        subset = subsetProgram(program, glyphs);
+                        if (subset.size() >= program.bytes.size() ||
+                            !subsetCoversCids(lib, subset, glyphs, unicodeByGid))
+                            subset.clear();
+                    }
+                    if (subset.empty()) glyphs.clear();
+                }
             }
             std::string current = subtype.isName() ? subtype.getName() : "";
             auto wrapper = descriptor.getKey("/FontFile3");
@@ -2546,6 +2634,19 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                                           qpdf.get(), std::string(map.begin(), map.end())));
                 }
                 setToUnicode(*qpdf, font, codes, true);
+                if (mode == 1 && !explicitCidMapping) addCidWidths(target, program.face, gidByCid);
+            }
+            // CFF-backed CID fonts have no /CIDToGIDMap to rebuild (the
+            // donor's glyph order is the CID order), but a missing /W still
+            // leaves every glyph at the /DW default width.
+            if (cid && !glyf && !hasProgram && mode == 1 && !explicitCidMapping && identityCidMap &&
+                !cidUnicode.empty() &&
+                (font.getKey("/Encoding").isNameAndEquals("/Identity-H") ||
+                 font.getKey("/Encoding").isNameAndEquals("/Identity-V"))) {
+                std::map<uint32_t, FT_UInt> gidByCid;
+                for (auto [code, u] : cidUnicode)
+                    if (FT_UInt gid = FT_Get_Char_Index(program.face, u)) gidByCid[code] = gid;
+                addCidWidths(target, program.face, gidByCid);
             }
             // Reuse the generated program stream for fonts with identical kind,
             // CID mode and glyph subset.
@@ -2560,6 +2661,8 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 auto tagged = QPDFObjectHandle::newName("/" + tag + "+" + targetName);
                 target.replaceKey("/BaseFont", tagged);
                 descriptor.replaceKey("/FontName", tagged);
+                if (cid && fontName == targetName && !font.isSameObjectAs(target))
+                    font.replaceKey("/BaseFont", tagged);
             }
             for (char const* key : {"/FontFile", "/FontFile2", "/FontFile3"})
                 descriptor.removeKey(key);
