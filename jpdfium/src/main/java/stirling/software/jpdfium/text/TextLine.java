@@ -4,7 +4,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * A line of text on a PDF page representing a horizontal sequence of parsed words.
+ * A line of text on a PDF page: a sequence of parsed words along the
+ * writing direction (horizontal, or vertical for a column).
  *
  * @param words  the words in this line, in reading order
  * @param x      left edge of the line bounding box
