@@ -1668,9 +1668,20 @@ bool splitType1(std::span<const uint8_t> in, FontProgram& out) {
         size_t start = s.find_first_not_of(" \t\r\n", eexec + 5);
         if (start == s.npos) return false;
         size_t end = mark == s.npos || mark < start ? s.size() : mark;
-        while (end < s.size() && end > start &&
-               (s[end - 1] == '0' || std::isspace(uint8_t(s[end - 1]))))
-            --end;
+        // Skip the cleartext zero padding between the eexec section and the
+        // trailer (512 '0's on their own lines before cleartomark). Only a
+        // zero run separated from what precedes it by whitespace is padding:
+        // a '0' attached to the last hex line is the final ciphertext
+        // nibble, and stripping it truncated the encrypted section by one
+        // byte (4 of the 35 URW base35 PFB-to-PFA conversions end in '0').
+        while (end > start && std::isspace(uint8_t(s[end - 1]))) --end;
+        while (end > start && s[end - 1] == '0') {
+            size_t run = end;
+            while (run > start && s[run - 1] == '0') --run;
+            if (run == start || !std::isspace(uint8_t(s[run - 1]))) break;
+            end = run;
+            while (end > start && std::isspace(uint8_t(s[end - 1]))) --end;
+        }
         clear = s.substr(0, start);
         tail = s.substr(end);
         auto body = s.substr(start, end - start);
@@ -1789,7 +1800,11 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
 
 QPDFObjectHandle makeProgramStream(QPDF& qpdf, FontProgram const& p, ProgramKind kind, bool cid,
                                    std::string const& subset) {
-    auto const& bytes = subset.empty() ? p.bytes : subset;
+    // Type1 /Length1-3 describe the clear/eexec/tail segmentation of the
+    // original program in p.bytes; a re-encoded subset would not match
+    // them, so Type1 always embeds the whole program (its callers never
+    // subset it, and the SFNT subsetters cannot parse a Type1 program).
+    auto const& bytes = subset.empty() || kind == ProgramKind::Type1 ? p.bytes : subset;
     auto stream = QPDFObjectHandle::newStream(&qpdf, bytes);
     auto dict = stream.getDict();
     if (kind == ProgramKind::TrueType)
