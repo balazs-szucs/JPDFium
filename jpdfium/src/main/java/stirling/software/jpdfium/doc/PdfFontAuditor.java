@@ -252,6 +252,10 @@ public final class PdfFontAuditor {
      * Audit page fonts and every font dictionary in the file. Resource-only fonts have empty
      * pages, no family data, and no size; Type 3 fonts count as embedded. Without native
      * inventory this falls back to the page audit, which can omit AcroForm {@code /DR} fonts.
+     * Distinct font objects sharing a {@code /BaseFont} (for example two Type 0 fonts with
+     * the same name in a merged file) are reported separately, in inventory order; the
+     * page-audit metadata, which is keyed by name only, attaches to the first such object
+     * that a page reaches.
      *
      * @param doc open PDF document
      * @return page and resource font audit
@@ -264,12 +268,17 @@ public final class PdfFontAuditor {
         Map<String, FontInfo> pageByName = new LinkedHashMap<>();
         for (FontInfo font : pageReport.fonts()) pageByName.putIfAbsent(font.baseName(), font);
 
+        // Aggregate per font object, not per base name: two distinct Type 0 dictionaries
+        // can share a /BaseFont while only one descendant carries a font program, and
+        // merging them by name would report the embedded copy as non-embedded (and vice
+        // versa in encounter order) with metadata taken from the other object.
         Map<String, ResourceAggregate> aggregate = new LinkedHashMap<>();
         for (FontResource resource : resources) {
             if (resource.baseName().isEmpty()) continue;
-            ResourceAggregate existing = aggregate.get(resource.baseName());
+            String key = resource.baseName() + '\0' + resource.object();
+            ResourceAggregate existing = aggregate.get(key);
             if (existing == null) {
-                aggregate.put(resource.baseName(), new ResourceAggregate(resource));
+                aggregate.put(key, new ResourceAggregate(resource));
             } else {
                 existing.add(resource);
             }
@@ -278,8 +287,18 @@ public final class PdfFontAuditor {
         // The inventory is authoritative; page-only fallback objects are not embeddable fonts.
         List<FontInfo> fonts = new ArrayList<>(aggregate.size());
         List<FontInfo> nonEmbedded = new ArrayList<>();
+        Set<String> pageAttached = new HashSet<>();
         for (ResourceAggregate agg : aggregate.values()) {
-            FontInfo page = pageByName.get(agg.baseName);
+            FontInfo page = null;
+            if (!pageAttached.contains(agg.baseName)) {
+                FontInfo candidate = pageByName.get(agg.baseName);
+                // Skip same-name resource-only objects so page metadata lands on an object
+                // a page actually reaches when one exists.
+                if (candidate != null && (candidate.pages().isEmpty() || !agg.pages.isEmpty())) {
+                    page = candidate;
+                    pageAttached.add(agg.baseName);
+                }
+            }
             FontInfo font = agg.build(page);
             fonts.add(font);
             if (!font.embedded()) nonEmbedded.add(font);
