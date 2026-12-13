@@ -105,6 +105,7 @@ public final class PdfAnnotations {
      * @return the index of the created annotation
      */
     public static int create(MemorySegment page, AnnotationType type, Rect rect) {
+        PdfLinks.noteLinkMutation();
         MemorySegment annot;
         try {
             annot = (MemorySegment) AnnotationBindings.FPDFPage_CreateAnnot.invokeExact(page, type.code());
@@ -189,6 +190,7 @@ public final class PdfAnnotations {
      * @return true if removal succeeded
      */
     public static boolean remove(MemorySegment page, int index) {
+        PdfLinks.noteLinkMutation();
         try {
             return (int) AnnotationBindings.FPDFPage_RemoveAnnot.invokeExact(page, index) != 0;
         } catch (Throwable t) { throw new JPDFiumException("FPDFPage_RemoveAnnot failed", t); }
@@ -213,6 +215,7 @@ public final class PdfAnnotations {
      *     value, so the crop fails instead of reporting success
      */
     public static int[] clipToRect(MemorySegment page, Rect crop) {
+        PdfLinks.noteLinkMutation();
         int n = count(page);
         if (n <= 0) return EMPTY_OBJECT_NUMBERS;
         List<Integer> removed = new ArrayList<>();

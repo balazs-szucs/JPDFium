@@ -171,6 +171,7 @@ public final class PdfAnnotationBuilder {
      * @return the index of the new annotation
      */
     public int build() {
+        PdfLinks.noteLinkMutation();
         if (rect == null) throw new IllegalStateException("rect is required");
         if (AnnotationBindings.FPDFPage_CreateAnnot == null) {
             if (NativeRuntime.isFull()) {

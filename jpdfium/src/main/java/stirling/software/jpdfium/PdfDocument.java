@@ -8,6 +8,7 @@ import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
+import stirling.software.jpdfium.doc.PdfLinks;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
@@ -1088,6 +1089,7 @@ public final class PdfDocument implements AutoCloseable {
                 } finally {
                     // A failed pass can still have baked the pages before it.
                     markContentModified();
+                    PdfLinks.noteLinkMutation();
                 }
             }
             case FULL -> {
@@ -1104,6 +1106,7 @@ public final class PdfDocument implements AutoCloseable {
                     JpdfiumLib.docFlattenAnnotations(handle);
                 } finally {
                     if (hadAnnotations) markContentModified();
+                    PdfLinks.noteLinkMutation();
                 }
                 int count = pageCount();
                 List<byte[]> jpegs = new ArrayList<>(count);

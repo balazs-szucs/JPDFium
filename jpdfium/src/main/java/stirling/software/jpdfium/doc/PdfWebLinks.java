@@ -117,6 +117,7 @@ public final class PdfWebLinks {
      */
     public static int addLink(MemorySegment rawPage, Rect rect, String uri,
             UnaryOperator<PdfAnnotationBuilder> builderConsumer) {
+        PdfLinks.noteLinkMutation();
         PdfAnnotationBuilder builder = PdfAnnotationBuilder.on(rawPage)
                 .type(AnnotationType.LINK)
                 .rect(rect)
@@ -140,6 +141,7 @@ public final class PdfWebLinks {
      * @return number of link annotations removed
      */
     public static int removeAllLinks(MemorySegment rawPage) {
+        PdfLinks.noteLinkMutation();
         int count;
         try {
             count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);

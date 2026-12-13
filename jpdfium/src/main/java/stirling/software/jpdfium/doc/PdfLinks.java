@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 /**
@@ -36,10 +37,42 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  */
 public final class PdfLinks {
 
+    /**
+     * Monotonic counter bumped at the start of every link-affecting mutating
+     * API in this library. {@code PdfPage.links()} stamps its cached
+     * enumeration with the value it was filled at and refills when the stamp
+     * differs, so a mutation made through a retained raw page segment (which
+     * never touches the owning {@code PdfPage} or its document generation) is
+     * still detected when it adds, removes, reorders, or moves a link
+     * annotation. Bumping is global and conservative: a mutation on one page
+     * refills caches on every page, which is correct because segment handles
+     * carry no owner back-reference to scope the invalidation narrower.
+     */
+    private static final AtomicLong MUTATION_EPOCH = new AtomicLong(0);
+
     private PdfLinks() {}
+
+    /** Returns the current link mutation epoch; see {@link PdfLinks}. */
+    public static long linkMutationEpoch() {
+        return MUTATION_EPOCH.get();
+    }
+
+    /**
+     * Records that a link-affecting mutation is about to happen, invalidating
+     * every cached {@code PdfPage.links()} enumeration. Called at the start of
+     * each mutating API so a partially-applied mutation that throws cannot
+     * leave a stale cache behind.
+     */
+    public static void noteLinkMutation() {
+        MUTATION_EPOCH.incrementAndGet();
+    }
 
     /**
      * Enumerate all links on a page.
+     *
+     * <p>This static entry point always marshals a fresh enumeration from the
+     * native page; caching lives in {@code PdfPage.links()}, which owns the
+     * page lifetime needed to stamp and invalidate safely.
      *
      * @param doc  raw FPDF_DOCUMENT segment
      * @param page raw FPDF_PAGE segment

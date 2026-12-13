@@ -268,6 +268,7 @@ public final class EmbedPdfAnnotations {
      * @return count of non-redact annotations removed as a side effect
      */
     public static int applyRedactionWithCount(MemorySegment page, int index) {
+        PdfLinks.noteLinkMutation();
         MethodHandle apply = EmbedPdfAnnotationBindings.EPDFPage_ApplyRedactions;
         if (apply == null) {
             throw new UnsupportedOperationException("EPDFPage_ApplyRedactions is not supported by this PDFium build");
@@ -330,6 +331,7 @@ public final class EmbedPdfAnnotations {
      * Acrobat's {@code /RO} key has been removed.
      */
     private static ApplyAllResult applyAllRedactMarks(MemorySegment page) {
+        PdfLinks.noteLinkMutation();
         MethodHandle apply = EmbedPdfAnnotationBindings.EPDFPage_ApplyRedactions;
         if (apply == null) {
             throw new UnsupportedOperationException("EPDFPage_ApplyRedactions is not supported by this PDFium build");
@@ -414,6 +416,7 @@ public final class EmbedPdfAnnotations {
      * @param index annotation index
      */
     public static void flatten(MemorySegment page, int index) {
+        PdfLinks.noteLinkMutation();
         MemorySegment annot = openAnnot(page, index);
         try {
             MethodHandle single = EmbedPdfAnnotationBindings.EPDFAnnot_Flatten;
@@ -583,6 +586,7 @@ public final class EmbedPdfAnnotations {
      * @param top top coordinate
      */
     public static void setRect(MemorySegment page, int index, float left, float bottom, float right, float top) {
+        PdfLinks.noteLinkMutation();
         MethodHandle setRect = EmbedPdfAnnotationBindings.EPDFAnnot_SetRect;
         if (setRect == null) {
             throw new UnsupportedOperationException("EPDFAnnot_SetRect is not supported by this PDFium build");
@@ -627,6 +631,7 @@ public final class EmbedPdfAnnotations {
      * @return true on success
      */
     public static boolean removeAnnotByObjectNumber(MemorySegment page, int objNum) {
+        PdfLinks.noteLinkMutation();
         MethodHandle removeObj = EmbedPdfAnnotationBindings.EPDFPage_RemoveAnnotByObjectNumber;
         if (removeObj == null) {
             throw new UnsupportedOperationException("EPDFPage_RemoveAnnotByObjectNumber is not supported by this PDFium build");
@@ -645,6 +650,7 @@ public final class EmbedPdfAnnotations {
      * @return true on success
      */
     public static boolean moveAnnots(MemorySegment page, int[] fromIndices, int toIndex) {
+        PdfLinks.noteLinkMutation();
         MethodHandle move = EmbedPdfAnnotationBindings.EPDFPage_MoveAnnots;
         if (move == null) {
             throw new UnsupportedOperationException("EPDFPage_MoveAnnots is not supported by this PDFium build");
