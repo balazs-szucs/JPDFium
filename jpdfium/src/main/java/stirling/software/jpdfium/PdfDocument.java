@@ -30,6 +30,7 @@ import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
+import stirling.software.jpdfium.text.PageText;
 
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -57,6 +58,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -97,6 +99,32 @@ public final class PdfDocument implements AutoCloseable {
 
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
+
+    /**
+     * Upper bound on retained structured page-text results. Repeated extraction
+     * of the same page is the hot case; a whole-document cache would retain
+     * every page for the life of the document and defeat per-page streaming
+     * callers, so only the most recently used pages are kept.
+     */
+    private static final int MAX_CACHED_TEXT_PAGES = 16;
+
+    /**
+     * Per-page structured text results, keyed by page index and tagged with the
+     * {@link #textCacheEpoch()} snapshot taken before extraction. Owned by this
+     * document (not a static map) so {@link #close()} can drop every entry
+     * promptly and the cache dies with the document. Guarded by synchronizing
+     * on the map itself; access-order LRU with the {@link #MAX_CACHED_TEXT_PAGES}
+     * bound.
+     */
+    private final Map<Integer, CachedPageText> pageTextCache =
+            new LinkedHashMap<>(MAX_CACHED_TEXT_PAGES, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Integer, CachedPageText> eldest) {
+                    return size() > MAX_CACHED_TEXT_PAGES;
+                }
+            };
+
+    private record CachedPageText(long epoch, PageText text) {}
 
     /**
      * Temporary file this document owns, deleted on {@link #close()}.
@@ -154,6 +182,7 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        clearPageTextCache();
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -179,6 +208,73 @@ public final class PdfDocument implements AutoCloseable {
     public void markContentModified() {
         contentGeneration.incrementAndGet();
         contentModified = true;
+        clearPageTextCache();
+    }
+
+    /**
+     * Snapshot token identifying the current document content for text-cache
+     * tagging: any content mutation ({@link #markContentModified()}) or
+     * structural reload ({@link #refreshRawHandle()}) moves it, so a cached
+     * result tagged with an older token can never be served.
+     *
+     * <p><strong>Internal use only.</strong> Used by the text extraction
+     * caches; external callers must not invoke this.
+     *
+     * @return current text-cache epoch token
+     */
+    public long textCacheEpoch() {
+        ensureOpen();
+        return ((long) contentGeneration.get() << 32) | (structureEpoch.get() & 0xFFFF_FFFFL);
+    }
+
+    /**
+     * Returns the cached structured text for a page when it was extracted at
+     * the given {@link #textCacheEpoch()} snapshot, or {@code null} on a miss
+     * (never extracted, evicted, or extracted before the last mutation).
+     *
+     * <p><strong>Internal use only.</strong> Used by {@code PdfTextExtractor};
+     * external callers must not invoke this.
+     *
+     * @param pageIndex zero-based page index
+     * @param epoch     snapshot token captured before extraction
+     * @return cached page text, or {@code null} on a miss
+     */
+    public PageText cachedPageText(int pageIndex, long epoch) {
+        ensureOpen();
+        synchronized (pageTextCache) {
+            CachedPageText entry = pageTextCache.get(pageIndex);
+            if (entry == null) return null;
+            if (entry.epoch() != epoch) {
+                pageTextCache.remove(pageIndex);
+                return null;
+            }
+            return entry.text();
+        }
+    }
+
+    /**
+     * Stores a structured text result under the epoch snapshot captured before
+     * its extraction. If a mutation moved the epoch during extraction, the
+     * entry is tagged with the stale snapshot and the next lookup misses it.
+     *
+     * <p><strong>Internal use only.</strong> Used by {@code PdfTextExtractor};
+     * external callers must not invoke this.
+     *
+     * @param pageIndex zero-based page index
+     * @param epoch     snapshot token captured before extraction
+     * @param text      extracted page text to retain
+     */
+    public void cachePageText(int pageIndex, long epoch, PageText text) {
+        ensureOpen();
+        synchronized (pageTextCache) {
+            pageTextCache.put(pageIndex, new CachedPageText(epoch, text));
+        }
+    }
+
+    private void clearPageTextCache() {
+        synchronized (pageTextCache) {
+            pageTextCache.clear();
+        }
     }
 
     /**
@@ -1824,6 +1920,7 @@ public final class PdfDocument implements AutoCloseable {
         try {
             JpdfiumLib.docClose(handle);
         } finally {
+            clearPageTextCache();
             // PDFium has released its handle on the temp file, so it can go now.
             // A still-locked file (Windows) falls back to delete-on-exit rather
             // than leaving document content behind for an unbounded time.

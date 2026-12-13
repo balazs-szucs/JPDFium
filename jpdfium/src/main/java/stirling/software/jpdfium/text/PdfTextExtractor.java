@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * High-level structured text extraction from PDF documents.
@@ -38,24 +39,53 @@ public final class PdfTextExtractor {
 
     private static final int PACKED_RECORD_BYTES = 32;
 
+    /**
+     * Number of structured extractions that actually ran the native text load
+     * (cache misses). Cache hits in {@link #extractPage} do not increment it.
+     * Exposed for tests and diagnostics that prove repeat extraction is served
+     * without re-running the native char iteration.
+     */
+    static final AtomicLong nativeExtractionCount = new AtomicLong();
+
+    static long nativeExtractionCount() {
+        return nativeExtractionCount.get();
+    }
+
     private PdfTextExtractor() {}
 
     /**
      * Extract structured text from a single page.
+     *
+     * <p>Results are cached on the document, keyed by page index and tagged
+     * with the document content epoch captured before extraction (see
+     * {@code PdfDocument.textCacheEpoch()}). A repeat extraction of the same
+     * page with no intervening mutation returns the retained result without
+     * re-running the native text-page load. Any content mutation, structural
+     * reload, or document close drops the cache, so edited or closed
+     * documents never serve stale text. The cache is bounded to the most
+     * recently used pages; extracting more distinct pages than the bound
+     * evicts the least recently used entries.
      *
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @return structured page text
      */
     public static PageText extractPage(PdfDocument doc, int pageIndex) {
+        long epoch = doc.textCacheEpoch();
+        PageText cached = doc.cachedPageText(pageIndex, epoch);
+        if (cached != null) return cached;
+        PageText result;
         try (PdfPage page = doc.page(pageIndex)) {
+            nativeExtractionCount.incrementAndGet();
             byte[] packed = page.extractTextCharsPacked();
             List<TextChar> chars = packed != null
                     ? parseCharsPacked(packed)
                     : parseCharsJson(page.extractTextJson());
             List<TextLine> lines = buildLines(chars);
-            return new PageText(pageIndex, lines, chars);
+            result = new PageText(pageIndex, lines, chars);
         }
+        doc.cachePageText(pageIndex, epoch, result);
+        return result;
     }
 
     /**

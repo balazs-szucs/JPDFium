@@ -67,6 +67,17 @@ public final class PdfPage implements AutoCloseable {
     private final AtomicBoolean progressiveActive = new AtomicBoolean(false);
     private final AtomicReference<ProgressiveSession> activeSession = new AtomicReference<>();
 
+    /**
+     * Last plain-text extraction from this page handle, tagged with the owning
+     * document's text-cache epoch at extraction time. A single volatile holder
+     * keeps the (epoch, text) pair consistent; any document mutation moves the
+     * epoch and the next {@link #extractText()} re-runs the native load.
+     * Cleared on {@link #close()}.
+     */
+    private volatile CachedPlainText cachedPlainText;
+
+    private record CachedPlainText(long epoch, String text) {}
+
     private PdfPage(PdfDocument ownerDoc, long handle, int pageIndex) {
         this.ownerDoc = ownerDoc;
         this.ownerEpoch = ownerDoc.structureEpoch();
@@ -753,6 +764,12 @@ public final class PdfPage implements AutoCloseable {
     /**
      * Extract plain text from this page.
      *
+     * <p>The result is retained on this page handle and reused while the owning
+     * document's content epoch is unchanged, so repeated calls on the same
+     * handle do not re-run the native text-page load. Any mutation of the
+     * owning document (including through other page handles) moves the epoch
+     * and the next call extracts afresh.
+     *
      * <p>Uses high-fidelity UTF-16LE text extraction ({@code EPDFText_GetTextFull})
      * with emoji and surrogate pair preservation when available in the native runtime,
      * and falls back cleanly to standard {@code FPDFText_GetText}.
@@ -760,6 +777,16 @@ public final class PdfPage implements AutoCloseable {
      * @return extracted plain text from the page
      */
     public String extractText() {
+        ensureOpen();
+        long epoch = ownerDoc.textCacheEpoch();
+        CachedPlainText cached = cachedPlainText;
+        if (cached != null && cached.epoch() == epoch) return cached.text();
+        String result = extractTextUncached();
+        cachedPlainText = new CachedPlainText(epoch, result);
+        return result;
+    }
+
+    private String extractTextUncached() {
         ensureOpen();
         if (TextPageBindings.FPDFText_LoadPage == null) {
             return "";
@@ -1473,7 +1500,16 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
-        return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        try {
+            return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        } finally {
+            // Applying permanently removes page content, and earlier marks stay
+            // applied if a later step fails, so the content generation (and
+            // with it every text cache) must move even on failure; otherwise
+            // retained source bytes and cached text would still describe the
+            // pre-redaction page.
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
@@ -1483,7 +1519,13 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
-        return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        try {
+            return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        } finally {
+            // See applyRedaction: content is permanently removed (possibly
+            // partially, if a later mark fails), so the generation must move.
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
@@ -1557,6 +1599,7 @@ public final class PdfPage implements AutoCloseable {
         // abandons pending progressive state on page close as a backstop).
         synchronized (this) {
             if (!closed.compareAndSet(false, true)) return;
+            cachedPlainText = null;
             // Retire the active session first, while the native page is still
             // valid, so its explicit progressive close runs instead of
             // depending on the abandon backstop. A session failure is
