@@ -2294,6 +2294,24 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
         std::vector<QPDFObjectHandle> fonts;
         std::vector<std::pair<QPDFObjectHandle, std::string>> fontNames;
         std::vector<QPDFObjectHandle> contents;
+        // Type 3 CharProcs are content streams too: a glyph drawn only there
+        // (with a font from the Type 3 font's own /Resources) must count as
+        // drawn, or the CID remap below can substitute a donor that lacks
+        // that glyph. Font names are unioned across scopes by DrawnCodes, so
+        // a name collision only widens the drawn set - the safe direction.
+        std::set<QPDFObjGen> scannedCharProcs;
+        auto collectCharProcs = [&](QPDFObjectHandle const& font) {
+            auto subtype = font.getKey("/Subtype");
+            if (!subtype.isName() || subtype.getName() != "/Type3") return;
+            auto procs = font.getKey("/CharProcs");
+            if (!procs.isDictionary()) return;
+            for (auto const& [glyph, proc] : procs.getDictAsMap()) {
+                if (!proc.isStream()) continue;
+                if (proc.isIndirect() && !scannedCharProcs.insert(proc.getObjGen()).second)
+                    continue;
+                contents.push_back(proc);
+            }
+        };
         auto collectFromResources = [&](QPDFObjectHandle const& res) {
             auto fontDict = res.isDictionary() ? res.getKey("/Font") : QPDFObjectHandle();
             if (!fontDict.isDictionary()) return;
@@ -2301,6 +2319,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                 if (!font.isDictionary()) continue;
                 fonts.push_back(font);
                 fontNames.emplace_back(font, name);
+                collectCharProcs(font);
             }
         };
         for (auto& object : qpdf->getAllObjects()) {
@@ -2318,7 +2337,10 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
             bool cidDescendant =
                 subtypeName.isName() && (subtypeName.getName() == "/CIDFontType0" ||
                                          subtypeName.getName() == "/CIDFontType2");
-            if (type.isName() && type.getName() == "/Font" && !cidDescendant) fonts.push_back(dict);
+            if (type.isName() && type.getName() == "/Font" && !cidDescendant) {
+                fonts.push_back(dict);
+                collectCharProcs(dict);
+            }
             collectFromResources(dict.getKey("/Resources"));
         }
         // AcroForm /DR fonts are live resources too, and signed fields abort.
