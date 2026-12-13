@@ -62,8 +62,13 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * non-symbolic font backed by a TrueType or OpenType program that permits subsetting is
  * embedded as a subset of the glyphs its codes can reach; Type 1 and bare CFF programs are
  * embedded whole. Signed
- * documents are refused because the rewrite invalidates their signatures, and a CIDFont keeps
- * its CID-to-glyph mapping, so its program must use the original glyph order.
+ * documents are refused because the rewrite invalidates their signatures. A programless CID
+ * font with an Identity encoding, an absent or Identity {@code /CIDToGIDMap} and a
+ * {@code /ToUnicode} CMap is remapped through that CMap when the supplied program allows it,
+ * so it need not use the original glyph order; fonts the remap cannot cover fall back to
+ * embedding the program with the mapping retained. A CIDFont with a stream
+ * {@code /CIDToGIDMap}, a predefined encoding, or an existing program keeps its CID-to-glyph
+ * mapping, so its supplied program must use the original glyph order.
  */
 public final class PdfFontEmbedder {
 
@@ -224,8 +229,70 @@ public final class PdfFontEmbedder {
             }
             normalized.put(name, singleFace(data, name));
         }
-        byte[] out = QpdfLib.embedFonts(pdf, normalized, false);
-        if (out == null) throw new JPDFiumException("no font matching /BaseFont " + normalized.keySet());
+        // A programless CID font keeps its codes only if the supplied program uses the
+        // original glyph order. For an Identity CIDToGIDMap with a ToUnicode CMap the
+        // missing-only route remaps CID to glyph through that CMap (or keeps Identity
+        // when the order already matches), so try those fonts there first instead of
+        // embedding a substitute under a stale Identity map. The missing-only route
+        // silently skips fonts it cannot remap (shared descendants, subset programs
+        // without a usable cmap, CFF donors), so verify its output per font and fall
+        // back to the direct route for any font it left programless; that keeps
+        // re-embedding an original program working exactly as before. Fonts with a
+        // stream CIDToGIDMap, a predefined encoding, or an existing program also take
+        // the direct route: their mapping is retained, so the supplied program must
+        // use the original glyph order.
+        List<PdfFontAuditor.FontResource> inventory =
+                QpdfLib.isFontInventorySupported()
+                        ? PdfFontAuditor.inventoryBytes(pdf)
+                        : List.of();
+        Map<String, byte[]> routed = new LinkedHashMap<>();
+        Map<String, byte[]> legacy = new LinkedHashMap<>(normalized);
+        for (String name : normalized.keySet()) {
+            List<PdfFontAuditor.FontResource> matching = new ArrayList<>();
+            boolean allCid = true;
+            for (PdfFontAuditor.FontResource resource : inventory) {
+                if (!resource.baseName().equals(name)) continue;
+                if (resource.cid()) matching.add(resource);
+                else allCid = false;
+            }
+            if (matching.isEmpty()) continue;
+            boolean routable = allCid
+                    && matching.stream().allMatch(resource -> !resource.embedded()
+                            && ("Identity-H".equals(resource.encoding())
+                                    || "Identity-V".equals(resource.encoding()))
+                            && resource.hasToUnicode()
+                            && (resource.cidToGidMap().isEmpty()
+                                    || "Identity".equals(resource.cidToGidMap())));
+            if (routable) {
+                routed.put(name, normalized.get(name));
+                legacy.remove(name);
+            }
+        }
+        byte[] out = pdf;
+        if (!routed.isEmpty()) {
+            byte[] remapped = QpdfLib.embedFonts(out, routed, true);
+            if (remapped != null) {
+                out = remapped;
+                List<PdfFontAuditor.FontResource> after =
+                        PdfFontAuditor.inventoryBytes(out);
+                if (after.isEmpty()) legacy.putAll(routed);
+                for (String name : routed.keySet()) {
+                    boolean embedded = after.stream()
+                            .filter(resource -> resource.baseName().equals(name))
+                            .allMatch(PdfFontAuditor.FontResource::embedded);
+                    if (!embedded) legacy.put(name, routed.get(name));
+                }
+            } else {
+                legacy.putAll(routed);
+            }
+        }
+        if (!legacy.isEmpty()) {
+            byte[] replaced = QpdfLib.embedFonts(out, legacy, false);
+            if (replaced == null) {
+                throw new JPDFiumException("no font matching /BaseFont " + legacy.keySet());
+            }
+            out = replaced;
+        }
         return out;
     }
 
