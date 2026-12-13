@@ -1562,7 +1562,307 @@ fn subset_font_bytes_inner(
         &name_ids,
         &name_languages,
     );
-    subset_font(&font, &plan).ok()
+    let subset = subset_font(&font, &plan).ok()?;
+    // skera has no kern table handler and drops the legacy table (as does
+    // hb-subset via its default drop list), while retaining GPOS kern.
+    // Re-attach the source pairs whose glyphs both survive, at their subset
+    // GIDs, so kern-table-only fonts shape identically after subsetting.
+    let old_to_new: std::collections::HashMap<u32, u32> = plan
+        .old_to_new_glyph_mapping()
+        .map(|(old, new)| (old.to_u32(), new.to_u32()))
+        .collect();
+    Some(restore_pruned_kern(data, subset, &old_to_new))
+}
+
+fn rd16(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes
+        .get(at..at + 2)
+        .map(|s| u16::from_be_bytes([s[0], s[1]]))
+}
+
+fn rd32(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes
+        .get(at..at + 4)
+        .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Offset and length of one sfnt table in the first face.
+fn find_table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<(&'a [u8], usize, usize)> {
+    let face = if font.starts_with(b"ttcf") {
+        rd32(font, 12)? as usize
+    } else {
+        0
+    };
+    let count = rd16(font, face + 4)? as usize;
+    for i in 0..count {
+        let record = face + 12 + 16 * i;
+        if font.get(record..record + 4)? == tag {
+            let offset = rd32(font, record + 8)? as usize;
+            let length = rd32(font, record + 12)? as usize;
+            return Some((font.get(offset..offset + length)?, offset, length));
+        }
+    }
+    None
+}
+
+fn table_checksum(data: &[u8], zero_head_adjustment: bool) -> u32 {
+    let mut sum = 0u32;
+    for (i, chunk) in data.chunks(4).enumerate() {
+        let mut word = 0u32;
+        for (j, &byte) in chunk.iter().enumerate() {
+            let at = i * 4 + j;
+            let byte = if zero_head_adjustment && (8..12).contains(&at) {
+                0
+            } else {
+                byte
+            };
+            word = (word << 8) | u32::from(byte);
+        }
+        sum = sum.wrapping_add(word);
+    }
+    sum
+}
+
+/// Build a pruned format-0 kern table from the source font, or return the
+/// subset unchanged when nothing parseable survives. Mirrors the C++
+/// helper in bridge/include/jpdfium_kern.h.
+fn restore_pruned_kern(
+    source: &[u8],
+    subset: Vec<u8>,
+    old_to_new: &std::collections::HashMap<u32, u32>,
+) -> Vec<u8> {
+    let Some(bytes) = pruned_kern_table(source, old_to_new) else {
+        return subset;
+    };
+    if subset.len() < 12 || subset.starts_with(b"ttcf") {
+        return subset;
+    }
+    let version = rd32(&subset, 0).unwrap_or(0);
+    let count = rd16(&subset, 4).unwrap_or(0) as usize;
+    let mut tables: Vec<(u32, Vec<u8>)> = Vec::with_capacity(count + 1);
+    for i in 0..count {
+        let record = 12 + 16 * i;
+        let (Some(tag), Some(offset), Some(length)) = (
+            rd32(&subset, record),
+            rd32(&subset, record + 8),
+            rd32(&subset, record + 12),
+        ) else {
+            return subset;
+        };
+        if tag == 0x6B65_726E {
+            return subset; // a kern table is already present
+        }
+        let Some(data) = subset.get(offset as usize..offset as usize + length as usize) else {
+            return subset;
+        };
+        tables.push((tag, data.to_vec()));
+    }
+    let kern_len = bytes.len();
+    tables.push((0x6B65_726E, bytes));
+    tables.sort_by_key(|(tag, _)| *tag);
+
+    let num_tables = tables.len();
+    let entry_selector = 31 - (num_tables as u32).leading_zeros();
+    let search_range = 16 * (1u32 << entry_selector);
+    let mut out = Vec::with_capacity(subset.len() + kern_len + 64);
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&(num_tables as u16).to_be_bytes());
+    out.extend_from_slice(&(search_range as u16).to_be_bytes());
+    out.extend_from_slice(&(entry_selector as u16).to_be_bytes());
+    out.extend_from_slice(&((16 * num_tables - search_range as usize) as u16).to_be_bytes());
+    let directory = out.len();
+    out.resize(directory + 16 * num_tables, 0);
+    let mut head_offset = None;
+    for (i, (tag, data)) in tables.iter().enumerate() {
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        let head = *tag == 0x6865_6164;
+        if head {
+            head_offset = Some(out.len());
+        }
+        let record = directory + 16 * i;
+        out[record..record + 4].copy_from_slice(&tag.to_be_bytes());
+        out[record + 4..record + 8].copy_from_slice(&table_checksum(data, head).to_be_bytes());
+        let offset = out.len() as u32;
+        out[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+        out[record + 12..record + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(data);
+    }
+    let Some(head_offset) = head_offset else {
+        return subset;
+    };
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    let adjustment = 0xB1B0_AFBAu32.wrapping_sub(table_checksum(&out, false));
+    out[head_offset + 8..head_offset + 12].copy_from_slice(&adjustment.to_be_bytes());
+    out
+}
+
+fn pruned_kern_table(
+    source: &[u8],
+    old_to_new: &std::collections::HashMap<u32, u32>,
+) -> Option<Vec<u8>> {
+    let (kern, _, _) = find_table(source, b"kern")?;
+    if rd16(kern, 0)? != 0 {
+        return None;
+    }
+    let count = rd16(kern, 2)? as usize;
+    let mut subtables: Vec<(u16, Vec<(u32, u32, i16)>)> = Vec::new();
+    let mut at = 4usize;
+    for _ in 0..count {
+        let length = rd16(kern, at + 2)? as usize;
+        let coverage = rd16(kern, at + 4)?;
+        if length < 6 || at + length > kern.len() {
+            return None;
+        }
+        // The subtable format lives in the coverage high byte; only the
+        // pair-list format (0) is rebuilt.
+        if coverage >> 8 == 0 {
+            if length < 14 {
+                return None;
+            }
+            let n_pairs = rd16(kern, at + 6)? as usize;
+            if 14 + 6 * n_pairs > length {
+                return None;
+            }
+            let mut pairs: Vec<(u32, u32, i16)> = Vec::new();
+            for i in 0..n_pairs {
+                let p = at + 14 + 6 * i;
+                let (Some(left), Some(right)) = (
+                    old_to_new.get(&u32::from(rd16(kern, p)?)),
+                    old_to_new.get(&u32::from(rd16(kern, p + 2)?)),
+                ) else {
+                    continue;
+                };
+                let value = rd16(kern, p + 4)? as i16;
+                if value != 0 {
+                    pairs.push((*left, *right, value));
+                }
+            }
+            pairs.sort();
+            pairs.dedup_by_key(|pair| (pair.0, pair.1));
+            if !pairs.is_empty() {
+                subtables.push((coverage, pairs));
+            }
+        }
+        at += length;
+    }
+    if subtables.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&(subtables.len() as u16).to_be_bytes());
+    for (coverage, pairs) in &subtables {
+        let n = pairs.len();
+        let entry_selector = if n == 0 {
+            0
+        } else {
+            31 - (n as u32).leading_zeros()
+        };
+        let search_range = 6 * (1u32 << entry_selector) as usize;
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&((14 + 6 * n) as u16).to_be_bytes());
+        out.extend_from_slice(&coverage.to_be_bytes());
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+        out.extend_from_slice(&(search_range as u16).to_be_bytes());
+        out.extend_from_slice(&(entry_selector as u16).to_be_bytes());
+        out.extend_from_slice(&((6 * n - search_range) as u16).to_be_bytes());
+        for (left, right, value) in pairs {
+            out.extend_from_slice(&(*left as u16).to_be_bytes());
+            out.extend_from_slice(&(*right as u16).to_be_bytes());
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod kern_restore_tests {
+    use super::*;
+
+    fn sfnt(mut tables: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
+        tables.sort_by_key(|(tag, _)| *tag);
+        let count = tables.len();
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&(count as u16).to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.resize(out.len() + 16 * count, 0);
+        for (i, (tag, data)) in tables.iter().enumerate() {
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            let record = 12 + 16 * i;
+            out[record..record + 4].copy_from_slice(&tag.to_be_bytes());
+            let offset = out.len() as u32;
+            out[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+            out[record + 12..record + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    fn kern_table(pairs: &[(u16, u16, i16)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&((14 + 6 * pairs.len()) as u16).to_be_bytes());
+        out.extend_from_slice(&1u16.to_be_bytes()); // coverage: format 0, horizontal
+        out.extend_from_slice(&(pairs.len() as u16).to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        for (left, right, value) in pairs {
+            out.extend_from_slice(&left.to_be_bytes());
+            out.extend_from_slice(&right.to_be_bytes());
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn restore_prunes_and_remaps_pairs() {
+        let head = vec![0u8; 54];
+        let source = sfnt(vec![
+            (0x6865_6164, head.clone()),
+            (
+                0x6B65_726E,
+                kern_table(&[(36, 57, -102), (36, 99, -50), (10, 20, -30)]),
+            ),
+        ]);
+        let subset = sfnt(vec![(0x6865_6164, head)]);
+        let old_to_new: std::collections::HashMap<u32, u32> =
+            [(36, 5), (57, 7), (99, 9)].into_iter().collect();
+        let restored = restore_pruned_kern(&source, subset, &old_to_new);
+        let (kern, _, _) = find_table(&restored, b"kern").expect("kern table restored");
+        let n_pairs = rd16(kern, 10).unwrap();
+        assert_eq!(n_pairs, 2);
+        assert_eq!(rd16(kern, 18).unwrap(), 5);
+        assert_eq!(rd16(kern, 20).unwrap(), 7);
+        assert_eq!(rd16(kern, 22).unwrap() as i16, -102);
+        assert_eq!(rd16(kern, 24).unwrap(), 5);
+        assert_eq!(rd16(kern, 26).unwrap(), 9);
+        assert_eq!(table_checksum(&restored, false), 0xB1B0_AFBA);
+    }
+
+    #[test]
+    fn restore_without_surviving_pairs_keeps_subset() {
+        let head = vec![0u8; 54];
+        let source = sfnt(vec![
+            (0x6865_6164, head.clone()),
+            (0x6B65_726E, kern_table(&[(36, 57, -102)])),
+        ]);
+        let subset = sfnt(vec![(0x6865_6164, head)]);
+        let restored =
+            restore_pruned_kern(&source, subset.clone(), &std::collections::HashMap::new());
+        assert_eq!(restored, subset);
+    }
 }
 
 unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: *mut i64) -> i32 {

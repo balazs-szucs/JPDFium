@@ -58,6 +58,7 @@
 #include <qpdf/QPDFWriter.hh>
 #include <qpdf/QUtil.hh>
 
+#include "jpdfium_kern.h"
 #include "jpdfium_qpdf_writer_lock.h"
 #include "jpdfium_rust.h"
 #include FT_FREETYPE_H
@@ -1779,6 +1780,12 @@ std::string subsetProgram(FontProgram const& p, std::set<FT_UInt> const& glyphs)
             out.assign(data, length);
             hb_blob_destroy(result);
             hb_face_destroy(subset);
+            // hb-subset drops the legacy kern table; retained GIDs are
+            // unchanged here, so surviving pairs map identically.
+            std::map<uint32_t, uint32_t> oldToNew;
+            for (FT_UInt g : glyphs) oldToNew[g] = g;
+            out = jpdfium_font_kern::restorePrunedKern(
+                reinterpret_cast<const uint8_t*>(p.bytes.data()), p.bytes.size(), out, oldToNew);
         }
         hb_subset_input_destroy(input);
     }

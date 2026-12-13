@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_kern.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_rust.h"
 
@@ -712,8 +713,32 @@ int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const ui
             hb_subset_input_set_flags(input, HB_SUBSET_FLAGS_RETAIN_GIDS);
         }
 
-        // Perform subsetting
-        hb_face_t* subset_face = hb_subset_or_fail(face, input);
+        // Perform subsetting through a plan so the old-to-new glyph mapping
+        // is available afterwards: hb-subset drops the legacy kern table,
+        // and surviving pairs are re-attached below at their subset GIDs.
+        // (The one-shot hb_subset_or_fail leaves the input mapping empty.)
+        hb_face_t* subset_face = nullptr;
+        std::map<uint32_t, uint32_t> oldToNew;
+        if (hb_subset_plan_t* plan = hb_subset_plan_create_or_fail(face, input)) {
+            subset_face = hb_subset_plan_execute_or_fail(plan);
+            // The one-shot hb_subset_or_fail rejects faceless/garbage input
+            // with a null face; plan execution instead returns an empty
+            // face for it. Keep the old fail-closed contract.
+            if (subset_face && hb_face_get_glyph_count(subset_face) == 0) {
+                hb_face_destroy(subset_face);
+                subset_face = nullptr;
+            }
+            if (subset_face) {
+                if (hb_map_t const* mapping = hb_subset_plan_old_to_new_glyph_mapping(plan)) {
+                    unsigned glyphCount = hb_face_get_glyph_count(face);
+                    for (unsigned gid = 0; gid < glyphCount; gid++) {
+                        unsigned mapped = hb_map_get(mapping, gid);
+                        if (mapped != HB_MAP_VALUE_INVALID) oldToNew[gid] = mapped;
+                    }
+                }
+            }
+            hb_subset_plan_destroy(plan);
+        }
         hb_subset_input_destroy(input);
         hb_face_destroy(face);
 
@@ -723,6 +748,11 @@ int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const ui
         hb_blob_t* result_blob = hb_face_reference_blob(subset_face);
         unsigned int result_len;
         const char* result_data = hb_blob_get_data(result_blob, &result_len);
+        std::string subsetBytes(result_data, result_len);
+        subsetBytes = jpdfium_font_kern::restorePrunedKern(font_data, static_cast<size_t>(font_len),
+                                                           subsetBytes, oldToNew);
+        result_len = static_cast<unsigned int>(subsetBytes.size());
+        result_data = subsetBytes.data();
 
         *out_len = result_len;
         if (result_len == 0) {
