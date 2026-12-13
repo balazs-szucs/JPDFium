@@ -172,7 +172,12 @@ public final class CompressOptions {
 
         private Builder() {}
 
-        /** JPEG compression quality (1-100). -1 to skip image recompression. */
+        /**
+         * JPEG compression quality (1-100). -1 to skip image recompression.
+         * Photo-like images may be encoded one bounded step below this value when
+         * a per-image trial encode proves equal distortion (see
+         * {@link PdfImageOptimizer}); graphics keep this quality unchanged.
+         */
         public Builder imageQuality(int q) {
             this.imageQuality = q;
             return this;

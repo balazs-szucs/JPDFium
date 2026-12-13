@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.awt.Color;
+import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -192,6 +193,77 @@ class PdfImageEdgeAndReencodeTest {
         return image;
     }
 
+    // Synth fixtures: smooth/noisy photos (photo census) and a text screenshot
+    // (graphics census), embedded losslessly like the probe PDFs.
+    private static int clamp255(int v) { return Math.max(0, Math.min(255, v)); }
+
+    private static BufferedImage smoothPhotoImage(int width, int height) {
+        Random r = new Random(7);
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            double fx = x / (double) width;
+            double fy = y / (double) height;
+            int red = clamp255((int) (128 + 90 * Math.sin(fx * 6.28 * 2 + fy * 3) + r.nextInt(7) - 3));
+            int green = clamp255((int) (128 + 80 * Math.cos(fy * 6.28 * 2 - fx * 2) + r.nextInt(7) - 3));
+            int blue = clamp255((int) (140 + 70 * Math.sin((fx + fy) * 6.28) + r.nextInt(7) - 3));
+            image.setRGB(x, y, red << 16 | green << 8 | blue);
+        }
+        return image;
+    }
+
+    private static BufferedImage noisyPhotoImage(int width, int height) {
+        Random r = new Random(7);
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+            int red = clamp255(x * 255 / width + r.nextInt(49) - 24);
+            int green = clamp255(y * 255 / height + r.nextInt(49) - 24);
+            int blue = clamp255((x + y) * 127 / (width + height) + 64 + r.nextInt(49) - 24);
+            image.setRGB(x, y, red << 16 | green << 8 | blue);
+        }
+        return image;
+    }
+
+    private static BufferedImage textShotImage(int width, int height) {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, width, height);
+        g.setColor(new Color(0x2040A0));
+        g.fillRect(0, 0, width, 40);
+        g.setColor(Color.BLACK);
+        g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 20));
+        Random r = new Random(3);
+        for (int y = 80; y < height; y += 30) {
+            StringBuilder s = new StringBuilder();
+            for (int i = 0; i < 60; i++) s.append((char) ('a' + r.nextInt(26)));
+            g.drawString(s.toString(), 20, y);
+        }
+        g.dispose();
+        return image;
+    }
+
+    private static byte[] pngPdf(BufferedImage image) throws Exception {
+        try (PDDocument doc = new PDDocument()) {
+            PDImageXObject img = LosslessFactory.createFromImage(doc, image);
+            addImagePage(doc, img, image.getWidth(), image.getHeight());
+            return save(doc);
+        }
+    }
+
+    private static double meanAbsDiff(BufferedImage a, BufferedImage b) {
+        int w = Math.min(a.getWidth(), b.getWidth());
+        int h = Math.min(a.getHeight(), b.getHeight());
+        int[] pa = a.getRGB(0, 0, w, h, null, 0, w);
+        int[] pb = b.getRGB(0, 0, w, h, null, 0, w);
+        long sum = 0;
+        for (int i = 0; i < pa.length; i++) {
+            for (int shift : new int[] {16, 8, 0}) {
+                sum += Math.abs(((pa[i] >> shift) & 0xFF) - ((pb[i] >> shift) & 0xFF));
+            }
+        }
+        return (double) sum / (pa.length * 3L);
+    }
+
     // One image pixel as one PDF point is how comic archives are converted, so
     // every page reports 72 DPI and a DPI-only pass would never touch it.
     private static void addImagePage(PDDocument doc, PDImageXObject img, int width, int height)
@@ -268,6 +340,67 @@ class PdfImageEdgeAndReencodeTest {
                             .build());
             assertEquals(1, out.result().imagesOptimized(),
                     "a quality-only request opts in to re-encoding");
+        }
+    }
+
+    // Photo-like PNGs are JPEG-re-encoded below the nominal quality (the
+    // trial-encode guard proves equal distortion), so the DESTRUCTIVE q75 output
+    // is far smaller than the lossless input while the rendered drift stays
+    // within the probe-measured bound for the submitted quality step.
+    @Test
+    void photoLikePngReencodesWithBoundedDistortion() throws Exception {
+        assertPhotoAdaptive(smoothPhotoImage(640, 640), 2.2);
+        assertPhotoAdaptive(noisyPhotoImage(640, 640), 12.0);
+    }
+
+    private static void assertPhotoAdaptive(BufferedImage image, double maxMeanAbsDiff)
+            throws Exception {
+        byte[] input = pngPdf(image);
+        PdfCompressor.CompressResultWithBytes out;
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            out = PdfCompressor.compress(doc,
+                    CompressOptions.builder()
+                            .imageQuality(75)
+                            .convertPngToJpeg(true)
+                            .reencodeWithoutResize(true)
+                            .preservationMode(PreservationMode.DESTRUCTIVE)
+                            .build());
+        }
+        assertEquals(1, out.result().imagesOptimized(), "photo PNG must be re-encoded");
+        assertTrue(new String(out.bytes(), StandardCharsets.ISO_8859_1).contains("DCTDecode"),
+                "photo PNG must become a JPEG stream");
+        assertTrue(out.bytes().length < input.length / 10,
+                "adaptive JPEG must be far smaller than the lossless input: "
+                        + out.bytes().length + " vs " + input.length);
+        try (PdfDocument reopened = PdfDocument.open(out.bytes())) {
+            double mae = meanAbsDiff(image, reopened.renderImage(0, 72));
+            assertTrue(mae <= maxMeanAbsDiff,
+                    "rendered drift " + mae + " exceeds probe bound " + maxMeanAbsDiff);
+        }
+    }
+
+    // Text graphics keep the nominal quality exactly. At q75 the JPEG is
+    // not adoptable over the lossless PNG at all, so lowering text to the photo
+    // step (q60, where it IS adoptable with heavy ringing) must never happen.
+    @Test
+    void textPngIsNotLoweredToAdaptiveQuality() throws Exception {
+        BufferedImage image = textShotImage(640, 640);
+        byte[] input = pngPdf(image);
+        PdfCompressor.CompressResultWithBytes out;
+        try (PdfDocument doc = PdfDocument.open(input)) {
+            out = PdfCompressor.compress(doc,
+                    CompressOptions.builder()
+                            .imageQuality(75)
+                            .convertPngToJpeg(true)
+                            .reencodeWithoutResize(true)
+                            .preservationMode(PreservationMode.DESTRUCTIVE)
+                            .build());
+        }
+        assertEquals(0, out.result().imagesOptimized(),
+                "text graphics must not be lowered below the nominal quality");
+        try (PdfDocument reopened = PdfDocument.open(out.bytes())) {
+            assertEquals(0.0, meanAbsDiff(image, reopened.renderImage(0, 72)), 0.001,
+                    "unre-encoded text must render pixel-identically");
         }
     }
 

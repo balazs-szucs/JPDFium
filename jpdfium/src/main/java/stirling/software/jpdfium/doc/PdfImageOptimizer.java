@@ -29,6 +29,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.HashSet;
 import java.util.zip.Deflater;
 
 import javax.imageio.ImageIO;
@@ -223,6 +224,10 @@ public final class PdfImageOptimizer {
      * threshold is left byte-for-byte untouched, even when {@code jpegQuality} is positive. Set it
      * to {@code true} to also re-encode large enough JPEGs (and, with
      * {@code convertPngToJpeg}, non-JPEG images) in place.
+     * <p>JPEG quality is content-adaptive: photo-like images (see the census in
+     * {@code photoLike}) may be encoded one bounded step below {@code jpegQuality}
+     * when a trial encode proves the distortion stays within tolerance of the
+     * nominal encode; all other images are encoded at exactly {@code jpegQuality}.
      *
      * @param allowQualityOnly permit lossy re-encoding without downsampling
      */
@@ -387,6 +392,9 @@ public final class PdfImageOptimizer {
 
         if (reencode) {
             byte[] jpeg = encodeJpeg(result, jpegQuality, jpegProgressive);
+            if (jpeg != null) {
+                jpeg = adaptiveJpeg(result, jpeg, jpegQuality, jpegProgressive);
+            }
             if (jpeg != null && adoptJpeg(jpeg.length, rawLength, resize)
                     && embedJpegInline(imgObj, jpeg)) {
                 return true;
@@ -424,6 +432,145 @@ public final class PdfImageOptimizer {
         if (rawLength <= 0) return resized;
         if (resized) return newLength < rawLength;
         return newLength + 512 < rawLength && newLength * 100 < rawLength * 95;
+    }
+
+    // Content-adaptive JPEG quality. The fixed ladder applies one quality 
+    // every image, but synthetic probes (ImageIO and the production Rust encoder,
+    // 640x640 smooth/noisy photos vs flat, text, stripe and chart graphics) show the
+    // distortion cost of a lower quality is content-dependent: photo-like images lose
+    // at most ~0.45 mean-abs-diff going 75 -> 60 while saving 20-50% of the JPEG,
+    // whereas flat/text graphics gain ringing (worst-tile delta >= 0.9) and flat
+    // graphics save <2% anyway. So only a photo census may lower the quality, by a
+    // bounded step, and a trial encode must still prove the candidate is within
+    // tolerance of the nominal encode's distortion before it is adopted. Graphics
+    // keep the nominal quality exactly (never raised, never lowered here).
+    private static final int ADAPTIVE_QUALITY_DROP = 15;
+    private static final int ADAPTIVE_QUALITY_FLOOR = 45;
+    private static final double ADAPTIVE_MAX_DELTA = 0.5;
+
+    // Quality to encode at for this image: nominal minus the adaptive drop for
+    // photo-like content, otherwise the nominal quality unchanged.
+    static int adaptiveJpegQuality(BufferedImage image, int nominalQuality) {
+        if (image == null || nominalQuality <= ADAPTIVE_QUALITY_FLOOR) return nominalQuality;
+        if (!photoLike(image)) return nominalQuality;
+        return Math.max(ADAPTIVE_QUALITY_FLOOR, nominalQuality - ADAPTIVE_QUALITY_DROP);
+    }
+
+    // Photo census over a sampled grid (~256 px on the long edge): many distinct
+    // colours, almost no sharp (>48 per channel) sampled edges, and little exactly
+    // flat area. Flat/text graphics fail on distinct colours; smooth gradients and
+    // photos-with-flat-insets fail on the flat fraction, which keeps the lowering
+    // conservative. Pure Java; safe on any BufferedImage type.
+    static boolean photoLike(BufferedImage image) {
+        int w = image.getWidth();
+        int h = image.getHeight();
+        if (w < 32 || h < 32) return false;
+        int step = Math.max(1, Math.max(w, h) / 256);
+        HashSet<Integer> colours = new HashSet<>();
+        long sampled = 0;
+        long adj = 0;
+        long edge = 0;
+        long flat = 0;
+        for (int y = 0; y < h; y += step) {
+            for (int x = 0; x < w; x += step) {
+                int rgb = image.getRGB(x, y);
+                colours.add(rgb & 0xFFFFFF);
+                sampled++;
+                if (x + step < w) {
+                    int d = maxChannelDiff(rgb, image.getRGB(x + step, y));
+                    adj++;
+                    if (d > 48) edge++;
+                    if (d <= 2) flat++;
+                }
+                if (y + step < h) {
+                    int d = maxChannelDiff(rgb, image.getRGB(x, y + step));
+                    adj++;
+                    if (d > 48) edge++;
+                    if (d <= 2) flat++;
+                }
+            }
+        }
+        if (sampled < 2048 || adj == 0) return false;
+        double distinctRatio = (double) colours.size() / sampled;
+        return colours.size() >= 2048 && distinctRatio >= 0.50
+                && (double) edge / adj <= 0.01 && (double) flat / adj <= 0.25;
+    }
+
+    private static int maxChannelDiff(int a, int b) {
+        return Math.max(Math.abs(((a >> 16) & 0xFF) - ((b >> 16) & 0xFF)),
+                Math.max(Math.abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF)),
+                        Math.abs((a & 0xFF) - (b & 0xFF))));
+    }
+
+    // Trial-encodes at the adaptive quality for photo-like images and adopts the
+    // smaller stream only when its measured distortion stays within tolerance of
+    // the nominal encode. Any failure (no smaller candidate, undecodable JPEG,
+    // distortion over tolerance) keeps the nominal-quality bytes.
+    private static byte[] adaptiveJpeg(BufferedImage image, byte[] nominalJpeg,
+            int nominalQuality, boolean progressive) {
+        int candidateQuality = adaptiveJpegQuality(image, nominalQuality);
+        if (candidateQuality >= nominalQuality) return nominalJpeg;
+        byte[] candidate = encodeJpeg(image, candidateQuality, progressive);
+        if (candidate == null || candidate.length >= nominalJpeg.length) return nominalJpeg;
+        return distortionWithinTolerance(image, nominalJpeg, candidate)
+                ? candidate : nominalJpeg;
+    }
+
+    // True when the candidate JPEG's sampled mean-abs-diff and worst-tile
+    // mean-abs-diff against the source each exceed the nominal JPEG's by at most
+    // ADAPTIVE_MAX_DELTA. Package-private for the headless unit tests.
+    static boolean distortionWithinTolerance(BufferedImage source,
+            byte[] nominalJpeg, byte[] candidateJpeg) {
+        try {
+            BufferedImage nominal = ImageIO.read(new ByteArrayInputStream(nominalJpeg));
+            BufferedImage candidate = ImageIO.read(new ByteArrayInputStream(candidateJpeg));
+            if (nominal == null || candidate == null) return false;
+            if (nominal.getWidth() != source.getWidth() || nominal.getHeight() != source.getHeight()
+                    || candidate.getWidth() != source.getWidth()
+                    || candidate.getHeight() != source.getHeight()) {
+                return false;
+            }
+            double[] n = sampledMaeAndWorstTile(source, nominal);
+            double[] c = sampledMaeAndWorstTile(source, candidate);
+            return c[0] <= n[0] + ADAPTIVE_MAX_DELTA && c[1] <= n[1] + ADAPTIVE_MAX_DELTA;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    // Sampled (to ~512 px on the long edge) mean-abs-diff per channel and worst
+    // 64-px tile mean-abs-diff of img against src.
+    private static double[] sampledMaeAndWorstTile(BufferedImage src, BufferedImage img) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        int step = Math.max(1, Math.max(w, h) / 512);
+        int tile = 64;
+        int cols = (w + tile - 1) / tile;
+        long[] tileSum = new long[cols * ((h + tile - 1) / tile)];
+        long[] tileCount = new long[tileSum.length];
+        long sum = 0;
+        long count = 0;
+        for (int y = 0; y < h; y += step) {
+            for (int x = 0; x < w; x += step) {
+                int a = src.getRGB(x, y);
+                int b = img.getRGB(x, y);
+                int idx = (y / tile) * cols + (x / tile);
+                for (int shift : new int[] {16, 8, 0}) {
+                    int d = Math.abs(((a >> shift) & 0xFF) - ((b >> shift) & 0xFF));
+                    sum += d;
+                    count++;
+                    tileSum[idx] += d;
+                    tileCount[idx]++;
+                }
+            }
+        }
+        double worst = 0.0;
+        for (int i = 0; i < tileSum.length; i++) {
+            if (tileCount[i] > 0) {
+                worst = Math.max(worst, (double) tileSum[i] / tileCount[i]);
+            }
+        }
+        return new double[] {count == 0 ? 0.0 : (double) sum / count, worst};
     }
 
     // Encoded length of the image's current stream, or -1 when PDFium cannot report it.
