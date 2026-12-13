@@ -45,8 +45,10 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * OpenType, bare CFF and Type 1 (PFB or PFA) programs are accepted; a collection is narrowed to
  * the face named by the key, else its first face.
  *
- * {@code embedMissing} finds the non-embedded fonts in use, looks each up by PostScript or
- * full name in the bundled fallback set and then the given font directories (the system ones
+ * {@code embedMissing} finds the non-embedded fonts in use, looks each up by PostScript, full
+ * or family name - in any language of the face's name table, so a request by a localized
+ * ja/zh/ko name resolves even when the English name differs - in the bundled fallback set and
+ * then the given font directories (the system ones
  * when none are given, indexed once per list), falls back to a metric-compatible substitute for
  * the standard 14 and their Microsoft equivalents, and never picks a font whose {@code fsType}
  * forbids embedding. Its result lists the fonts embedded, those still missing, and one
@@ -775,6 +777,13 @@ public final class PdfFontEmbedder {
         return 0;
     }
 
+    /**
+     * Family (1), full (4) and PostScript (6) names in every language of the name table.
+     * Localized records matter when the localized name differs from the English one, as
+     * ja/zh/ko records routinely do (e.g. 宋体-简 for Songti SC): a document requesting that
+     * localized family or full name must still find the face. A malformed record is skipped
+     * rather than sinking the whole face.
+     */
     private static List<String> names(ByteBuffer b, int face) {
         List<String> names = new ArrayList<>();
         for (int i = 0, n = b.getShort(face + 4) & 0xFFFF; i < n; i++) {
@@ -785,21 +794,41 @@ public final class PdfFontEmbedder {
             for (int j = 0, count = b.getShort(table + 2) & 0xFFFF; j < count; j++) {
                 int q = table + 6 + 12 * j;
                 int platform = b.getShort(q) & 0xFFFF;
+                int encoding = b.getShort(q + 2) & 0xFFFF;
                 int id = b.getShort(q + 6);
-                int language = b.getShort(q + 4) & 0xFFFF;
-                boolean english = platform == 3 ? language == 0x409 : platform == 1 && language == 0;
-                if (id != 6 && !(id == 4 && english)) continue;
-                byte[] raw = new byte[b.getShort(q + 8) & 0xFFFF];
-                b.get(strings + (b.getShort(q + 10) & 0xFFFF), raw);
-                names.add(
-                        new String(
-                                raw,
-                                platform == 1
-                                        ? Charset.forName("x-MacRoman")
-                                        : StandardCharsets.UTF_16BE));
+                if (id != 1 && id != 4 && id != 6) continue;
+                int length = b.getShort(q + 8) & 0xFFFF;
+                int offset = strings + (b.getShort(q + 10) & 0xFFFF);
+                if (length == 0 || offset < 0 || offset > b.capacity() - length) continue;
+                byte[] raw = new byte[length];
+                b.get(offset, raw);
+                names.add(new String(raw, nameCharset(platform, encoding)));
             }
         }
         return names;
+    }
+
+    /**
+     * Decoding for a name record. Unicode-platform and Windows records are UTF-16BE; Macintosh
+     * records use the encoding named by their encoding ID, so localized CJK records (MacJapanese,
+     * MacTraditionalChinese, MacSimplifiedChinese, MacKorean - as carried by Hiragino, STHeiti
+     * and Songti) decode as their repertoire instead of MacRoman mojibake. A charset missing
+     * from a trimmed runtime falls back to ISO-8859-1 rather than failing the face.
+     */
+    private static Charset nameCharset(int platform, int encoding) {
+        if (platform != 1) return StandardCharsets.UTF_16BE;
+        String charset = switch (encoding) {
+            case 1 -> "windows-31j";
+            case 2 -> "Big5";
+            case 3 -> "windows-949";
+            case 25 -> "GB18030";
+            default -> "x-MacRoman";
+        };
+        try {
+            return Charset.forName(charset);
+        } catch (RuntimeException unavailable) {
+            return StandardCharsets.ISO_8859_1;
+        }
     }
 
     /** XZ decoder cap in KiB: Droid Sans Fallback Full uses an 8 MiB dictionary, other faces 1 MiB. */

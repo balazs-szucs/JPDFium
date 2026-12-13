@@ -1133,6 +1133,166 @@ class PdfFontEmbedderTest {
         assertEquals("couriernew", PdfFontEmbedder.key("CourierNew,Roman"));
     }
 
+    // 例明朝 / レギュラー
+    private static final String JA_FAMILY = "\u4f8b\u660e\u671d";
+    private static final String JA_REGULAR = "\u30ec\u30ae\u30e5\u30e9\u30fc";
+    // 示例宋体 / 常规; 範例新細明體 / 標準; 範例明體
+    private static final String ZH_CN_FAMILY = "\u793a\u4f8b\u5b8b\u4f53";
+    private static final String ZH_CN_REGULAR = "\u5e38\u89c4";
+    private static final String ZH_TW_FAMILY = "\u7bc4\u4f8b\u65b0\u7d30\u660e\u9ad4";
+    private static final String ZH_TW_REGULAR = "\u6a19\u51c6";
+    private static final String ZH_TW_MAC_FAMILY = "\u7bc4\u4f8b\u660e\u9ad4";
+    // 예제명조 / 보통; 유니코드명조
+    private static final String KO_FAMILY = "\uc608\uc81c\uba85\uc870";
+    private static final String KO_REGULAR = "\ubcf4\ud1b5";
+    private static final String KO_UNI_FAMILY = "\uc720\ub2c8\ucf54\ub4dc\uba85\uc870";
+    // 例ゴシック / ボールド
+    private static final String JA_GOTHIC_FAMILY = "\u4f8b\u30b4\u30b7\u30c3\u30af";
+    private static final String JA_BOLD = "\u30dc\u30fc\u30eb\u30c9";
+
+    private record SynthName(int platform, int encoding, int language, int id, byte[] bytes) {}
+
+    private static SynthName winName(int language, int id, String text) {
+        return new SynthName(3, 1, language, id, text.getBytes(StandardCharsets.UTF_16BE));
+    }
+
+    private static SynthName macName(int encoding, int language, int id, String text, String charset) {
+        return new SynthName(1, encoding, language, id,
+                text.getBytes(java.nio.charset.Charset.forName(charset)));
+    }
+
+    /** Minimal SFNT carrying only an OS/2 (fsType 0) and a name table, enough for indexing. */
+    private static byte[] synthFontBytes(List<SynthName> names) {
+        int nameStrings = 6 + 12 * names.size();
+        int nameLength = nameStrings;
+        for (SynthName name : names) nameLength += name.bytes().length;
+        ByteBuffer buffer = ByteBuffer.allocate(60 + nameLength);
+        buffer.putInt(0x00010000).putShort((short) 2);
+        buffer.position(12);
+        buffer.putInt(0x4F532F32).putInt(0).putInt(44).putInt(16);
+        buffer.putInt(0x6E616D65).putInt(0).putInt(60).putInt(nameLength);
+        buffer.position(60);
+        buffer.putShort((short) 0).putShort((short) names.size())
+                .putShort((short) nameStrings);
+        int offset = 0;
+        for (SynthName name : names) {
+            buffer.putShort((short) name.platform()).putShort((short) name.encoding())
+                    .putShort((short) name.language()).putShort((short) name.id())
+                    .putShort((short) name.bytes().length).putShort((short) offset);
+            offset += name.bytes().length;
+        }
+        for (SynthName name : names) buffer.put(name.bytes());
+        return buffer.array();
+    }
+
+    private static void writeSynth(Path dir, String file, List<SynthName> names) throws Exception {
+        Files.write(dir.resolve(file), synthFontBytes(names));
+    }
+
+    @Test
+    void localizedWindowsNamesResolveByLocalizedFamilyAndFullName(@TempDir Path dir) throws Exception {
+        writeSynth(dir, "JaMincho.ttf", List.of(
+                winName(0x0409, 1, "ExampleMinchoEN"),
+                winName(0x0409, 4, "ExampleMinchoEN Regular"),
+                winName(0x0409, 6, "ExampleMinchoEN-Regular"),
+                winName(0x0411, 1, JA_FAMILY),
+                winName(0x0411, 4, JA_FAMILY + " " + JA_REGULAR),
+                winName(0x0411, 6, "ExampleMinchoEN-Regular")));
+        writeSynth(dir, "ZhSong.ttf", List.of(
+                winName(0x0409, 1, "ExampleSongEN"),
+                winName(0x0409, 4, "ExampleSongEN Regular"),
+                winName(0x0409, 6, "ExampleSongEN-Regular"),
+                winName(0x0804, 1, ZH_CN_FAMILY),
+                winName(0x0804, 4, ZH_CN_FAMILY + " " + ZH_CN_REGULAR),
+                winName(0x0404, 1, ZH_TW_FAMILY),
+                winName(0x0404, 4, ZH_TW_FAMILY + " " + ZH_TW_REGULAR)));
+        writeSynth(dir, "KoBatang.ttf", List.of(
+                winName(0x0409, 1, "ExampleBatangEN"),
+                winName(0x0409, 4, "ExampleBatangEN Regular"),
+                winName(0x0409, 6, "ExampleBatangEN-Regular"),
+                winName(0x0412, 1, KO_FAMILY),
+                winName(0x0412, 4, KO_FAMILY + " " + KO_REGULAR),
+                new SynthName(0, 3, 0, 1, KO_UNI_FAMILY.getBytes(StandardCharsets.UTF_16BE))));
+
+        assertTrue(PdfFontEmbedder.diagnose(JA_FAMILY, dir).source().endsWith("JaMincho.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(JA_FAMILY + " " + JA_REGULAR, dir).source()
+                .endsWith("JaMincho.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(ZH_CN_FAMILY, dir).source().endsWith("ZhSong.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(ZH_CN_FAMILY + " " + ZH_CN_REGULAR, dir).source()
+                .endsWith("ZhSong.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(ZH_TW_FAMILY, dir).source().endsWith("ZhSong.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(KO_FAMILY + " " + KO_REGULAR, dir).source()
+                .endsWith("KoBatang.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(KO_UNI_FAMILY, dir).source().endsWith("KoBatang.ttf"));
+        // English names keep resolving.
+        assertTrue(PdfFontEmbedder.diagnose("ExampleMinchoEN-Regular", dir).resolved());
+        assertTrue(PdfFontEmbedder.diagnose("ExampleSongEN", dir).resolved());
+    }
+
+    @Test
+    void localizedBoldFullNameResolvesToBoldFaceNotLocalizedFamily(@TempDir Path dir) throws Exception {
+        writeSynth(dir, "a-GothicRegular.ttf", List.of(
+                winName(0x0409, 1, "ExampleGothicJP"),
+                winName(0x0409, 4, "ExampleGothicJP Regular"),
+                winName(0x0409, 6, "ExampleGothicJP-Regular"),
+                winName(0x0411, 1, JA_GOTHIC_FAMILY),
+                winName(0x0411, 4, JA_GOTHIC_FAMILY + " " + JA_REGULAR)));
+        writeSynth(dir, "b-GothicBold.ttf", List.of(
+                winName(0x0409, 1, "ExampleGothicJP"),
+                winName(0x0409, 4, "ExampleGothicJP Bold"),
+                winName(0x0409, 6, "ExampleGothicJP-Bold"),
+                winName(0x0411, 1, JA_GOTHIC_FAMILY),
+                winName(0x0411, 4, JA_GOTHIC_FAMILY + " " + JA_BOLD)));
+
+        assertTrue(PdfFontEmbedder.diagnose(JA_GOTHIC_FAMILY + " " + JA_BOLD, dir).source()
+                .endsWith("b-GothicBold.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(JA_GOTHIC_FAMILY + " " + JA_REGULAR, dir).source()
+                .endsWith("a-GothicRegular.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(JA_GOTHIC_FAMILY, dir).source()
+                .endsWith("a-GothicRegular.ttf"));
+    }
+
+    @Test
+    void localizedMacNamesDecodeByEncodingId(@TempDir Path dir) throws Exception {
+        // Real CJK Mac-platform records use MacJapanese/Traditional/Simplified/Korean
+        // encodings (Hiragino, STHeiti, Songti), not MacRoman.
+        writeSynth(dir, "MacJa.ttf", List.of(
+                macName(0, 0, 6, "ExampleMacJa-Regular", "x-MacRoman"),
+                macName(1, 11, 1, JA_FAMILY, "windows-31j"),
+                macName(1, 11, 4, JA_FAMILY + " " + JA_REGULAR, "windows-31j")));
+        writeSynth(dir, "MacZhTw.ttf", List.of(
+                macName(0, 0, 6, "ExampleMacZhTw-Regular", "x-MacRoman"),
+                macName(2, 19, 1, ZH_TW_MAC_FAMILY, "Big5")));
+        writeSynth(dir, "MacZhCn.ttf", List.of(
+                macName(0, 0, 6, "ExampleMacZhCn-Regular", "x-MacRoman"),
+                macName(25, 33, 1, ZH_CN_FAMILY, "GB18030")));
+        writeSynth(dir, "MacKo.ttf", List.of(
+                macName(0, 0, 6, "ExampleMacKo-Regular", "x-MacRoman"),
+                macName(3, 23, 1, KO_FAMILY, "windows-949")));
+
+        assertTrue(PdfFontEmbedder.diagnose(JA_FAMILY, dir).source().endsWith("MacJa.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(JA_FAMILY + " " + JA_REGULAR, dir).source()
+                .endsWith("MacJa.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(ZH_TW_MAC_FAMILY, dir).source().endsWith("MacZhTw.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(ZH_CN_FAMILY, dir).source().endsWith("MacZhCn.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose(KO_FAMILY, dir).source().endsWith("MacKo.ttf"));
+    }
+
+    @Test
+    void malformedLocalizedRecordDoesNotSinkFace(@TempDir Path dir) throws Exception {
+        byte[] font = synthFontBytes(List.of(
+                winName(0x0411, 1, JA_FAMILY),
+                winName(0x0409, 6, "ExampleBroken-Regular"),
+                winName(0x0411, 4, JA_FAMILY + " " + JA_REGULAR)));
+        // First record's length now runs past the end of the file.
+        ByteBuffer.wrap(font).putShort(66 + 8, (short) 4000);
+        Files.write(dir.resolve("Broken.ttf"), font);
+
+        assertTrue(PdfFontEmbedder.diagnose("ExampleBroken-Regular", dir).resolved());
+        assertTrue(PdfFontEmbedder.diagnose(JA_FAMILY + " " + JA_REGULAR, dir).source()
+                .endsWith("Broken.ttf"));
+    }
+
     @Test
     void auditAllReportsUnusedResourceFonts() throws Exception {
         assumeTrue(PdfFontAuditor.inventoryAvailable(), "native font inventory unavailable");
