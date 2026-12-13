@@ -152,6 +152,18 @@ public final class AnnotationBindings {
     public static final MethodHandle FPDFAnnot_GetObject = downcallOptional("FPDFAnnot_GetObject",
             FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
 
+    /** Get the embedded file (/FS + /EF) of a FileAttachment annotation.
+     *  Optional: older/unknown builds may not export it; callers null-check. */
+    public static final MethodHandle FPDFAnnot_GetFileAttachment = downcallOptional(
+            "FPDFAnnot_GetFileAttachment",
+            FunctionDescriptor.of(ADDRESS, ADDRESS));
+
+    /** Add an embedded file named {@code name} to a FileAttachment annotation.
+     *  Optional: same rationale as {@link #FPDFAnnot_GetFileAttachment}. */
+    public static final MethodHandle FPDFAnnot_AddFileAttachment = downcallOptional(
+            "FPDFAnnot_AddFileAttachment",
+            FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));
+
     /** Layout of FS_QUADPOINTSF: { float x1,y1,x2,y2,x3,y3,x4,y4 }. */
     public static final StructLayout FS_QUADPOINTSF_LAYOUT = MemoryLayout.structLayout(
             JAVA_FLOAT.withName("x1"), JAVA_FLOAT.withName("y1"),

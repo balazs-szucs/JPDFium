@@ -22,6 +22,10 @@ public final class AttachmentBindings {
         return Symbols.downcallCritical(name, desc);
     }
 
+    private static MethodHandle downcallOptional(String name, FunctionDescriptor desc) {
+        return Symbols.downcallOptional(name, desc);
+    }
+
     public static final MethodHandle FPDFDoc_GetAttachmentCount = downcallCritical("FPDFDoc_GetAttachmentCount",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
@@ -48,4 +52,19 @@ public final class AttachmentBindings {
 
     public static final MethodHandle FPDFAttachment_GetStringValue = downcall("FPDFAttachment_GetStringValue",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+
+    /** File-spec /Desc. Optional getter: absent value reads as empty. */
+    public static final MethodHandle FPDFAttachment_GetDescription = downcallOptional(
+            "FPDFAttachment_GetDescription",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+
+    /** Embedded-file MIME subtype (/Subtype of the EF stream). */
+    public static final MethodHandle FPDFAttachment_GetSubtype = downcallOptional(
+            "FPDFAttachment_GetSubtype",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+
+    /** File-spec /AFRelationship name (e.g. Source, Data, Alternative). */
+    public static final MethodHandle FPDFAttachment_GetAFRelationship = downcallOptional(
+            "FPDFAttachment_GetAFRelationship",
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
 }
