@@ -8,10 +8,12 @@ import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
+import stirling.software.jpdfium.doc.PdfEncryption;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
 import stirling.software.jpdfium.doc.PdfPageImporter;
+import stirling.software.jpdfium.doc.PdfSecurity;
 import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
 import stirling.software.jpdfium.doc.SignatureDetails;
@@ -1628,7 +1630,13 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Get the document's permission flags.
+     * Get the document's raw permission flags: the signed {@code /P} value for an
+     * encrypted document (typically negative; {@code -4} means every permission is
+     * granted), or {@code -1} for an unencrypted document. Mask with the
+     * {@link PdfSecurity} {@code PERM_*} constants, or prefer the decoded
+     * {@link #canPrint()} / {@link #canCopy()} / {@link #canModify()} accessors,
+     * which also account for the document not being encrypted at all. Returns 0
+     * only when the native binding is unavailable.
      */
     public long permissions() {
         ensureOpen();
@@ -1643,18 +1651,98 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
-     * Returns the security handler revision, or 0 if the document is not encrypted.
+     * Returns the security handler revision ({@code /R}: 6 for AES-256, 5 or 3
+     * for older handlers), or 0 if the document is not encrypted. PDFium itself
+     * reports -1 for an unencrypted document; that is normalised to the
+     * documented 0 here.
      */
     public int securityHandlerRevision() {
         ensureOpen();
         try {
             if (DocBindings.FPDF_GetSecurityHandlerRevision != null) {
-                return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                int revision = (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                return revision < 0 ? 0 : revision;
             }
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
         }
         return 0;
+    }
+
+    /** True when the document carries encryption ({@code /Encrypt} present). */
+    public boolean isEncrypted() {
+        return securityHandlerRevision() > 0;
+    }
+
+    private boolean hasPermission(int flag) {
+        // An unencrypted document has no restrictions to decode (PDFium reports
+        // -1/0 there depending on the accessor), and an owner-opened document
+        // reports every bit set, so only an encrypted user session restricts.
+        if (!isEncrypted()) return true;
+        return (permissions() & flag) != 0;
+    }
+
+    /** True when printing is allowed (low- or high-resolution bit set). */
+    public boolean canPrint() {
+        return hasPermission(PdfSecurity.PERM_PRINT_LOW) || hasPermission(PdfSecurity.PERM_PRINT_HIGH);
+    }
+
+    /** True when high-resolution (faithful) printing is allowed. */
+    public boolean canPrintHighResolution() {
+        return hasPermission(PdfSecurity.PERM_PRINT_HIGH);
+    }
+
+    /** True when copying/extracting text and graphics for any purpose is allowed. */
+    public boolean canCopy() {
+        return hasPermission(PdfSecurity.PERM_EXTRACT);
+    }
+
+    /** True when editing (modifying) document content is allowed. */
+    public boolean canModify() {
+        return hasPermission(PdfSecurity.PERM_MODIFY);
+    }
+
+    /** True when adding or modifying annotations is allowed. */
+    public boolean canAnnotate() {
+        return hasPermission(PdfSecurity.PERM_ANNOTATE);
+    }
+
+    /** True when filling interactive form fields is allowed. */
+    public boolean canFillForms() {
+        return hasPermission(PdfSecurity.PERM_FILL_FORMS);
+    }
+
+    /** True when assembling the document (inserting/deleting/rotating pages) is allowed. */
+    public boolean canAssemble() {
+        return hasPermission(PdfSecurity.PERM_ASSEMBLE);
+    }
+
+    /** True when extracting content for accessibility purposes is allowed. */
+    public boolean canExtractForAccessibility() {
+        return hasPermission(PdfSecurity.PERM_ACCESSIBILITY);
+    }
+
+    /**
+     * Try to unlock owner permissions on this encrypted document with the owner
+     * password, leaving the document open as it was. After a successful unlock
+     * the {@code can*} accessors report no restrictions and
+     * {@link #isOwnerUnlocked()} is true.
+     *
+     * @param ownerPassword owner password; {@code null} is rejected
+     * @return true when the owner password was correct; false when it matches
+     *         neither password (no exception, permissions unchanged)
+     */
+    public boolean unlockOwnerPermissions(String ownerPassword) {
+        ensureOpen();
+        if (ownerPassword == null) throw new IllegalArgumentException("ownerPassword must not be null");
+        return PdfEncryption.unlockOwner(rawHandle(), ownerPassword);
+    }
+
+    /** True when this session holds owner permissions (opened with the owner
+     *  password, or unlocked via {@link #unlockOwnerPermissions(String)}). */
+    public boolean isOwnerUnlocked() {
+        ensureOpen();
+        return PdfEncryption.isOwnerUnlocked(rawHandleForRead());
     }
 
     /**

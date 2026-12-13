@@ -339,9 +339,23 @@ public final class JpdfiumLib {
      * @param ctx operation name included in the exception message
      */
     public static void check(int rc, String ctx) {
+        check(rc, ctx, null);
+    }
+
+    /**
+     * As {@link #check(int, String)}, but for document opens: the caller knows whether a
+     * password was supplied, so a password failure is reported as exactly one of
+     * "password required" (none supplied) or "incorrect password" (supplied password
+     * matches neither the user nor the owner password) instead of conflating the two.
+     */
+    static void checkForOpen(int rc, String ctx, boolean passwordSupplied) {
+        check(rc, ctx, passwordSupplied);
+    }
+
+    private static void check(int rc, String ctx, Boolean passwordSupplied) {
         if (rc == OK) return;
         throw switch (rc) {
-            case ERR_PASSWORD          -> new PdfPasswordException("Password required/incorrect - " + ctx);
+            case ERR_PASSWORD          -> new PdfPasswordException(passwordMessage(ctx, passwordSupplied));
             case ERR_IO                -> new JPDFiumException("IO error - " + ctx);
             case ERR_INVALID           -> new PdfCorruptException("Invalid/corrupt PDF - " + ctx);
             case ERR_NOT_FOUND         -> new JPDFiumException("Resource not found - " + ctx);
@@ -362,6 +376,18 @@ public final class JpdfiumLib {
                     "Native output allocation failed - " + ctx, ERR_ALLOC);
             default                    -> new JPDFiumException("Native error " + rc + " - " + ctx);
         };
+    }
+
+    private static String passwordMessage(String ctx, Boolean passwordSupplied) {
+        if (Boolean.TRUE.equals(passwordSupplied)) {
+            return "Incorrect password: the supplied password matches neither the user nor"
+                    + " the owner password - " + ctx;
+        }
+        if (Boolean.FALSE.equals(passwordSupplied)) {
+            return "Password required: document is encrypted and no password was supplied;"
+                    + " supply the user or owner password - " + ctx;
+        }
+        return "Password required or incorrect password; supply the user or owner password - " + ctx;
     }
 
     private static float pageWidth0(long page) {
@@ -431,7 +457,7 @@ public final class JpdfiumLib {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment cPath = a.allocateFrom(path);
             return PdfiumRuntime.executeLong(() -> {
-                check(JpdfiumH.jpdfium_doc_open(cPath, LONG_SCRATCH), "docOpen: " + path);
+                checkForOpen(JpdfiumH.jpdfium_doc_open(cPath, LONG_SCRATCH), "docOpen: " + path, false);
                 long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
                 PdfiumRuntime.documentOpened();
                 return handle;
@@ -452,7 +478,7 @@ public final class JpdfiumLib {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment cData = a.allocateFrom(JAVA_BYTE, data);
             return PdfiumRuntime.executeLong(() -> {
-                check(JpdfiumH.jpdfium_doc_open_bytes(cData, data.length, LONG_SCRATCH), "docOpenBytes");
+                checkForOpen(JpdfiumH.jpdfium_doc_open_bytes(cData, data.length, LONG_SCRATCH), "docOpenBytes", false);
                 long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
                 PdfiumRuntime.documentOpened();
                 return handle;
@@ -473,7 +499,7 @@ public final class JpdfiumLib {
      */
     public static long docOpenSegment(MemorySegment data, long len) {
         return PdfiumRuntime.executeLong(() -> {
-            check(JpdfiumH.jpdfium_doc_open_bytes(data, len, LONG_SCRATCH), "docOpenBytes");
+            checkForOpen(JpdfiumH.jpdfium_doc_open_bytes(data, len, LONG_SCRATCH), "docOpenBytes", false);
             long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
             PdfiumRuntime.documentOpened();
             return handle;
@@ -488,7 +514,7 @@ public final class JpdfiumLib {
             MemorySegment cData = a.allocateFrom(JAVA_BYTE, data);
             MemorySegment cPass = a.allocateFrom(password);
             return PdfiumRuntime.executeLong(() -> {
-                check(JpdfiumH.jpdfium_doc_open_bytes_protected(cData, data.length, cPass, LONG_SCRATCH), "docOpenBytesProtected");
+                checkForOpen(JpdfiumH.jpdfium_doc_open_bytes_protected(cData, data.length, cPass, LONG_SCRATCH), "docOpenBytesProtected", true);
                 long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
                 PdfiumRuntime.documentOpened();
                 return handle;
@@ -501,7 +527,7 @@ public final class JpdfiumLib {
             MemorySegment cPath = a.allocateFrom(path);
             MemorySegment cPass = a.allocateFrom(password);
             return PdfiumRuntime.executeLong(() -> {
-                check(JpdfiumH.jpdfium_doc_open_protected(cPath, cPass, LONG_SCRATCH), "docOpenProtected: " + path);
+                checkForOpen(JpdfiumH.jpdfium_doc_open_protected(cPath, cPass, LONG_SCRATCH), "docOpenProtected: " + path, true);
                 long handle = LONG_SCRATCH.get(JAVA_LONG, 0);
                 PdfiumRuntime.documentOpened();
                 return handle;

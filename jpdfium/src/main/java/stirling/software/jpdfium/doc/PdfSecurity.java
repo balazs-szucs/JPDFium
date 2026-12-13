@@ -4,6 +4,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.PdfPasswordException;
 import stirling.software.jpdfium.model.FlattenMode;
 import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.PageEditBindings;
@@ -47,7 +48,16 @@ import java.util.List;
  */
 public final class PdfSecurity {
 
-    // Permission flags (match standard PDF permission bitmask)
+    // Permission flags (match standard PDF permission bitmask).
+    // Honesty notes for files written by this library's qpdf backend:
+    //  - PERM_PRINT_LOW collapses to full printing: the writer only knows
+    //    print=full/none, so requesting low-resolution-only also grants
+    //    high-resolution printing in the output. Files from other tools can
+    //    restrict printing to low resolution; PdfDocument.canPrintHighResolution()
+    //    distinguishes those.
+    //  - PERM_ACCESSIBILITY is effectively always granted by the R5/R6 writer
+    //    (the extract-for-accessibility bit ends up set in /P regardless), so
+    //    do not rely on clearing it here to block accessibility extraction.
     public static final int PERM_PRINT_LOW       = 0x0004;
     public static final int PERM_MODIFY          = 0x0008;
     public static final int PERM_EXTRACT         = 0x0010;
@@ -104,7 +114,9 @@ public final class PdfSecurity {
      * of the application. Reusing protection does not generate a fresh encryption key.
      *
      * @throws IllegalArgumentException for null arguments or a password containing NUL
-     * @throws JPDFiumException if the native API is unavailable, authentication fails, the source
+     * @throws PdfPasswordException if {@code password} matches neither the source's user nor
+     *         owner password (or is empty where a password is required)
+     * @throws JPDFiumException if the native API is unavailable, the source
      *         is unencrypted, the input is encrypted, or the output cannot be safely published
      */
     public static void copyEncryption(Path input, Path output, Path source, String password) {
@@ -122,9 +134,51 @@ public final class PdfSecurity {
     public static void copyEncryption(Path input, Path output, Path source, String password,
                                       SaveOptions options) {
         if (options == null) throw new IllegalArgumentException("options must not be null");
-        if (!QpdfLib.copyEncryptionToFile(input, output, source, password, options.durable())) {
+        boolean copied;
+        try {
+            copied = QpdfLib.copyEncryptionToFile(input, output, source, password, options.durable());
+        } catch (JPDFiumException e) {
+            throw classifyPasswordFailure(source, password,
+                    "PDF encryption copy failed: the supplied password does not open the source", e);
+        }
+        if (!copied) {
             throw new JPDFiumException("PDF encryption copy is unavailable in this native bundle");
         }
+    }
+
+    /**
+     * Re-report a failed password-using operation honestly when the failure is
+     * the password: probe-open {@code file} with the same password and, only if
+     * that itself fails with {@link PdfPasswordException}, throw a
+     * {@link PdfPasswordException} saying the supplied password matches neither
+     * the user nor the owner password (or that a password is required, when none
+     * was supplied). Every other failure keeps the original exception, so a
+     * plain source, a corrupt input or a missing file is never misreported as a
+     * password problem merely because the operation failed.
+     */
+    private static RuntimeException classifyPasswordFailure(Path file, String password,
+                                                            String incorrectMessage,
+                                                            JPDFiumException failure) {
+        PdfDocument probe;
+        try {
+            probe = password == null || password.isEmpty()
+                    ? PdfDocument.open(file)
+                    : PdfDocument.open(file, password);
+        } catch (PdfPasswordException e) {
+            if (password == null || password.isEmpty()) {
+                return new PdfPasswordException(
+                        "Password required: document is encrypted and no password was supplied;"
+                                + " supply the user or owner password - " + incorrectMessage, e);
+            }
+            return new PdfPasswordException(
+                    "Incorrect password: the supplied password matches neither the user nor"
+                            + " the owner password - " + incorrectMessage, e);
+        } catch (RuntimeException e) {
+            return failure;
+        }
+        // Opened with the supplied password: the failure was not the password.
+        try { probe.close(); } catch (RuntimeException _) { /* probe only proved the password */ }
+        return failure;
     }
 
     /**
@@ -148,11 +202,16 @@ public final class PdfSecurity {
      * @param output        output PDF file path
      * @param userPassword  user password required to open/view
      * @param ownerPassword owner password required to edit permissions
-     * @param permissions   permission flags
-     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R5)
+     * @param permissions   permission flags (see the {@code PERM_*} constants;
+     *                      note {@link #PERM_PRINT_LOW} collapses to full printing)
+     * @param keyLength     256 for AES-256 (R6), or 128 for the deprecated R5
+     *                      handler (V5 with a 256-bit key length - despite the
+     *                      parameter name it is not AES-128)
+     * @throws IllegalArgumentException if {@code keyLength} is neither 128 nor 256
      * @throws IOException on I/O error
      */
     public static void encrypt(Path input, Path output, String userPassword, String ownerPassword, int permissions, int keyLength) throws IOException {
+        requireKeyLength(keyLength);
         if (QpdfLib.encryptToFile(input, output, userPassword, ownerPassword, permissions, keyLength)) {
             return;
         }
@@ -186,12 +245,26 @@ public final class PdfSecurity {
      * @param input         input PDF bytes
      * @param userPassword  user password required to open/view
      * @param ownerPassword owner password required to edit permissions
-     * @param permissions   permission flags
-     * @param keyLength     256 for AES-256 (R6) or 128 for AES-128 (R5)
+     * @param permissions   permission flags (note {@link #PERM_PRINT_LOW}
+     *                      collapses to full printing)
+     * @param keyLength     256 for AES-256 (R6), or 128 for the deprecated R5
+     *                      handler (V5 with a 256-bit key length - despite the
+     *                      parameter name it is not AES-128)
      * @return encrypted PDF bytes, or {@code null} on failure
+     * @throws IllegalArgumentException if {@code keyLength} is neither 128 nor 256
      */
     public static byte[] encryptBytes(byte[] input, String userPassword, String ownerPassword, int permissions, int keyLength) {
+        requireKeyLength(keyLength);
         return QpdfLib.encrypt(input, userPassword, ownerPassword, permissions, keyLength);
+    }
+
+    private static void requireKeyLength(int keyLength) {
+        // The native writer treats every value other than 256 as the R5 branch,
+        // so an unsupported length (40, 999, ...) would silently produce R5
+        // output instead of failing. Reject it here, matching PdfEncryption.
+        if (keyLength != 128 && keyLength != 256) {
+            throw new IllegalArgumentException("keyLength must be 128 or 256, got: " + keyLength);
+        }
     }
 
     /**
@@ -200,6 +273,8 @@ public final class PdfSecurity {
      * @param input    input PDF file path
      * @param output   output decrypted PDF file path
      * @param password user or owner password
+     * @throws PdfPasswordException if {@code password} matches neither the user nor the
+     *         owner password (or is empty where a password is required)
      * @throws IOException on I/O error
      */
     public static void decrypt(Path input, Path output, String password) throws IOException {
@@ -209,7 +284,9 @@ public final class PdfSecurity {
         byte[] inBytes = Files.readAllBytes(input);
         byte[] decBytes = decryptBytes(inBytes, password);
         if (decBytes == null) {
-            throw new JPDFiumException("PDF decryption failed");
+            throw classifyPasswordFailure(input, password,
+                    "PDF decryption failed: the supplied password does not open the document",
+                    new JPDFiumException("PDF decryption failed"));
         }
         try (OutputTransaction tx = OutputTransaction.begin(output)) {
             Files.write(tx.staging(), decBytes);
@@ -222,7 +299,10 @@ public final class PdfSecurity {
      *
      * @param input    encrypted PDF bytes
      * @param password user or owner password
-     * @return decrypted PDF bytes, or {@code null} on failure
+     * @return decrypted PDF bytes, or {@code null} on failure - note {@code null}
+     *         also covers a wrong password, which this bytes API cannot
+     *         distinguish from corrupt input. Use {@link #decrypt(Path, Path, String)}
+     *         when the caller needs a typed wrong-password failure.
      */
     public static byte[] decryptBytes(byte[] input, String password) {
         return QpdfLib.decrypt(input, password);

@@ -1241,7 +1241,11 @@ public final class QpdfLib {
      * @param userPassword  user password (to open/view)
      * @param ownerPassword owner password (to change permissions)
      * @param permissions   permission bitmask (see {@link PdfSecurity})
-     * @param keyLength     256 (AES-256 R6) or 128 (AES-128 R5)
+     * @param keyLength     256 (AES-256 R6) or 128 (deprecated R5 handler:
+     *                      V5 with a 256-bit key length, not AES-128). Any other
+     *                      value falls into the native R5 branch here; callers
+     *                      wanting validation should use {@code PdfSecurity},
+     *                      which rejects lengths other than 128/256.
      * @return encrypted PDF bytes, or {@code null} on failure
      */
     public static byte[] encrypt(byte[] input, String userPassword, String ownerPassword, int permissions, int keyLength) {

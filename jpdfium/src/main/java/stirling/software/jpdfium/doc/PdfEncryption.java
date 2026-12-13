@@ -42,7 +42,8 @@ public final class PdfEncryption {
      * @param rawDoc        raw FPDF_DOCUMENT
      * @param userPassword  user password (empty string = document opens without password)
      * @param ownerPassword owner password
-     * @param permissions   permission bitmask (see {@link EmbedPdfDocumentBindings} constants)
+     * @param permissions   permission bitmask (see {@link EmbedPdfDocumentBindings}
+     *                      constants; same bit values as {@link PdfSecurity} {@code PERM_*} flags)
      */
     public static void setEncryption(MemorySegment rawDoc,
                                       String userPassword, String ownerPassword, long permissions) {
@@ -74,7 +75,9 @@ public final class PdfEncryption {
      *
      * @param rawDoc        raw FPDF_DOCUMENT
      * @param ownerPassword owner password
-     * @return true if the owner password was correct and permissions were unlocked
+     * @return true if the owner password was correct and permissions were unlocked;
+     *         false (no exception) when it was not. Prefer
+     *         {@code PdfDocument.unlockOwnerPermissions(String)} from Java code.
      */
     public static boolean unlockOwner(MemorySegment rawDoc, String ownerPassword) {
         try (Arena arena = Arena.ofConfined()) {
@@ -95,12 +98,17 @@ public final class PdfEncryption {
     }
 
     /**
-     * Check if encryption is available. Native encryption is always available.
+     * Check whether the in-memory EmbedPDF encryption path
+     * ({@link #setEncryption(MemorySegment, String, String, long)}) is available
+     * in this native bundle. This says nothing about the qpdf file-based
+     * encrypt/decrypt path; use {@link PdfSecurity#isSupported()} for that.
+     * Note the EmbedPDF bindings are resolved eagerly, so on a bundle without
+     * them this class fails to initialise rather than reporting false here.
      *
-     * @return true
+     * @return true when the {@code EPDF_SetEncryption} binding is present
      */
     public static boolean isSupported() {
-        return true;
+        return EmbedPdfDocumentBindings.EPDF_SetEncryption != null;
     }
 
     /**
@@ -124,7 +132,9 @@ public final class PdfEncryption {
      * @param output        path for the encrypted output PDF
      * @param userPassword  password required to open the document (empty string = no password to open)
      * @param ownerPassword password to control permissions
-     * @param keyLength     encryption key length: 128 or 256 (AES-128 or AES-256)
+     * @param keyLength     256 for AES-256 (R6), or 128 for the deprecated
+     *                      R5 handler (V5 with a 256-bit key length; it is not
+     *                      AES-128 - see {@link PdfSecurity})
      */
     public static void encrypt(Path input, Path output,
                                 String userPassword, String ownerPassword, int keyLength) {
@@ -170,14 +180,18 @@ public final class PdfEncryption {
     // Metadata helpers
 
     /**
-     * Check the security handler revision.
+     * Check the security handler revision ({@code /R}), or 0 when the document
+     * is not encrypted.
      */
     public static int securityRevision(MemorySegment rawDoc) {
         return PdfMetadata.of(rawDoc).securityHandlerRevision();
     }
 
     /**
-     * Get the document permissions bitmask.
+     * Get the raw document permissions: the signed {@code /P} value for an
+     * encrypted document (typically negative), or {@code -1} when unencrypted.
+     * Prefer the decoded {@code PdfDocument.canPrint()/canCopy()/canModify()}
+     * accessors from Java code.
      */
     public static long permissions(MemorySegment rawDoc) {
         return PdfMetadata.of(rawDoc).permissions();

@@ -112,6 +112,15 @@ public final class PdfMetadata {
     /**
      * Returns the document permissions as a bitmask.
      * See PDF Reference Table 3.20 for bit definitions.
+     *
+     * <p>This is the raw signed {@code /P} value: for an encrypted document it is
+     * typically negative (for example {@code -4} when every permission is granted),
+     * and for an unencrypted document PDFium reports {@code -1} (all bits set).
+     * Mask it with the {@link PdfSecurity#PERM_ALL} flags, or use the decoded
+     * accessors on {@code PdfDocument} ({@code canPrint()}, {@code canCopy()},
+     * {@code canModify()}, ...). {@code -1} is also returned when the native call
+     * is unavailable, so this value alone cannot distinguish those cases;
+     * {@link #securityHandlerRevision()} can (0 means not encrypted).
      */
     public int permissions() {
         return PdfiumRuntime.execute(() -> {
@@ -126,13 +135,17 @@ public final class PdfMetadata {
     }
 
     /**
-     * Returns the security handler revision, or 0 if the document is not encrypted.
+     * Returns the security handler revision ({@code /R}: 6 for AES-256, 5 or 3
+     * for older handlers), or 0 if the document is not encrypted. PDFium itself
+     * reports -1 for an unencrypted document; that is normalised to the
+     * documented 0 here.
      */
     public int securityHandlerRevision() {
         return PdfiumRuntime.execute(() -> {
             try {
                 if (DocBindings.FPDF_GetSecurityHandlerRevision == null) return 0;
-                return (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                int revision = (int) DocBindings.FPDF_GetSecurityHandlerRevision.invokeExact(rawDocSegment);
+                return revision < 0 ? 0 : revision;
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
                 return 0;

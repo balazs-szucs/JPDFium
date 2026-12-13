@@ -224,6 +224,52 @@ public final class DocInfo {
     public long fileSize() { return fileSize; }
     public int permissions() { return permissions; }
 
+    private boolean permitted(int flag) {
+        // Mirror PdfDocument: an unencrypted document is unrestricted, whatever
+        // raw sentinel its stored permissions value carries.
+        return !encrypted || (permissions & flag) != 0;
+    }
+
+    /** True when printing is allowed (low- or high-resolution bit set). */
+    public boolean canPrint() {
+        return permitted(PdfSecurity.PERM_PRINT_LOW) || permitted(PdfSecurity.PERM_PRINT_HIGH);
+    }
+
+    /** True when high-resolution (faithful) printing is allowed. */
+    public boolean canPrintHighResolution() {
+        return permitted(PdfSecurity.PERM_PRINT_HIGH);
+    }
+
+    /** True when copying/extracting text and graphics for any purpose is allowed. */
+    public boolean canCopy() {
+        return permitted(PdfSecurity.PERM_EXTRACT);
+    }
+
+    /** True when editing (modifying) document content is allowed. */
+    public boolean canModify() {
+        return permitted(PdfSecurity.PERM_MODIFY);
+    }
+
+    /** True when adding or modifying annotations is allowed. */
+    public boolean canAnnotate() {
+        return permitted(PdfSecurity.PERM_ANNOTATE);
+    }
+
+    /** True when filling interactive form fields is allowed. */
+    public boolean canFillForms() {
+        return permitted(PdfSecurity.PERM_FILL_FORMS);
+    }
+
+    /** True when assembling the document (inserting/deleting/rotating pages) is allowed. */
+    public boolean canAssemble() {
+        return permitted(PdfSecurity.PERM_ASSEMBLE);
+    }
+
+    /** True when extracting content for accessibility purposes is allowed. */
+    public boolean canExtractForAccessibility() {
+        return permitted(PdfSecurity.PERM_ACCESSIBILITY);
+    }
+
     public String summary() {
         StringBuilder sb = new StringBuilder(128);
         sb.append(String.format("%d pages", pageCount));
