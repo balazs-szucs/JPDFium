@@ -387,16 +387,26 @@ public final class PdfCompressor {
         // 5. qpdf pass: recompress streams, generate object/xref streams.
         //    Only adopt when strictly smaller so small PDFs are never inflated.
         if (!signed && opts.optimizeStreams()) {
+            // removeUnusedObjects=false must reach qpdf here too; without the
+            // preserve flag this branch silently garbage-collected anyway.
+            int preserveUnreferenced = opts.removeUnusedObjects()
+                    ? 0 : PdfOptimizer.PRESERVE_UNREFERENCED;
             // PDF/A-1 forbids object streams and cross-reference streams, so a
             // generated-xref result would break the conformance it claims.
+            // Flags are a bitmask, not a mode: PdfOptimizer.DEFAULT (-1) sets
+            // every bit (QDF+LINEARIZE) and the native pass always rejects it.
             byte[] opt = pdfA1
-                    ? PdfOptimizer.optimize(resultBytes, PdfOptimizer.DEFAULT, 9,
+                    ? PdfOptimizer.optimize(resultBytes,
+                            PdfOptimizer.RECOMPRESS_FLATE | PdfOptimizer.COMPRESS_STREAMS
+                                    | preserveUnreferenced,
+                            9,
                             PdfOptimizer.OBJECT_STREAMS_PRESERVE,
                             PdfOptimizer.STREAM_DATA_COMPRESS,
                             PdfOptimizer.DECODE_LEVEL_GENERALIZED)
                     : PdfOptimizer.optimize(resultBytes,
                             PdfOptimizer.RECOMPRESS_FLATE | PdfOptimizer.COMPRESS_STREAMS
                                     | PdfOptimizer.DEDUPLICATE_IMAGES
+                                    | preserveUnreferenced
                                     | (jbig2 ? PdfOptimizer.JBIG2 : 0)
                                     | (opts.ccittG4() ? PdfOptimizer.CCITT_G4 : 0),
                             9,
