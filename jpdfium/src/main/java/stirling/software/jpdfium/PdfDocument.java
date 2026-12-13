@@ -8,6 +8,7 @@ import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
+import stirling.software.jpdfium.doc.PdfImageExtractor;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
@@ -151,7 +152,11 @@ public final class PdfDocument implements AutoCloseable {
      * stale and fail loudly instead of touching freed memory.
      */
     public void refreshRawHandle() {
+        MemorySegment previous = this.rawDocSegment;
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
+        // The native handle was replaced: decoded-image caches scoped to the
+        // previous segment generation must not serve the new document state.
+        PdfImageExtractor.invalidateDecodedImageCache(previous);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
     }
@@ -1821,6 +1826,7 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        PdfImageExtractor.invalidateDecodedImageCache(rawDocSegment);
         try {
             JpdfiumLib.docClose(handle);
         } finally {

@@ -328,6 +328,37 @@ public final class PageEditBindings {
     public static final MethodHandle FPDFPageObj_GetMatrix = downcall("FPDFPageObj_GetMatrix",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
 
+    /**
+     * Clip path of a page object (experimental upstream API), or null when the
+     * build does not export it. The handle stays valid until the page closes
+     * and is never owned by the caller.
+     */
+    public static final MethodHandle FPDFPageObj_GetClipPath = downcallOptional("FPDFPageObj_GetClipPath",
+            FunctionDescriptor.of(ADDRESS, ADDRESS));
+
+    /** Number of paths inside a clip path, or null when the build does not export it. */
+    public static final MethodHandle FPDFClipPath_CountPaths = downcallOptional("FPDFClipPath_CountPaths",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    /**
+     * Number of paths in the object's clip path, or -2 when the clip APIs are
+     * unavailable in this build or the probe fails. Unclipped objects report
+     * -1 (PDFium's clip path has no reference) and clipped objects a
+     * non-negative count, so {@code count <= 0} is the unclipped discriminator
+     * the handle itself is non-null either way.
+     */
+    public static int clipPathCount(MemorySegment obj) {
+        if (obj == null || FPDFPageObj_GetClipPath == null || FPDFClipPath_CountPaths == null) return -2;
+        try {
+            MemorySegment clip = (MemorySegment) FPDFPageObj_GetClipPath.invokeExact(obj);
+            if (clip == null || clip.equals(MemorySegment.NULL)) return -1;
+            return (int) FPDFClipPath_CountPaths.invokeExact(clip);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return -2;
+        }
+    }
+
     // Marked content
     public static final MethodHandle FPDFPageObj_CountMarks = downcallCritical("FPDFPageObj_CountMarks",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
