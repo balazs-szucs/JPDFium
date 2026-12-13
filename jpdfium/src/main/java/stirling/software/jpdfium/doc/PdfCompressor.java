@@ -2,19 +2,34 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.panama.FontLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
+import stirling.software.jpdfium.text.PdfTextExtractor;
+import stirling.software.jpdfium.text.TextChar;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.BiFunction;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
@@ -29,6 +44,10 @@ import java.util.zip.Inflater;
  *   <li><strong>Images</strong> (in-process): downsampling by effective DPI or longest
  *       pixel edge, and JPEG re-encoding via {@link PdfImageOptimizer} (skipped for
  *       PDF/A documents)</li>
+ *   <li><strong>Font subsetting</strong> (opt-in): embedded TrueType fonts are reduced to
+ *       the glyphs the document's extracted text actually uses, via
+ *       {@link FontLib#subset} and {@link PdfFontEmbedder}; enabled via
+ *       {@link CompressOptions.Builder#subsetFonts(boolean)}</li>
  *   <li><strong>qpdf</strong> (in-process FFM): structural optimization via object streams,
  *       cross-reference stream compression, and unreferenced object removal</li>
  *   <li><strong>PDFium</strong>: metadata stripping via {@link PdfSecurity}
@@ -384,7 +403,22 @@ public final class PdfCompressor {
         }
         boolean streamsOptimized = false;
 
-        // 5. qpdf pass: recompress streams, generate object/xref streams.
+        // 5. Font-subset pass (opt-in): shrink embedded TrueType programs to the
+        //    glyphs extracted text uses. Mutating, so preserved documents
+        //    (PDF/A, signed, EXACT) skip it exactly like the image pass.
+        if (!signed && opts.subsetFonts()) {
+            if (preserve) {
+                warnings.add("font subsetting skipped: preserved documents "
+                        + "(PDF/A, signed, or EXACT mode) keep their fonts unchanged");
+            } else {
+                byte[] subsetBytes = subsetFontsPass(resultBytes, expectedPages, actions, warnings);
+                if (subsetBytes != null) {
+                    resultBytes = subsetBytes;
+                }
+            }
+        }
+
+        // 6. qpdf pass: recompress streams, generate object/xref streams.
         //    Only adopt when strictly smaller so small PDFs are never inflated.
         if (!signed && opts.optimizeStreams()) {
             // PDF/A-1 forbids object streams and cross-reference streams, so a
@@ -433,7 +467,7 @@ public final class PdfCompressor {
             }
         }
 
-        // 6. Rust/zopfli post-processing pass (optional opt-in).
+        // 7. Rust/zopfli post-processing pass (optional opt-in).
         if (!signed && opts.useZopfliDeflate()) {
             if (opts.zopfliMaxInputBytes() <= 0
                     || resultBytes.length <= opts.zopfliMaxInputBytes()) {
@@ -458,7 +492,7 @@ public final class PdfCompressor {
             }
         }
 
-        // 7. Monotonic guarantee: never return more than the live document. Fall back
+        // 8. Monotonic guarantee: never return more than the live document. Fall back
         //    to the in-memory snapshot, never the open-time bytes, so an edit survives.
         if (resultBytes.length > originalSize) {
             if (resultBytes.length > openStateBytes.length) {
@@ -482,6 +516,305 @@ public final class PdfCompressor {
         );
 
         return new CompressResultWithBytes(result, resultBytes);
+    }
+
+    // Font-subset pass (opt-in, step 5): reduce each eligible embedded TrueType
+    // program to the glyphs the document's extracted text uses, then swap the
+    // subsets in through PdfFontEmbedder. Returns verified smaller bytes, or
+    // null to keep the current bytes; every failure path warns and rolls back
+    // the whole pass rather than risk a font whose drawn glyphs vanished.
+    //
+    // Eligibility is deliberately narrow because the used-glyph set comes from
+    // text extraction, not from the content streams: a font is subset only when
+    // the file inventory shows exactly one embedded, non-CID TrueType resource
+    // for its name, extraction produced sane Unicode for it (no NUL/control
+    // codepoints that hint at a custom encoding), the encoding is standard or
+    // a /ToUnicode exists, the descriptor is not symbolic, one unambiguous
+    // program was read from the page fonts, and the subset still covers every
+    // used codepoint. Anything else keeps its original program untouched.
+    private static byte[] subsetFontsPass(byte[] pdfBytes, int expectedPages,
+            List<String> actions, List<String> warnings) {
+        Map<String, Set<Integer>> usage = new LinkedHashMap<>();
+        Set<String> suspicious = new HashSet<>();
+        List<String> beforeText;
+        List<PdfFontAuditor.FontResource> resources;
+        Map<String, Integer> flagsByName = new HashMap<>();
+        Map<String, byte[]> programs = new LinkedHashMap<>();
+        Set<String> ambiguousPrograms = new HashSet<>();
+        try (PdfDocument doc = PdfDocument.open(pdfBytes)) {
+            if (!PdfFontAuditor.isSupported() || !PdfFontAuditor.inventoryAvailable()) {
+                warnings.add("font subsetting skipped: font inventory unavailable in this native build");
+                return null;
+            }
+            beforeText = extractedTextSequence(doc);
+            for (var pageText : PdfTextExtractor.extractAll(doc)) {
+                for (TextChar c : pageText.chars()) {
+                    String name = c.fontName();
+                    if (name == null || name.isEmpty()) {
+                        continue;
+                    }
+                    int cp = c.unicode();
+                    if (cp <= 0 || cp > 0x10FFFF
+                            || (cp < 32 && cp != '\t' && cp != '\n' && cp != '\r')) {
+                        suspicious.add(name);
+                    }
+                    usage.computeIfAbsent(name, k -> new TreeSet<>()).add(cp);
+                }
+            }
+            resources = PdfFontAuditor.inventory(doc);
+            for (PdfFontAuditor.FontInfo font : PdfFontAuditor.audit(doc).fonts()) {
+                flagsByName.putIfAbsent(font.baseName(), font.flags());
+            }
+            collectFontPrograms(doc, programs, ambiguousPrograms);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            warnings.add("font subsetting skipped: " + t.getMessage());
+            return null;
+        }
+
+        Map<String, List<PdfFontAuditor.FontResource>> byStrippedName = new HashMap<>();
+        for (PdfFontAuditor.FontResource resource : resources) {
+            byStrippedName.computeIfAbsent(stripSubsetPrefix(resource.baseName()),
+                    k -> new ArrayList<>()).add(resource);
+        }
+
+        Map<String, byte[]> subsets = new LinkedHashMap<>();
+        List<String> subsettedNames = new ArrayList<>();
+        for (Map.Entry<String, Set<Integer>> entry : usage.entrySet()) {
+            String name = entry.getKey();
+            if (suspicious.contains(name) || ambiguousPrograms.contains(name)) {
+                continue;
+            }
+            List<PdfFontAuditor.FontResource> matched = byStrippedName.get(name);
+            if (matched == null || matched.size() != 1) {
+                continue;
+            }
+            PdfFontAuditor.FontResource resource = matched.get(0);
+            if (!resource.embedded() || resource.cid() || !resource.cidKnown()
+                    || !"TrueType".equals(resource.subtype())) {
+                continue;
+            }
+            boolean standardEncoding = switch (resource.encoding()) {
+                case "WinAnsiEncoding", "MacRomanEncoding", "StandardEncoding",
+                        "PDFDocEncoding" -> true;
+                default -> false;
+            };
+            if (!resource.hasToUnicode() && !standardEncoding) {
+                continue;
+            }
+            Integer flags = flagsByName.get(name);
+            if (flags != null && (flags & PdfFontAuditor.FLAG_SYMBOLIC) != 0
+                    && (flags & PdfFontAuditor.FLAG_NONSYMBOLIC) == 0) {
+                continue;
+            }
+            byte[] program = programs.get(name);
+            if (program == null || program.length == 0) {
+                continue;
+            }
+            int[] codepoints = entry.getValue().stream().mapToInt(Integer::intValue).toArray();
+            byte[] subset;
+            try {
+                // retainGids: original glyph IDs stay valid, so codes already in
+                // the content streams keep resolving after unused glyphs drop.
+                subset = FontLib.subset(program, codepoints, true);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
+            if (subset == null || subset.length == 0 || subset.length >= program.length) {
+                continue;
+            }
+            boolean[] covered;
+            try {
+                covered = FontLib.coversText(subset, codepoints);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
+            boolean allCovered = covered.length == codepoints.length;
+            for (boolean c : covered) {
+                allCovered &= c;
+            }
+            if (!allCovered) {
+                continue;
+            }
+            subsets.put(resource.baseName(), subset);
+            subsettedNames.add(resource.baseName());
+        }
+
+        if (subsets.isEmpty()) {
+            if (!usage.isEmpty()) {
+                warnings.add("font subsetting skipped: no eligible embedded TrueType fonts");
+            }
+            return null;
+        }
+
+        byte[] candidate;
+        try {
+            candidate = PdfFontEmbedder.embed(pdfBytes, subsets);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            warnings.add("font subsetting skipped: embed failed: " + t.getMessage());
+            return null;
+        }
+        if (candidate == null || candidate.length >= pdfBytes.length) {
+            warnings.add("font subsetting skipped: rewritten fonts were not smaller");
+            return null;
+        }
+
+        // Verify before adopting: same pages, identical extracted text, and the
+        // subsetted fonts still inventoried as embedded in the output.
+        try (PdfDocument check = PdfDocument.open(candidate)) {
+            boolean intact = check.pageCount() == expectedPages
+                    && extractedTextSequence(check).equals(beforeText);
+            if (intact) {
+                Set<String> embeddedNames = new HashSet<>();
+                for (PdfFontAuditor.FontResource resource : PdfFontAuditor.inventory(check)) {
+                    if (resource.embedded()) {
+                        embeddedNames.add(resource.baseName());
+                    }
+                }
+                intact = embeddedNames.containsAll(subsettedNames);
+            }
+            if (!intact) {
+                warnings.add("font subsetting rolled back: rewritten output failed verification");
+                return null;
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            warnings.add("font subsetting rolled back: output could not be verified: "
+                    + t.getMessage());
+            return null;
+        }
+        actions.add("Subset %d embedded font(s) to used glyphs: %s"
+                .formatted(subsettedNames.size(), subsettedNames));
+        return candidate;
+    }
+
+    // (fontName, unicode) pairs in extraction order: the identity the
+    // font-subset verification compares before and after the rewrite.
+    private static List<String> extractedTextSequence(PdfDocument doc) {
+        List<String> sequence = new ArrayList<>();
+        for (var pageText : PdfTextExtractor.extractAll(doc)) {
+            for (TextChar c : pageText.chars()) {
+                sequence.add(c.fontName() + '\0' + c.unicode());
+            }
+        }
+        return sequence;
+    }
+
+    // BaseFont without the six-letter subset prefix ("ABCDEF+Arial" -> "Arial"),
+    // the form text extraction and the page audit report font names in.
+    private static String stripSubsetPrefix(String baseName) {
+        if (baseName != null && baseName.length() > 7 && baseName.charAt(6) == '+') {
+            boolean subset = true;
+            for (int i = 0; i < 6; i++) {
+                char c = baseName.charAt(i);
+                if (c < 'A' || c > 'Z') {
+                    subset = false;
+                    break;
+                }
+            }
+            if (subset) {
+                return baseName.substring(7);
+            }
+        }
+        return baseName == null ? "" : baseName;
+    }
+
+    // Embedded programs keyed by page-audit font name, read from the unique
+    // fonts of top-level text objects on each page. A name whose pages disagree
+    // on the program is marked ambiguous so the caller skips it.
+    private static void collectFontPrograms(PdfDocument doc, Map<String, byte[]> programs,
+            Set<String> ambiguousPrograms) {
+        if (PageEditBindings.FPDFPage_CountObjects == null
+                || PageEditBindings.FPDFFont_GetFontData == null
+                || PageEditBindings.FPDFFont_GetBaseFontName == null) {
+            return;
+        }
+        final int pageObjText = 1;
+        for (int pageIdx = 0; pageIdx < doc.pageCount(); pageIdx++) {
+            try (PdfPage page = doc.page(pageIdx)) {
+                MemorySegment rawPage = page.rawHandleForRead();
+                int objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
+                Set<Long> seenOnPage = new HashSet<>();
+                for (int i = 0; i < objCount; i++) {
+                    MemorySegment obj = (MemorySegment)
+                            PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                    if (obj.equals(MemorySegment.NULL)
+                            || (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj)
+                                    != pageObjText) {
+                        continue;
+                    }
+                    MemorySegment font = (MemorySegment)
+                            PageEditBindings.FPDFTextObj_GetFont.invokeExact(obj);
+                    if (font.equals(MemorySegment.NULL) || !seenOnPage.add(font.address())) {
+                        continue;
+                    }
+                    String name = fontBaseName(font);
+                    if (name.isEmpty() || "<unknown>".equals(name)) {
+                        continue;
+                    }
+                    byte[] data = fontProgram(font);
+                    if (data == null || data.length == 0) {
+                        continue;
+                    }
+                    byte[] previous = programs.putIfAbsent(name, data);
+                    if (previous != null && !Arrays.equals(previous, data)) {
+                        ambiguousPrograms.add(name);
+                    }
+                }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                // A page that cannot be walked simply contributes no programs;
+                // fonts only on such pages stay unsubsetted.
+            }
+        }
+    }
+
+    // PostScript name of a page font handle, mirroring PdfFontAuditor.
+    private static String fontBaseName(MemorySegment font) {
+        try (Arena arena = Arena.ofConfined()) {
+            long needed = (long) PageEditBindings.FPDFFont_GetBaseFontName.invokeExact(
+                    font, MemorySegment.NULL, 0L);
+            if (needed <= 0) return "";
+            MemorySegment buf = arena.allocate(needed);
+            long written = (long) PageEditBindings.FPDFFont_GetBaseFontName.invokeExact(
+                    font, buf, needed);
+            if (written <= 0) return "";
+            long length = 0;
+            while (length < written && buf.get(ValueLayout.JAVA_BYTE, length) != 0) length++;
+            byte[] raw = buf.asSlice(0, length).toArray(ValueLayout.JAVA_BYTE);
+            try {
+                return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
+            } catch (CharacterCodingException _) {
+                return new String(raw, StandardCharsets.ISO_8859_1);
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "";
+        }
+    }
+
+    // Decoded embedded program of a page font handle; null when unreadable.
+    private static byte[] fontProgram(MemorySegment font) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment lenSeg = arena.allocate(ValueLayout.JAVA_LONG);
+            int ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(
+                    font, MemorySegment.NULL, 0L, lenSeg);
+            if (ok == 0) return null;
+            long size = lenSeg.get(ValueLayout.JAVA_LONG, 0);
+            if (size <= 0 || size > (64L << 20)) return null;
+            MemorySegment buf = arena.allocate(size);
+            ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(font, buf, size, lenSeg);
+            if (ok == 0) return null;
+            long actual = lenSeg.get(ValueLayout.JAVA_LONG, 0);
+            if (actual <= 0 || actual > size) return null;
+            return buf.asSlice(0, actual).toArray(ValueLayout.JAVA_BYTE);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return null;
+        }
     }
 
     // Edit tracking cannot see writes made through an untracked handle, so before

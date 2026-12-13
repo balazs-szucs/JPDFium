@@ -31,6 +31,7 @@ public final class CompressOptions {
     private final boolean optimizeStreams;
     private final boolean removeUnusedObjects;
     private final boolean removeMetadata;
+    private final boolean subsetFonts;
     private final PreservationMode preservationMode;
     private final ProcessingMode processingMode;
     private final boolean useZopfliDeflate;  // Rust: zopfli post-processing pass
@@ -49,6 +50,7 @@ public final class CompressOptions {
         this.optimizeStreams = b.optimizeStreams;
         this.removeUnusedObjects = b.removeUnusedObjects;
         this.removeMetadata = b.removeMetadata;
+        this.subsetFonts = b.subsetFonts;
         this.preservationMode = b.preservationMode;
         this.processingMode = b.processingMode;
         this.useZopfliDeflate = b.useZopfliDeflate;
@@ -104,6 +106,14 @@ public final class CompressOptions {
     public boolean optimizeStreams() { return optimizeStreams; }
     public boolean removeUnusedObjects() { return removeUnusedObjects; }
     public boolean removeMetadata() { return removeMetadata; }
+    /**
+     * Whether embedded TrueType fonts are subset to the glyphs the document's
+     * extracted text uses (opt-in, default {@code false}). Only fonts that pass
+     * {@code PdfCompressor}'s conservative eligibility checks are rewritten,
+     * and the pass is rolled back unless the output verifies with identical
+     * extracted text; preserved documents (PDF/A, signed, EXACT) always skip it.
+     */
+    public boolean subsetFonts() { return subsetFonts; }
     /**
      * Preservation contract for this run: which actions are allowed and how
      * much preview drift the verify-and-rollback pass tolerates. Defaults to
@@ -164,6 +174,7 @@ public final class CompressOptions {
         private boolean optimizeStreams = true;
         private boolean removeUnusedObjects = true;
         private boolean removeMetadata;
+        private boolean subsetFonts;
         private PreservationMode preservationMode = PreservationMode.VISUALLY_CONSTRAINED;
         private ProcessingMode processingMode = ProcessingMode.DEFAULT;
         private boolean useZopfliDeflate;
@@ -241,6 +252,15 @@ public final class CompressOptions {
         /** Strip XMP and document metadata. */
         public Builder removeMetadata(boolean v) {
             this.removeMetadata = v;
+            return this;
+        }
+        /**
+         * Subset embedded TrueType fonts to their used glyphs. Opt-in and
+         * off by default: no preset enables it, so existing preset behaviour
+         * is unchanged. See {@link #subsetFonts()}.
+         */
+        public Builder subsetFonts(boolean v) {
+            this.subsetFonts = v;
             return this;
         }
         /**
