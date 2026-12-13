@@ -116,6 +116,7 @@ public final class PdfPage implements AutoCloseable {
      */
     RenderResult renderAtFlags(int dpi, int flags) {
         ensureOpen();
+        ensureNoActiveProgressive();
         return JpdfiumLib.renderPage(handle, dpi, false, flags);
     }
 
@@ -155,6 +156,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public RenderResult renderAt(int dpi, boolean transparent, RenderQuality quality) {
         ensureOpen();
+        ensureNoActiveProgressive();
         requirePositiveDpi(dpi);
         int flags = quality != null ? quality.flags() : 0;
         return JpdfiumLib.renderPage(handle, dpi, transparent, flags);
@@ -211,6 +213,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public BufferedImage renderImage(int dpi, boolean transparent, RenderQuality quality) {
         ensureOpen();
+        ensureNoActiveProgressive();
         requirePositiveDpi(dpi);
         // Real native: render straight into the raster (one int[] instead of a
         // byte[] plus an int[] and no Java pack loop). Stub: keep the RGBA path.
@@ -274,6 +277,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public byte[] renderToBytes(int dpi, ImageFormat format, int quality, ColorType colorType) throws IOException {
         ensureOpen();
+        ensureNoActiveProgressive();
         requirePositiveDpi(dpi);
         boolean transparent = (colorType == ColorType.ARGB);
         boolean keepAlpha = transparent && format.supportsTransparency();
@@ -304,6 +308,7 @@ public final class PdfPage implements AutoCloseable {
     public void renderTo(Path outputPath, int dpi, ImageFormat format, int quality, ColorType colorType) throws IOException {
         if (outputPath == null) throw new IllegalArgumentException("outputPath must not be null");
         ensureOpen();
+        ensureNoActiveProgressive();
         requirePositiveDpi(dpi);
         boolean transparent = (colorType == ColorType.ARGB);
         boolean keepAlpha = transparent && format.supportsTransparency();
@@ -393,6 +398,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void renderInto(MemorySegment targetBitmap, int width, int height, int flags) {
         ensureOpen();
+        ensureNoActiveProgressive();
         JpdfiumLib.checkRenderIntoArgs(targetBitmap, width, height);
         JpdfiumLib.renderPageIntoSegment(rawPageSegment, targetBitmap, width, height, flags);
     }
@@ -437,7 +443,11 @@ public final class PdfPage implements AutoCloseable {
      * {@link ProgressiveSession#step()} calls. The caller must keep the
      * segment's arena alive until the session closes, and must not close this
      * page before the session completes. Only one session may be active per
-     * page at a time.
+     * page at a time, and synchronous renders on this page
+     * ({@code renderInto}, {@code renderImage}, …) are rejected with
+     * {@link IllegalStateException} while a session is active. The buffer
+     * holds the complete final image only after a step returns
+     * {@link ProgressiveStatus#DONE}; see {@link ProgressiveSession}.
      */
     public ProgressiveSession startProgressiveRender(MemorySegment targetBitmap, int width, int height, int flags) {
         ensureOpen();
@@ -540,6 +550,16 @@ public final class PdfPage implements AutoCloseable {
      * can report progress or cancel mid-render. Obtained from
      * {@link #startProgressiveRender(MemorySegment, int, int, int)}; {@link #step()}
      * advances the render and {@link #close()} releases native state. Not thread-safe.
+     *
+     * <p>The target buffer holds a complete, final image only once a step has
+     * returned {@link ProgressiveStatus#DONE}; contents observed after
+     * {@link ProgressiveStatus#TO_BE_CONTINUED} are a partial raster in native
+     * intermediate format and must not be consumed as the final image. Aborting
+     * ({@link #cancel()} followed by {@link #step()}, or {@link #close()} before
+     * {@code DONE}) leaves the buffer partial; later {@code step()} calls then
+     * keep reporting {@link ProgressiveStatus#FAILED} instead of a false
+     * {@code DONE}. Resuming after an abort means starting a new session (which
+     * re-renders from scratch, possibly into the same buffer).
      */
     public static final class ProgressiveSession implements AutoCloseable {
         private final PdfPage owner;
@@ -554,6 +574,14 @@ public final class PdfPage implements AutoCloseable {
          */
         private final PdfiumBuffers.RenderLease bufferLease;
         private final AtomicBoolean closed = new AtomicBoolean(false);
+        /**
+         * Sticky terminal outcome, published before retirement completes so a
+         * later {@link #step()} can report it faithfully: {@code DONE} only
+         * when the native layer finished the whole page, {@code FAILED} for
+         * every abort (cancel, explicit close, owner teardown). Null while
+         * the render is still in flight.
+         */
+        private volatile ProgressiveStatus terminalStatus;
 
         ProgressiveSession(PdfPage owner, MemorySegment rawPage, MemorySegment targetBitmap, int width, int height, int stride, int flags) {
             this(owner, rawPage, targetBitmap, width, height, stride, flags, null);
@@ -581,6 +609,8 @@ public final class PdfPage implements AutoCloseable {
                 // progressive state on this path, so retire Java ownership
                 // without a redundant native close. The factory above must
                 // not publish this session as active (see isRetired check).
+                terminalStatus = status == ProgressiveStatus.DONE.code()
+                        ? ProgressiveStatus.DONE : ProgressiveStatus.FAILED;
                 closed.set(true);
                 retireAll(Retirement.NATIVE_ALREADY_RETIRED, false);
                 if (status != ProgressiveStatus.DONE.code()) {
@@ -611,8 +641,10 @@ public final class PdfPage implements AutoCloseable {
         }
 
         /**
-         * Request cancellation of the render; the next {@link #step()} returns a
-         * terminal status. A no-op once the session has been retired.
+         * Request cancellation of the render; the next {@link #step()} returns
+         * {@link ProgressiveStatus#FAILED} and the target buffer stays partial.
+         * A no-op once the session has been retired (in particular it cannot
+         * turn an already-{@code DONE} session into a failure).
          */
         public void cancel() {
             if (closed.get()) {
@@ -628,19 +660,27 @@ public final class PdfPage implements AutoCloseable {
         /**
          * Advance the render by one chunk.
          *
+         * <p>The terminal status is sticky: once this session has finished for
+         * any reason, further calls keep returning that outcome,
+         * {@link ProgressiveStatus#DONE} only if the whole page was rendered,
+         * otherwise {@link ProgressiveStatus#FAILED} (cancelled, explicitly
+         * closed, or abandoned by owner teardown). An aborted session never
+         * reports {@code DONE}, so a {@code DONE} result always means the
+         * target buffer holds the complete final image.
+         *
          * @return the new status; anything other than {@code TO_BE_CONTINUED} is terminal
          * @throws IllegalStateException if the owning page was closed or invalidated
          */
         public ProgressiveStatus step() {
             if (closed.get()) {
-                return ProgressiveStatus.DONE;
+                return terminalStatus();
             }
             // Synchronized with PdfPage.close() on the owner monitor so the
             // page cannot be freed between the isClosed check and the native
             // continue call. Lock order is always owner -> domain.
             synchronized (owner) {
                 if (closed.get()) {
-                    return ProgressiveStatus.DONE;
+                    return terminalStatus();
                 }
                 if (owner.isClosed() || owner.isStale()) {
                     close();
@@ -650,11 +690,56 @@ public final class PdfPage implements AutoCloseable {
                 int code = JpdfiumLib.renderPageProgressiveContinue(rawPage, cancelFlag);
                 ProgressiveStatus status = ProgressiveStatus.fromCode(code);
                 if (status != ProgressiveStatus.TO_BE_CONTINUED) {
+                    // Publish the outcome before retiring so no observer can
+                    // see a retired session still claiming success by default.
                     // Terminal continue: the bridge already retired native
                     // progressive state, so retire Java ownership only.
+                    terminalStatus = status;
                     closeInternal(Retirement.NATIVE_ALREADY_RETIRED);
                 }
                 return status;
+            }
+        }
+
+        /** Recorded terminal outcome; an abort that recorded none is a failure, never a success. */
+        private ProgressiveStatus terminalStatus() {
+            ProgressiveStatus status = terminalStatus;
+            return status != null ? status : ProgressiveStatus.FAILED;
+        }
+
+        /**
+         * Drive this session to a terminal status, invoking {@code onStep}
+         * after every {@link #step()} (including the terminal step). The
+         * callback may call {@link #cancel()} on the captured session to stop
+         * rendering; the next step then returns
+         * {@link ProgressiveStatus#FAILED}. If the callback (or a step)
+         * throws, the session is closed before the failure propagates, so the
+         * page never stays marked progressive-active.
+         *
+         * @param onStep status callback, or {@code null} to simply run to completion
+         * @return the terminal status (anything other than {@code TO_BE_CONTINUED})
+         */
+        public ProgressiveStatus runToCompletion(
+                java.util.function.Consumer<? super ProgressiveStatus> onStep) {
+            try {
+                while (true) {
+                    ProgressiveStatus status = step();
+                    if (onStep != null) {
+                        onStep.accept(status);
+                    }
+                    if (status != ProgressiveStatus.TO_BE_CONTINUED) {
+                        return status;
+                    }
+                }
+            } catch (RuntimeException | Error e) {
+                try {
+                    close();
+                } catch (Throwable closeFailure) {
+                    if (closeFailure != e) {
+                        e.addSuppressed(closeFailure);
+                    }
+                }
+                throw e;
             }
         }
 
@@ -680,6 +765,12 @@ public final class PdfPage implements AutoCloseable {
         private void closeInternal(Retirement retirement, boolean ownerClosing) {
             if (!closed.compareAndSet(false, true)) {
                 return;
+            }
+            // Winning the retirement race without a recorded native outcome
+            // means an abort (explicit close or owner teardown): the page was
+            // not fully rendered, so the sticky outcome is FAILED.
+            if (terminalStatus == null) {
+                terminalStatus = ProgressiveStatus.FAILED;
             }
             synchronized (owner) {
                 retireAll(retirement, ownerClosing);
@@ -1531,6 +1622,20 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean isClosed() {
         return closed.get();
+    }
+
+    /**
+     * Synchronous renders share the page's single native render context with
+     * an in-flight progressive session; interleaving them corrupts both
+     * outputs (probed: mixing {@code renderInto} with a live session changes
+     * pixels in both buffers). Reject the synchronous call instead.
+     */
+    private void ensureNoActiveProgressive() {
+        if (progressiveActive.get()) {
+            throw new IllegalStateException(
+                    "synchronous render on this page while a progressive render session is active; "
+                            + "finish or close the ProgressiveSession first");
+        }
     }
 
     private void ensureOpen() {
