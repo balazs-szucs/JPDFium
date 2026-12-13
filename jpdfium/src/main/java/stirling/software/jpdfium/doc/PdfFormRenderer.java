@@ -25,6 +25,12 @@ import stirling.software.jpdfium.panama.RenderBindings;
  * This renderer draws the page and then calls {@code FPDF_FFLDraw} with a form
  * fill environment, which builds and paints those widget appearances.
  *
+ * <p>When the document sets {@code /NeedAppearances} (or a text/choice widget
+ * has no appearance at all), stale or missing appearances are first
+ * regenerated from the field values, because a stored stream may draw
+ * outdated text; the document's appearance streams are updated in place, as
+ * a viewer that redraws the field would leave them.
+ *
  * <pre>{@code
  * try (var doc = PdfDocument.open(Path.of("form.pdf"))) {
  *     RenderResult page = PdfFormRenderer.renderPage(doc, 0, 150);
@@ -59,6 +65,7 @@ public final class PdfFormRenderer {
         // open/render/draw/teardown sequence: PDFium form state is process-wide.
         return PdfiumRuntime.execute(() -> {
             MemorySegment rawDoc = document.rawHandle();
+            PdfFormFiller.regenerateAppearancesIfNeeded(document);
             PdfFormFiller.FormEnv env = PdfFormFiller.initFormEnvironment(rawDoc);
             try (PdfPage page = document.page(pageIndex)) {
                 MemorySegment rawPage = page.rawHandle();
@@ -92,6 +99,10 @@ public final class PdfFormRenderer {
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment buffer = arena.allocate(required);
+            // Pages do not paint their own background; arena memory is zeroed,
+            // which would leave unpainted areas transparent black instead of
+            // the opaque white every other render path starts from.
+            buffer.fill((byte) 0xFF);
             try {
                 FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, env.formHandle());
             } catch (Throwable t) {

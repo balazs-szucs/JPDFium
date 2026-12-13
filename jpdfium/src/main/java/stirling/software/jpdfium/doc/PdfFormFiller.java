@@ -6,6 +6,7 @@ import stirling.software.jpdfium.exception.FormFillException;
 import stirling.software.jpdfium.model.BooleanString;
 import stirling.software.jpdfium.panama.AnnotationBindings;
 import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.EmbedPdfAnnotationBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.FormFillBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
@@ -258,6 +259,149 @@ public final class PdfFormFiller {
             throw new FormFillException("FPDFDOC_InitFormFillEnvironment returned NULL - document may have no form");
         }
         return new FormEnv(formHandle, formArena);
+    }
+
+    /**
+     * Regenerate text/choice widget appearances from their field values when
+     * a viewer would have to: either the document sets
+     * {@code /NeedAppearances} (stored streams may be stale or absent), or a
+     * text/choice widget carries no normal appearance at all and flattening
+     * or plain annotation rendering would otherwise drop its value. Without
+     * either condition a stored appearance is authoritative and is never
+     * touched. Button fields (checkbox/radio) are not redrawn here:
+     * {@code EPDFForm_RedrawFieldWidgets} covers text/choice only, and
+     * {@code FPDF_FFLDraw} still paints buttons on screen renders.
+     *
+     * <p>Best-effort: a native build without the model API, a document with
+     * no form, or one field's failed redraw leaves that field's appearance
+     * as-is. The model is enumerated and closed before any write, because a
+     * write invalidates it (see {@code PdfPageGeometry}).
+     */
+    public static void regenerateAppearancesIfNeeded(PdfDocument doc) {
+        if (FormFillBindings.EPDFForm_GetNeedAppearances == null
+                || FormFillBindings.EPDFForm_LoadModel == null
+                || FormFillBindings.EPDFForm_CloseModel == null
+                || FormFillBindings.EPDFForm_CountFields == null
+                || FormFillBindings.EPDFForm_GetFieldObjNum == null
+                || FormFillBindings.EPDFForm_RedrawFieldWidgets == null) {
+            return;
+        }
+        MemorySegment rawDoc = doc.rawHandleForRead();
+        List<Integer> textChoiceFields = new ArrayList<>();
+        Map<Integer, Integer> widgetToField = new LinkedHashMap<>();
+        boolean needAppearances;
+        MemorySegment model;
+        try {
+            model = (MemorySegment) FormFillBindings.EPDFForm_LoadModel.invokeExact(rawDoc);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return;
+        }
+        if (model == null || MemorySegment.NULL.equals(model)) {
+            return;
+        }
+        try {
+            needAppearances = (int) FormFillBindings.EPDFForm_GetNeedAppearances.invokeExact(model) != 0;
+            int count = (int) FormFillBindings.EPDFForm_CountFields.invokeExact(model);
+            for (int i = 0; i < count; i++) {
+                int family = FormFillBindings.EPDFForm_GetFieldFamily == null
+                        ? FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN
+                        : (int) FormFillBindings.EPDFForm_GetFieldFamily.invokeExact(model, i);
+                if (family != FormFillBindings.EPDF_FORMFIELD_FAMILY_TEXT
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_COMBOBOX
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_LISTBOX
+                        && family != FormFillBindings.EPDF_FORMFIELD_FAMILY_UNKNOWN) {
+                    continue;
+                }
+                int objNum = (int) FormFillBindings.EPDFForm_GetFieldObjNum.invokeExact(model, i);
+                if (objNum <= 0) {
+                    continue;
+                }
+                textChoiceFields.add(objNum);
+                if (FormFillBindings.EPDFForm_CountFieldWidgets != null
+                        && FormFillBindings.EPDFForm_GetFieldWidgetObjNum != null) {
+                    int widgets = (int) FormFillBindings.EPDFForm_CountFieldWidgets.invokeExact(model, i);
+                    for (int w = 0; w < widgets; w++) {
+                        int widgetObj = (int) FormFillBindings.EPDFForm_GetFieldWidgetObjNum
+                                .invokeExact(model, i, w);
+                        if (widgetObj > 0) {
+                            widgetToField.put(widgetObj, objNum);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return;
+        } finally {
+            try {
+                FormFillBindings.EPDFForm_CloseModel.invokeExact(model);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+            }
+        }
+        if (textChoiceFields.isEmpty()) {
+            return;
+        }
+        Set<Integer> targets = new LinkedHashSet<>();
+        if (needAppearances) {
+            targets.addAll(textChoiceFields);
+        } else {
+            targets.addAll(fieldsWithMissingAppearance(doc, widgetToField));
+        }
+        for (int objNum : targets) {
+            try {
+                FormFillBindings.redrawFieldWidgets(rawDoc, objNum);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                // One field's failed redraw leaves its appearance as-is; keep going.
+            }
+        }
+    }
+
+    /** Text/choice fields with at least one widget lacking a normal appearance. */
+    private static Set<Integer> fieldsWithMissingAppearance(PdfDocument doc,
+                                                            Map<Integer, Integer> widgetToField) {
+        Set<Integer> missing = new LinkedHashSet<>();
+        if (widgetToField.isEmpty()
+                || EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber == null) {
+            return missing;
+        }
+        int pageCount = doc.pageCount();
+        for (int pageIdx = 0; pageIdx < pageCount && !missing.containsAll(widgetToField.values()); pageIdx++) {
+            try (PdfPage page = doc.page(pageIdx)) {
+                MemorySegment rawPage = page.rawHandleForRead();
+                int annotCount = safeInt0(AnnotationBindings.FPDFPage_GetAnnotCount, rawPage);
+                for (int i = 0; i < annotCount; i++) {
+                    MemorySegment annot = safeSegment(AnnotationBindings.FPDFPage_GetAnnot, rawPage, i);
+                    if (MemorySegment.NULL.equals(annot)) continue;
+                    try {
+                        if (safeInt0(AnnotationBindings.FPDFAnnot_GetSubtype, annot) != 20) continue;
+                        int widgetObj;
+                        try {
+                            widgetObj = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetObjectNumber
+                                    .invokeExact(annot);
+                        } catch (Throwable t) {
+                            NativeRuntime.rethrowFatal(t);
+                            continue;
+                        }
+                        Integer fieldObj = widgetToField.get(widgetObj);
+                        if (fieldObj == null || missing.contains(fieldObj)) continue;
+                        long apLen = safeLong4(AnnotationBindings.FPDFAnnot_GetAP, annot, 0,
+                                MemorySegment.NULL, 0L);
+                        if (apLen <= 2) {
+                            missing.add(fieldObj);
+                        }
+                    } finally {
+                        safeSilent0(AnnotationBindings.FPDFPage_CloseAnnot, annot);
+                    }
+                }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                // A page that cannot be scanned simply contributes no targets.
+            }
+        }
+        return missing;
     }
 
     private void processStandardFields(FormEnv formEnv, int pageCount,
@@ -742,6 +886,9 @@ public final class PdfFormFiller {
      */
     private int flattenTouchedPages(Set<Integer> pageIndices) {
         if (!flattenAfterFill || pageIndices.isEmpty()) return 0;
+        // Generate appearances for AP-less text/choice widgets first, so the
+        // widgetsHaveAppearance guard below does not strand a filled page.
+        regenerateAppearancesIfNeeded(document);
         int flattened = 0;
         for (int pageIdx : pageIndices) {
             try (PdfPage page = document.page(pageIdx)) {

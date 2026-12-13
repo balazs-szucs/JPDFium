@@ -5,6 +5,7 @@ import stirling.software.jpdfium.doc.Annotation;
 import stirling.software.jpdfium.doc.EmbedPdfAnnotations;
 import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
+import stirling.software.jpdfium.doc.PdfFormFiller;
 import stirling.software.jpdfium.doc.PdfLink;
 import stirling.software.jpdfium.doc.PdfLinks;
 import stirling.software.jpdfium.doc.PdfPageEditor;
@@ -216,6 +217,18 @@ public final class PdfPage implements AutoCloseable {
         // byte[] plus an int[] and no Java pack loop). Stub: keep the RGBA path.
         if (NativeRuntime.isFull()) {
             int flags = quality != null ? quality.flags() : 0;
+            // Default renders (and any quality that keeps annotations) also
+            // draw form widgets, matching MuPDF/PDFBox: FPDF_RenderPageBitmap
+            // never paints widgets, so without the form draw widget
+            // appearances are silently missing. Falls back to the plain
+            // render for documents without an AcroForm. An explicit quality
+            // without ANNOTATIONS opts out, as before.
+            boolean drawWidgets = quality == null
+                    || (flags & RenderFlags.ANNOTATIONS) != 0;
+            if (drawWidgets) {
+                return JpdfiumLib.renderPageFormImage(handle, rawDocHandleForRead(), dpi,
+                        transparent, flags);
+            }
             return JpdfiumLib.renderPageImage(handle, dpi, transparent, flags);
         }
         RenderResult result = renderAt(dpi, transparent, quality);
@@ -1187,6 +1200,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten() {
         ensureOpen();
+        PdfFormFiller.regenerateAppearancesIfNeeded(ownerDoc);
         JpdfiumLib.pageFlatten(handle);
         ownerDoc.markContentModified();
     }
@@ -1194,6 +1208,7 @@ public final class PdfPage implements AutoCloseable {
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
+        PdfFormFiller.regenerateAppearancesIfNeeded(ownerDoc);
         JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
     }

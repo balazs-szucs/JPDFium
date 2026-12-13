@@ -8,6 +8,7 @@ import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
+import stirling.software.jpdfium.doc.PdfFormFiller;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
@@ -1019,6 +1020,7 @@ public final class PdfDocument implements AutoCloseable {
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
         switch (mode) {
             case ANNOTATIONS -> {
+                PdfFormFiller.regenerateAppearancesIfNeeded(this);
                 long pageHandle = JpdfiumLib.pageOpen(handle, pageIndex);
                 try {
                     JpdfiumLib.pageFlatten(pageHandle);
@@ -1081,6 +1083,7 @@ public final class PdfDocument implements AutoCloseable {
         if (mode == null) throw new IllegalArgumentException("mode must not be null");
         switch (mode) {
             case ANNOTATIONS -> {
+                PdfFormFiller.regenerateAppearancesIfNeeded(this);
                 // Flatten rewrites page content in place and keeps every open page
                 // valid, so a partial pass only needs the content flag.
                 try {
@@ -1099,6 +1102,7 @@ public final class PdfDocument implements AutoCloseable {
                 // Flatten form widgets and annotations into page content before
                 // rasterizing. FPDF_ANNOT alone does not draw widgets; they only
                 // reach the bitmap after FPDFPage_Flatten bakes their appearances.
+                PdfFormFiller.regenerateAppearancesIfNeeded(this);
                 boolean hadAnnotations = hasAnnotations();
                 try {
                     JpdfiumLib.docFlattenAnnotations(handle);
