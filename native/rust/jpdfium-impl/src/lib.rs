@@ -108,6 +108,156 @@ fn system_fontdb() -> std::sync::Arc<usvg::fontdb::Database> {
     .clone()
 }
 
+/// Case-insensitive ASCII search for a lowercase `needle` in `haystack`.
+fn find_ascii_ci(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() || from + needle.len() > haystack.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len())
+        .find(|&i| haystack[i..i + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+/// Decode standard-alphabet base64, tolerating whitespace and missing padding.
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4 + 3);
+    let mut acc: u32 = 0;
+    let mut nbits: u32 = 0;
+    let mut values = 0usize;
+    let mut saw_padding = false;
+    for &b in input {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if saw_padding {
+            if b == b'=' {
+                continue;
+            }
+            return None;
+        }
+        if b == b'=' {
+            saw_padding = true;
+            continue;
+        }
+        let value = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32;
+        values += 1;
+        acc = (acc << 6) | value;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push((acc >> nbits) as u8);
+            acc &= (1u32 << nbits) - 1;
+        }
+    }
+    if values % 4 == 1 {
+        return None;
+    }
+    Some(out)
+}
+
+fn is_font_mime(mime: &str) -> bool {
+    mime.is_empty()
+        || mime.contains("font")
+        || mime.contains("woff")
+        || mime == "application/octet-stream"
+}
+
+/// Font programs embedded in the SVG itself as `@font-face` `data:` URIs.
+///
+/// usvg 0.50 does not parse `@font-face` at all: text fonts come only from
+/// the `fontdb::Database` handed to `Options`, so a standalone SVG carrying
+/// its fonts inline (the portable form) would silently fall back to some
+/// system font. Extract the inline programs here and load them into a clone
+/// of the system database. Only `data:` URIs are honoured: external font
+/// references (relative files, `http(s):`, `file:`) stay unfetched, matching
+/// the image resolver's trust boundary for untrusted SVG. The declared CSS
+/// family is not aliased — fontdb has no alias API — so the face is found
+/// by the font program's own internal family name, which is what embedding
+/// tools emit. WOFF/WOFF2 programs are not parsed by fontdb and are ignored
+/// by the loader; TTF/OTF/TTC data URIs work. Percent-encoded (non-base64)
+/// data URIs are skipped.
+fn embedded_font_face_data(svg: &[u8]) -> Vec<Vec<u8>> {
+    const MAX_FONTS: usize = 32;
+    const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+
+    let text = match std::str::from_utf8(svg) {
+        Ok(text) => text,
+        Err(_) => return Vec::new(),
+    };
+    let bytes = text.as_bytes();
+    let mut fonts: Vec<Vec<u8>> = Vec::new();
+    let mut total = 0usize;
+    let mut pos = 0usize;
+    while let Some(at) = find_ascii_ci(bytes, b"@font-face", pos) {
+        let Some(open_rel) = bytes[at..].iter().position(|&b| b == b'{') else {
+            break;
+        };
+        let block_start = at + open_rel + 1;
+        let Some(close_rel) = bytes[block_start..].iter().position(|&b| b == b'}') else {
+            break;
+        };
+        let block_end = block_start + close_rel;
+        let mut url_pos = block_start;
+        while let Some(u) = find_ascii_ci(bytes, b"url(", url_pos) {
+            if u >= block_end {
+                break;
+            }
+            let content_start = u + 4;
+            if content_start > block_end {
+                break;
+            }
+            let Some(end_rel) = bytes[content_start..block_end]
+                .iter()
+                .position(|&b| b == b')')
+            else {
+                break;
+            };
+            let content_end = content_start + end_rel;
+            let raw = text[content_start..content_end].trim();
+            let raw = if raw.len() >= 2
+                && ((raw.starts_with('"') && raw.ends_with('"'))
+                    || (raw.starts_with('\'') && raw.ends_with('\'')))
+            {
+                raw[1..raw.len() - 1].trim()
+            } else {
+                raw
+            };
+            if raw.len() > 5 && raw.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
+                let rest = &raw[5..];
+                if let Some(comma) = rest.find(',') {
+                    let meta = rest[..comma].to_ascii_lowercase();
+                    if meta.contains(";base64") {
+                        let mime = meta.split(';').next().unwrap_or("").trim();
+                        if is_font_mime(mime) {
+                            if let Some(decoded) = decode_base64(rest[comma + 1..].as_bytes()) {
+                                if decoded.len() <= MAX_FONT_BYTES
+                                    && total + decoded.len() <= MAX_TOTAL_BYTES
+                                {
+                                    total += decoded.len();
+                                    fonts.push(decoded);
+                                    if fonts.len() >= MAX_FONTS {
+                                        return fonts;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            url_pos = content_end + 1;
+        }
+        pos = block_end + 1;
+    }
+    fonts
+}
+
 /// Compress a PDF using lopdf + zopfli for superior FlateDecode streams.
 ///
 /// Pipeline:
@@ -761,9 +911,22 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     // crafted document embed host files into the raster.
     // usvg's default font database is empty, so <text> in an SVG would parse
     // but rasterize with no fonts at all. Load the system fonts once (shared,
-    // read-only) instead of per conversion.
+    // read-only) instead of per conversion. Fonts embedded in the SVG itself
+    // as @font-face data: URIs are loaded into a clone of that database
+    // (usvg does not parse @font-face); external font references are never
+    // fetched, exactly like external images.
+    let embedded_fonts = embedded_font_face_data(data);
+    let fontdb = if embedded_fonts.is_empty() {
+        system_fontdb()
+    } else {
+        let mut db = (*system_fontdb()).clone();
+        for font in embedded_fonts {
+            db.load_font_data(font);
+        }
+        std::sync::Arc::new(db)
+    };
     let options = usvg::Options {
-        fontdb: system_fontdb(),
+        fontdb,
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
             resolve_string: Box::new(|_, _| None),
@@ -1838,6 +2001,177 @@ mod shaping_tests {
             checked_shape(Ok(()), &buffer),
             Err(JPDFIUM_ERR_NATIVE),
             "partial glyph output must not be published"
+        );
+    }
+}
+
+#[cfg(test)]
+mod svg_font_face_tests {
+    use super::{decode_base64, embedded_font_face_data};
+
+    #[test]
+    fn extracts_quoted_and_unquoted_data_uris() {
+        let svg = "<style>\
+            @font-face{font-family:'A';src:url(\"data:font/ttf;base64,AAECAw==\") format('truetype');}\
+            @font-face{font-family:'B';src:url(data:font/otf;base64,AAEC);}\
+            </style><text font-family=\"A\">x</text>";
+        let fonts = embedded_font_face_data(svg.as_bytes());
+        assert_eq!(fonts.len(), 2);
+        assert_eq!(fonts[0], vec![0, 1, 2, 3]);
+        assert_eq!(fonts[1], vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn ignores_external_http_and_file_refs() {
+        let svg = "<style>\
+            @font-face{font-family:'A';src:url(fonts/a.ttf);}\
+            @font-face{font-family:'B';src:url(http://example.invalid/b.ttf);}\
+            @font-face{font-family:'C';src:url(file:///etc/passwd);}\
+            </style>";
+        assert!(embedded_font_face_data(svg.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn ignores_non_base64_and_non_font_data() {
+        let svg = "<style>\
+            @font-face{font-family:'A';src:url(data:font/ttf,AAECAw%3D%3D);}\
+            @font-face{font-family:'B';src:url(data:image/png;base64,AAECAw==);}\
+            </style>";
+        assert!(embedded_font_face_data(svg.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn malformed_base64_yields_no_font() {
+        let svg = "<style>@font-face{font-family:'A';\
+            src:url(data:font/ttf;base64,!!!not-base64!!!);}</style>";
+        assert!(embedded_font_face_data(svg.as_bytes()).is_empty());
+        assert_eq!(decode_base64(b"!!!"), None);
+        assert_eq!(decode_base64(b"A"), None);
+    }
+
+    #[test]
+    fn is_case_insensitive_and_tolerates_whitespace() {
+        let svg = "<STYLE>@FONT-FACE { font-family: 'A'; \
+            SRC: URL( DATA:FONT/TTF;BASE64, AAEC\nAw== ); }</STYLE>";
+        let fonts = embedded_font_face_data(svg.as_bytes());
+        assert_eq!(fonts, vec![vec![0, 1, 2, 3]]);
+        assert_eq!(decode_base64(b"AAECAw"), Some(vec![0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn multibyte_url_content_does_not_panic() {
+        // Byte-index slicing of `raw[..5]` would panic mid-char here; the
+        // data: check must stay byte-based (untrusted SVG).
+        let svg = "<style>@font-face{font-family:'A';src:url(öööööö.ttf);}</style>";
+        assert!(embedded_font_face_data(svg.as_bytes()).is_empty());
+        // Truncated url( at the block end must not slice out of range.
+        let svg = "<style>@font-face{font-family:'A';src:url(}</style>";
+        assert!(embedded_font_face_data(svg.as_bytes()).is_empty());
+        let svg = "<style>@font-face{font-family:'A';src:url(data:font/ttf;base64,AAEC</style>";
+        assert!(embedded_font_face_data(svg.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn no_font_face_no_fonts() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>";
+        assert!(embedded_font_face_data(svg.as_bytes()).is_empty());
+        assert!(embedded_font_face_data(&[0xff, 0xfe, 0xfd]).is_empty());
+    }
+
+    fn base64_encode(data: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+        for chunk in data.chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+            out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+            out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+            out.push(if chunk.len() > 1 {
+                ALPHABET[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                ALPHABET[n as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn render(svg: &str) -> Vec<u8> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: i64 = 0;
+        let mut w: i32 = 0;
+        let mut h: i32 = 0;
+        let rc = unsafe {
+            super::jpdfium_rust_svg_to_rgba(
+                svg.as_ptr(),
+                svg.len(),
+                0,
+                0,
+                &mut ptr,
+                &mut len,
+                &mut w,
+                &mut h,
+            )
+        };
+        assert_eq!(rc, super::JPDFIUM_OK, "SVG rasterize must succeed");
+        assert!(!ptr.is_null() && len > 0);
+        let pixels = unsafe { std::slice::from_raw_parts(ptr, len as usize) }.to_vec();
+        unsafe { super::jpdfium_rust_free(ptr) };
+        pixels
+    }
+
+    fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
+        assert_eq!(a.len(), b.len());
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(x, y)| (0..3).any(|c| (x[c] as i32 - y[c] as i32).abs() > 16))
+            .count()
+    }
+
+    #[test]
+    fn embedded_data_uri_font_changes_render_external_ref_does_not() {
+        // Renamed DejaVu Serif subset (family "FD630 Embedded", glyphs AgQ)
+        // that no system font directory provides: a render using it can only
+        // come from the embedded data URI.
+        let font =
+            include_bytes!("../../../../jpdfium/src/test/resources/fonts/fd630-embedded.ttf");
+        let font_face = |src: &str| {
+            format!("<style>@font-face{{font-family:'FD630 Embedded';src:{src};}}</style>")
+        };
+        let text_svg = |css: &str| {
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"80\">\
+                 <rect width=\"200\" height=\"80\" fill=\"#ffffff\"/>{css}\
+                 <text x=\"10\" y=\"55\" font-size=\"48\" fill=\"#000000\" \
+                 font-family=\"FD630 Embedded\">AgQ</text></svg>"
+            )
+        };
+        let data_uri = format!(
+            "url(data:font/ttf;base64,{}) format('truetype')",
+            base64_encode(font)
+        );
+        let embedded = render(&text_svg(&font_face(&data_uri)));
+        let plain = render(&text_svg(""));
+        let external = render(&text_svg(&font_face("url(fd630-embedded.ttf)")));
+        let ink = embedded.chunks_exact(4).filter(|px| px[0] < 200).count();
+        assert!(ink > 0, "embedded font renders text");
+        assert!(
+            differing_pixels(&embedded, &plain) > 100,
+            "data-URI font must change the render vs the fallback"
+        );
+        assert_eq!(
+            differing_pixels(&external, &plain),
+            0,
+            "external font refs must stay unfetched"
         );
     }
 }

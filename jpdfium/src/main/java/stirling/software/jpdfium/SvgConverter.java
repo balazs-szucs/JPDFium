@@ -18,6 +18,16 @@ import java.util.List;
  * {@code VipsImageConverter.svgToBytes}. The same rasterizer feeds
  * {@link #toPdf} so an SVG can become a one-page PDF.
  *
+ * <p>Text fonts come from the system font directories, plus any font the SVG
+ * embeds itself as an {@code @font-face} {@code data:} URI, the portable form
+ * for a standalone {@code .svg} file, so embedded text renders the same
+ * everywhere. External font references (relative files, {@code http(s):},
+ * {@code file:}) are never fetched, matching the image trust boundary: a
+ * crafted SVG must not read host files or the network into the raster.
+ * Embedded faces are matched by the font program's own internal family name
+ * (the renderer cannot alias CSS family names), and TTF/OTF/TTC programs are
+ * supported; WOFF/WOFF2 data URIs are ignored.
+ *
  * <pre>{@code
  * RenderResult rgba = SvgConverter.toRgba(svgBytes, 1024, 1024);
  * byte[] png = SvgConverter.toImage(svgBytes, 1024, 1024, ImageFormat.PNG);

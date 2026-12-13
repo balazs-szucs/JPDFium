@@ -1,0 +1,26 @@
+FD630 standalone-SVG embedded-font measurements (200x80 canvas, "AgQ" 48px black on white)
+Rendered via SvgConverter.toRgba (resvg/usvg 0.50) on macOS arm64 with the fixed natives.
+Ink = pixels with R < 200. Diff = pixels differing by > 16 in any RGB channel.
+
+Variant                                                   Ink    Diff vs fallback
+input.svg as-is (@font-face data URI, renamed subset)     1328   1747
+same text, @font-face data URI (original subset font)     1328   1747 (diff vs row above: 0)
+same text, no @font-face (fallback control)               1047   0
+family only, no @font-face (DejaVu Serif control)         1047   0 (identical fallback)
+Arial system-font control                                 1352   1374
+@font-face src:url(fd630-embedded.ttf) (external file)    1047   0 (never fetched)
+@font-face src:url(http://127.0.0.1:9/…) (external http)   1047   0 (never fetched)
+
+Pre-fix, the data-URI rows necessarily rendered identically to the fallback
+(diff 0): usvg 0.50 does not parse @font-face at all (no such code in the
+crate), and the only fonts registered were the system fonts — which do not
+include DejaVu Serif or FD630 Embedded on the probe machine — so the
+embedded program could never be selected. Post-fix, the embedded program
+is loaded into the font database and the render changes by 1747 pixels;
+external references stay unfetched.
+
+Assertions (SvgConverterTest, wide margins — absolute counts are
+renderer-version pinned):
+  honoursFontEmbeddedAsDataUri:        ink > 0 and diff(embedded, fallback) > 100
+  externalFontReferencesStayUnfetched: diff(external, fallback) == 0
+  malformedFontFaceDataFallsBackCleanly: diff(malformed, fallback) == 0 and ink > 0
