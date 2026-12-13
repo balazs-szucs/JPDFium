@@ -19,11 +19,17 @@ import stirling.software.jpdfium.panama.RenderBindings;
 /**
  * Renders pages with their form widgets drawn on top.
  *
- * <p>{@link PdfPage#renderAt(int)} draws the page content and annotation appearance
- * streams, but widgets without an appearance stream (for example a form with
- * {@code /NeedAppearances true} that was never saved by a viewer) come out blank.
- * This renderer draws the page and then calls {@code FPDF_FFLDraw} with a form
- * fill environment, which builds and paints those widget appearances.
+ * <p>{@link PdfPage#renderAt(int)} draws page content and non-widget annotation
+ * appearances, but PDFium's page render excludes form widgets entirely: a
+ * widget's appearance stream (for example a signed signature field's /AP with
+ * the signer name and /M date text) and a widget without an appearance stream
+ * (for example a {@code /NeedAppearances true} form never saved by a viewer)
+ * both come out blank there. This renderer draws the page and then calls
+ * {@code FPDF_FFLDraw} with a form fill environment, which paints existing
+ * widget appearances and builds appearances for widgets that lack one.
+ *
+ * <p>Like {@code PdfPage.renderAt}, the result is opaque over a white
+ * background: uncovered pixels are white rather than transparent.
  *
  * <pre>{@code
  * try (var doc = PdfDocument.open(Path.of("form.pdf"))) {
@@ -92,6 +98,11 @@ public final class PdfFormRenderer {
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment buffer = arena.allocate(required);
+            // The bridged form render does not fill the bitmap, so uncovered
+            // pixels would stay zeroed (transparent black). Fill opaque white
+            // first, matching the plain page render (jpdfium_render_page_flags
+            // fills white natively; renderPageImage fills 0xFF in Java).
+            buffer.fill((byte) 0xFF);
             try {
                 FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, env.formHandle());
             } catch (Throwable t) {
