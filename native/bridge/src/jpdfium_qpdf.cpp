@@ -1807,42 +1807,156 @@ QPDFObjectHandle makeProgramStream(QPDF& qpdf, FontProgram const& p, ProgramKind
     return stream;
 }
 
-FT_UInt glyphForName(FT_Face face, std::string const& name) {
-    if (FT_HAS_GLYPH_NAMES(face)) {
-        if (FT_UInt gid = FT_Get_Name_Index(face, name.c_str())) return gid;
+// The AGL uXXXX form requires uppercase digits; uniXXXX keeps its old leniency.
+uint32_t glyphNameHex(std::string const& text, bool lowercase) {
+    uint32_t value = 0;
+    for (char c : text) {
+        int digit = -1;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        if (lowercase && c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        if (digit < 0) return 0;
+        value = (value << 4) | static_cast<uint32_t>(digit);
     }
-    // The AGL uXXXX form requires uppercase digits; uniXXXX keeps its old leniency.
-    auto hexValue = [](std::string const& text, bool lowercase) -> uint32_t {
-        uint32_t value = 0;
-        for (char c : text) {
-            int digit = -1;
-            if (c >= '0' && c <= '9') digit = c - '0';
-            if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
-            if (lowercase && c >= 'a' && c <= 'f') digit = c - 'a' + 10;
-            if (digit < 0) return 0;
-            value = (value << 4) | static_cast<uint32_t>(digit);
-        }
-        return value;
-    };
+    return value;
+}
+
+uint32_t adobeGlyphUnicode(std::string const& candidate) {
+    auto const* first = std::begin(kAdobeGlyphNames);
+    auto const* last = std::end(kAdobeGlyphNames);
+    auto it = std::lower_bound(first, last, candidate,
+                               [](AdobeGlyphName const& entry, std::string const& value) {
+                                   return std::strcmp(entry.name, value.c_str()) < 0;
+                               });
+    return it != last && candidate == it->name ? it->unicode : 0;
+}
+
+// Single-scalar reading of one name component: uniXXXX (one group), uXXXXX,
+// a one-letter name, or an AGL name. Multi-group uniXXXXYYYY is a sequence
+// (see decodeGlyphNameSequence), not a single scalar.
+uint32_t simpleGlyphNameUnicode(std::string const& candidate) {
     uint32_t u = 0;
-    if (name.size() == 7 && name.starts_with("uni")) {
-        u = hexValue(name.substr(3), true);
-    } else if (name.size() >= 5 && name.size() <= 7 && name[0] == 'u' && !name.starts_with("uni")) {
-        u = hexValue(name.substr(1), false);
+    if (candidate.size() == 7 && candidate.starts_with("uni")) {
+        u = glyphNameHex(candidate.substr(3), true);
+        if (u >= 0xD800 && u <= 0xDFFF) u = 0;
+    } else if (candidate.size() >= 5 && candidate.size() <= 7 && candidate[0] == 'u' &&
+               !candidate.starts_with("uni")) {
+        u = glyphNameHex(candidate.substr(1), false);
         if (u > 0x10FFFF || (u >= 0xD800 && u <= 0xDFFF)) u = 0;
-    } else if (name.size() == 1) {
-        u = static_cast<uint8_t>(name[0]);
+    } else if (candidate.size() == 1) {
+        u = static_cast<uint8_t>(candidate[0]);
     }
-    if (!u) {
-        auto const* first = std::begin(kAdobeGlyphNames);
-        auto const* last = std::end(kAdobeGlyphNames);
-        auto it = std::lower_bound(first, last, name,
-                                   [](AdobeGlyphName const& entry, std::string const& value) {
-                                       return std::strcmp(entry.name, value.c_str()) < 0;
-                                   });
-        if (it != last && name == it->name) u = it->unicode;
+    return u ? u : adobeGlyphUnicode(candidate);
+}
+
+bool validGlyphScalar(uint32_t u) {
+    return u != 0 && u <= 0x10FFFF && !(u >= 0xD800 && u <= 0xDFFF);
+}
+
+// A ligature name may spell its components joined by '_' (f_f_i, s_t) or as a
+// multi-group uniXXXX sequence (uni00660069). Decode either form to its scalar
+// sequence; a plain name is not a sequence.
+std::optional<std::vector<uint32_t>> decodeGlyphNameSequence(std::string const& base) {
+    if (base.find('_') != std::string::npos) {
+        std::vector<uint32_t> sequence;
+        for (size_t start = 0;;) {
+            size_t sep = base.find('_', start);
+            uint32_t u = simpleGlyphNameUnicode(base.substr(start, sep - start));
+            if (!validGlyphScalar(u)) return std::nullopt;
+            sequence.push_back(u);
+            if (sep == std::string::npos) break;
+            start = sep + 1;
+        }
+        if (sequence.size() > 1) return sequence;
+        return std::nullopt;
     }
-    return u && !FT_Select_Charmap(face, FT_ENCODING_UNICODE) ? FT_Get_Char_Index(face, u) : 0;
+    if (base.size() > 7 && base.starts_with("uni") && (base.size() - 3) % 4 == 0) {
+        std::vector<uint32_t> sequence;
+        for (size_t pos = 3; pos < base.size(); pos += 4) {
+            uint32_t u = glyphNameHex(base.substr(pos, 4), true);
+            if (!validGlyphScalar(u)) return std::nullopt;
+            sequence.push_back(u);
+        }
+        return sequence;
+    }
+    return std::nullopt;
+}
+
+// Joined post name for a scalar sequence (f_f_i -> "ffi", longs_t -> "longst");
+// sequences outside ASCII/long-s have no joined name.
+std::string joinedGlyphName(std::vector<uint32_t> const& sequence) {
+    std::string joined;
+    for (uint32_t u : sequence) {
+        if (u == 0x17F)
+            joined += "longs";
+        else if (u < 0x80)
+            joined += static_cast<char>(u);
+        else
+            return {};
+    }
+    return joined;
+}
+
+uint32_t ligatureCodepoint(std::vector<uint32_t> const& sequence) {
+    static constexpr uint32_t kF = 'f', kI = 'i', kL = 'l', kS = 's', kT = 't', kLongS = 0x17F;
+    if (sequence == std::vector<uint32_t>{kF, kF}) return 0xFB00;
+    if (sequence == std::vector<uint32_t>{kF, kI}) return 0xFB01;
+    if (sequence == std::vector<uint32_t>{kF, kL}) return 0xFB02;
+    if (sequence == std::vector<uint32_t>{kF, kF, kI}) return 0xFB03;
+    if (sequence == std::vector<uint32_t>{kF, kF, kL}) return 0xFB04;
+    if (sequence == std::vector<uint32_t>{kLongS, kT}) return 0xFB05;
+    if (sequence == std::vector<uint32_t>{kS, kT}) return 0xFB06;
+    return 0;
+}
+
+// Face-independent glyph-name -> Unicode reading for /Differences entries:
+// AGL name, uniXXXX/uXXXXX, a ligature spelling (ff/fi/fl/... in the AGL
+// table, f_i/st/longst forms and uniXXXX sequences via their presentation
+// form), or the base of a dotted variant (A.swash -> A). Zero when the name
+// carries no single scalar (custom names such as glyph00065 stay unresolved:
+// the number is not a Unicode value and not a substitute-font glyph id).
+uint32_t unicodeForGlyphName(std::string const& name) {
+    std::string base = name.substr(0, name.find('.'));
+    if (base.empty()) return 0;
+    if (auto sequence = decodeGlyphNameSequence(base)) {
+        if (uint32_t ligature = ligatureCodepoint(*sequence)) return ligature;
+        std::string joined = joinedGlyphName(*sequence);
+        return joined.empty() ? 0 : adobeGlyphUnicode(joined);
+    }
+    return simpleGlyphNameUnicode(base);
+}
+
+FT_UInt glyphForName(FT_Face face, std::string const& name) {
+    auto byName = [&](std::string const& candidate) -> FT_UInt {
+        return FT_HAS_GLYPH_NAMES(face) ? FT_Get_Name_Index(face, candidate.c_str()) : 0;
+    };
+    if (FT_UInt gid = byName(name)) return gid;
+    // AGL variant suffix: everything from the first '.' on is a tag, not part
+    // of the glyph name (A.swash, uni02E5.5, uni066E.fina).
+    std::string base = name.substr(0, name.find('.'));
+    if (base != name) {
+        if (FT_UInt gid = byName(base)) return gid;
+    }
+    auto byUnicode = [&](uint32_t u) -> FT_UInt {
+        return validGlyphScalar(u) && !FT_Select_Charmap(face, FT_ENCODING_UNICODE)
+                   ? FT_Get_Char_Index(face, u)
+                   : 0;
+    };
+    // A component sequence resolves only when the donor carries the one
+    // ligature glyph: its joined post name (fi, st, longst) wins, else its
+    // presentation-form codepoint in the cmap. A sequence with no single
+    // glyph (A_uni0042) stays unresolved.
+    if (auto sequence = decodeGlyphNameSequence(base)) {
+        std::string joined = joinedGlyphName(*sequence);
+        if (!joined.empty()) {
+            if (FT_UInt gid = byName(joined)) return gid;
+        }
+        if (uint32_t ligature = ligatureCodepoint(*sequence)) {
+            if (FT_UInt gid = byUnicode(ligature)) return gid;
+        }
+        return joined.empty() ? 0 : byUnicode(adobeGlyphUnicode(joined));
+    }
+    return byUnicode(simpleGlyphNameUnicode(base));
 }
 
 struct SimpleEncoding {
@@ -2208,6 +2322,9 @@ void pinTrueTypeMapping(QPDF& qpdf, QPDFObjectHandle font, FT_Face face, bool sy
         bool differs = enc.differences.contains(code);
         FT_ULong u = symbolic || differs ? 0 : baseEncodingUnicode(enc.base, code);
         if (auto it = unicodeOf.find(gid); !u && gid && it != unicodeOf.end()) u = it->second;
+        // A glyph found by post name (uni066E.fina) may have no cmap entry at
+        // all; the /Differences name itself is then the only Unicode source.
+        if (!u && gid && differs) u = unicodeForGlyphName(enc.differences.at(code));
         if (!symbolic && !enc.namedBase &&
             (differs || u != baseEncodingUnicode(BaseEncoding::WinAnsi, code))) {
             char name[64] = ".notdef";

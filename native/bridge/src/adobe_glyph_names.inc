@@ -1,6 +1,8 @@
 // Generated from the Adobe Glyph List (AGL) glyph name to Unicode map: every
-// single-scalar legacy entry, with AGLFN values taking precedence. Source:
-// fontTools fontTools/agl.py, derived from Adobe glyphlist.txt and aglfn.txt.
+// single-scalar legacy entry, with AGLFN values taking precedence, plus the
+// ligature names st/longst (FB06/FB05) that fonts carry as post names but the
+// legacy list omits. Source: fontTools fontTools/agl.py, derived from Adobe
+// glyphlist.txt and aglfn.txt.
 // Copyright 2002-2019 Adobe (http://www.adobe.com/).
 // SPDX-License-Identifier: BSD-3-Clause
 struct AdobeGlyphName {
@@ -2505,6 +2507,7 @@ static constexpr AdobeGlyphName kAdobeGlyphNames[] = {
     {"logicalor", 0x2228},
     {"lolingthai", 0xE25},
     {"longs", 0x17F},
+    {"longst", 0xFB05},
     {"lowlinecenterline", 0xFE4E},
     {"lowlinecmb", 0x332},
     {"lowlinedashed", 0xFE4D},
@@ -3545,6 +3548,7 @@ static constexpr AdobeGlyphName kAdobeGlyphNames[] = {
     {"ssangsioskorean", 0x3146},
     {"ssangtikeutkorean", 0x3138},
     {"ssuperior", 0xF6F2},
+    {"st", 0xFB06},
     {"sterling", 0xA3},
     {"sterlingmonospace", 0xFFE1},
     {"strokelongoverlaycmb", 0x336},
