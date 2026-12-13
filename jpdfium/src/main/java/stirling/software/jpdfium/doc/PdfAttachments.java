@@ -88,6 +88,14 @@ public final class PdfAttachments {
     /**
      * Add a new attachment to the document.
      *
+     * <p>The embedded-file stream is written FlateDecode-encoded by the
+     * {@code PdfDocument} save paths (full saves, and incremental saves for
+     * newly added or changed streams), so highly compressible payloads do not
+     * inflate the output. An untouched pre-existing stream keeps its source
+     * encoding on an incremental save. For structural recompression (object
+     * streams, cross-reference streams) on top of that, run the saved bytes
+     * through {@link PdfOptimizer#compress} or {@code PdfCompressor}.
+     *
      * @param rawDocSegment raw FPDF_DOCUMENT segment
      * @param name          filename for the attachment
      * @param contents      the file content
