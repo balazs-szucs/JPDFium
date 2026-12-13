@@ -1,6 +1,7 @@
 package stirling.software.jpdfium.transform;
 
 import stirling.software.jpdfium.doc.PageBoxes;
+import stirling.software.jpdfium.doc.PdfPageEditor;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
@@ -133,6 +134,7 @@ public final class PdfPageBoxes {
     }
 
     private static void setBox(MethodHandle setter, MemorySegment rawPage, Rect box) {
+        PdfPageEditor.noteGeometryMutation();
         if (setter == null) {
             throw new UnsupportedOperationException("Page box setting is not supported by this PDFium build");
         }

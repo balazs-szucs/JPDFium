@@ -71,6 +71,7 @@ public final class PdfMarginAdjuster {
                 catch (Throwable t) { throw new JPDFiumException("TransFormWithClip failed", t); }
             }
 
+            PdfPageEditor.noteGeometryMutation();
             try {
                 PageEditBindings.FPDFPage_SetMediaBox.invokeExact(rawPage, 0f, 0f, newW, newH);
                 PageEditBindings.FPDFPage_SetCropBox.invokeExact(rawPage, 0f, 0f, newW, newH);

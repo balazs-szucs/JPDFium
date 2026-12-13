@@ -67,6 +67,25 @@ public final class PdfPage implements AutoCloseable {
     private final AtomicBoolean progressiveActive = new AtomicBoolean(false);
     private final AtomicReference<ProgressiveSession> activeSession = new AtomicReference<>();
 
+    /**
+     * Cached page-geometry snapshot (all five boxes, rotation, user unit) for
+     * this page handle, tagged with the owning document's geometry epoch and
+     * the library-wide geometry mutation epoch at fill time. A single volatile
+     * holder keeps the tuple consistent; any document mutation, structural
+     * reload, or geometry setter moves an epoch and the next geometry call
+     * re-queries native. Cleared on {@link #close()} and at the start of every
+     * box/flatten setter on this page. {@code PdfPage} is confined to its
+     * opening thread, so a plain holder suffices; volatile only publishes the
+     * filled snapshot to a misusing thread.
+     */
+    private volatile CachedGeometry cachedGeometry;
+
+    private record CachedGeometry(long epoch, long globalEpoch,
+                                  Optional<Rect> mediaBox, Optional<Rect> cropBox,
+                                  Optional<Rect> bleedBox, Optional<Rect> trimBox,
+                                  Optional<Rect> artBox, PageBoxes boxes,
+                                  int rotation, float userUnit) {}
+
     private PdfPage(PdfDocument ownerDoc, long handle, int pageIndex) {
         this.ownerDoc = ownerDoc;
         this.ownerEpoch = ownerDoc.structureEpoch();
@@ -1187,6 +1206,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten() {
         ensureOpen();
+        invalidateGeometryCache();
         JpdfiumLib.pageFlatten(handle);
         ownerDoc.markContentModified();
     }
@@ -1194,6 +1214,7 @@ public final class PdfPage implements AutoCloseable {
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
+        invalidateGeometryCache();
         JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
     }
@@ -1242,11 +1263,20 @@ public final class PdfPage implements AutoCloseable {
     /**
      * Get all five page boxes for this page.
      *
+     * <p>Repeated geometry calls on this handle ({@link #boxes()}, the
+     * individual box getters, {@link #rotation()} and {@link #getUserUnit()})
+     * return the cached snapshot while the owning document's content epoch
+     * and the library-wide geometry mutation epoch are unchanged, instead of
+     * re-querying native per call. Box/rotation setters, flatten, any content
+     * mutation, structural reloads and {@link #close()} invalidate it;
+     * in-place edits made directly through retained raw FFM handles
+     * bypassing those APIs are outside this guarantee, matching
+     * {@link #rawHandle()}'s contract.
+     *
      * @return {@link PageBoxes} containing MediaBox, CropBox, BleedBox, TrimBox, and ArtBox
      */
     public PageBoxes boxes() {
-        ensureOpen();
-        return PdfPageBoxes.getAll(rawPageSegment);
+        return geometrySnapshot().boxes();
     }
 
     /**
@@ -1275,23 +1305,16 @@ public final class PdfPage implements AutoCloseable {
      * Get the rotation of this page (0=0, 1=90, 2=180, 3=270 degrees).
      */
     public int rotation() {
-        ensureOpen();
-        try {
-            return (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPageSegment);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
-            return 0;
-        }
+        return geometrySnapshot().rotation();
     }
 
     /**
      * Get the CropBox of this page.
      */
     public Optional<Rect> getCropBox() {
-        ensureOpen();
-        Optional<Rect> direct = PdfPageBoxes.getCropBox(rawPageSegment);
-        if (direct.isPresent()) {
-            return direct;
+        CachedGeometry geometry = geometrySnapshot();
+        if (geometry.cropBox().isPresent()) {
+            return geometry.cropBox();
         }
         if (ownerDoc != null) {
             return ownerDoc.getPageBoxes(pageIndex).cropBox();
@@ -1304,6 +1327,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void setCropBox(Rect box) {
         ensureOpen();
+        invalidateGeometryCache();
         PdfPageBoxes.setCropBox(rawPageSegment, box);
         ownerDoc.markContentModified();
     }
@@ -1312,10 +1336,9 @@ public final class PdfPage implements AutoCloseable {
      * Get the MediaBox of this page.
      */
     public Rect getMediaBox() {
-        ensureOpen();
-        Optional<Rect> direct = PdfPageBoxes.getMediaBox(rawPageSegment);
-        if (direct.isPresent()) {
-            return direct.get();
+        CachedGeometry geometry = geometrySnapshot();
+        if (geometry.mediaBox().isPresent()) {
+            return geometry.mediaBox().get();
         }
         if (ownerDoc != null) {
             PageBoxes boxes = ownerDoc.getPageBoxes(pageIndex);
@@ -1323,7 +1346,7 @@ public final class PdfPage implements AutoCloseable {
                 return boxes.mediaBox();
             }
         }
-        int rot = rotation();
+        int rot = geometry.rotation();
         PageSize sz = size();
         float w = sz.width();
         float h = sz.height();
@@ -1338,6 +1361,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void setMediaBox(Rect box) {
         ensureOpen();
+        invalidateGeometryCache();
         PdfPageBoxes.setMediaBox(rawPageSegment, box);
         ownerDoc.markContentModified();
     }
@@ -1346,8 +1370,7 @@ public final class PdfPage implements AutoCloseable {
      * Get the BleedBox of this page, if set.
      */
     public Optional<Rect> getBleedBox() {
-        ensureOpen();
-        return PdfPageBoxes.getBleedBox(rawPageSegment);
+        return geometrySnapshot().bleedBox();
     }
 
     /**
@@ -1355,6 +1378,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void setBleedBox(Rect box) {
         ensureOpen();
+        invalidateGeometryCache();
         PdfPageBoxes.setBleedBox(rawPageSegment, box);
         ownerDoc.markContentModified();
     }
@@ -1363,8 +1387,7 @@ public final class PdfPage implements AutoCloseable {
      * Get the TrimBox of this page, if set.
      */
     public Optional<Rect> getTrimBox() {
-        ensureOpen();
-        return PdfPageBoxes.getTrimBox(rawPageSegment);
+        return geometrySnapshot().trimBox();
     }
 
     /**
@@ -1372,6 +1395,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void setTrimBox(Rect box) {
         ensureOpen();
+        invalidateGeometryCache();
         PdfPageBoxes.setTrimBox(rawPageSegment, box);
         ownerDoc.markContentModified();
     }
@@ -1380,8 +1404,7 @@ public final class PdfPage implements AutoCloseable {
      * Get the ArtBox of this page, if set.
      */
     public Optional<Rect> getArtBox() {
-        ensureOpen();
-        return PdfPageBoxes.getArtBox(rawPageSegment);
+        return geometrySnapshot().artBox();
     }
 
     /**
@@ -1389,6 +1412,7 @@ public final class PdfPage implements AutoCloseable {
      */
     public void setArtBox(Rect box) {
         ensureOpen();
+        invalidateGeometryCache();
         PdfPageBoxes.setArtBox(rawPageSegment, box);
         ownerDoc.markContentModified();
     }
@@ -1398,7 +1422,51 @@ public final class PdfPage implements AutoCloseable {
      * Defaults to 1.0 (72 points per inch) per PDF specification.
      */
     public float getUserUnit() {
+        return geometrySnapshot().userUnit();
+    }
+
+    /**
+     * Returns the cached geometry snapshot, re-querying native only when the
+     * owning document's content epoch or the library-wide geometry mutation
+     * epoch has moved since the snapshot was filled. The epoch is captured
+     * before the native fill and tags the stored snapshot, so a mutation
+     * during the fill can never be served by a later call.
+     */
+    private CachedGeometry geometrySnapshot() {
         ensureOpen();
+        long epoch = ownerDoc.geometryCacheEpoch();
+        long globalEpoch = PdfPageEditor.geometryMutationEpoch();
+        CachedGeometry cached = cachedGeometry;
+        if (cached != null && cached.epoch() == epoch && cached.globalEpoch() == globalEpoch) {
+            return cached;
+        }
+        CachedGeometry fresh = loadGeometryUncached(epoch, globalEpoch);
+        ownerDoc.noteGeometrySnapshotFill();
+        cachedGeometry = fresh;
+        return fresh;
+    }
+
+    private CachedGeometry loadGeometryUncached(long epoch, long globalEpoch) {
+        Optional<Rect> mediaBox = PdfPageBoxes.getMediaBox(rawPageSegment);
+        Optional<Rect> cropBox = PdfPageBoxes.getCropBox(rawPageSegment);
+        Optional<Rect> bleedBox = PdfPageBoxes.getBleedBox(rawPageSegment);
+        Optional<Rect> trimBox = PdfPageBoxes.getTrimBox(rawPageSegment);
+        Optional<Rect> artBox = PdfPageBoxes.getArtBox(rawPageSegment);
+        PageBoxes boxes = new PageBoxes(
+                mediaBox.orElse(new Rect(0, 0, 612, 792)),
+                cropBox, bleedBox, trimBox, artBox);
+        int rotation;
+        try {
+            rotation = (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPageSegment);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            rotation = 0;
+        }
+        return new CachedGeometry(epoch, globalEpoch, mediaBox, cropBox, bleedBox, trimBox,
+                artBox, boxes, rotation, loadUserUnitUncached());
+    }
+
+    private float loadUserUnitUncached() {
         MethodHandle getUnit = EmbedPdfDocumentBindings.EPDF_GetPageUserUnitByIndex;
         if (getUnit != null) {
             try (Arena arena = Arena.ofConfined()) {
@@ -1412,6 +1480,19 @@ public final class PdfPage implements AutoCloseable {
             }
         }
         return 1.0f;
+    }
+
+    /**
+     * Drops this page's cached geometry snapshot and bumps the library-wide
+     * geometry mutation epoch so snapshots on other {@code PdfPage} instances
+     * (and {@code PdfDocument} index caches) refill too. Called at the start
+     * of every mutating operation on this page that can change boxes or
+     * rotation, so a partially-applied mutation that throws cannot leave a
+     * stale cache.
+     */
+    private void invalidateGeometryCache() {
+        cachedGeometry = null;
+        PdfPageEditor.noteGeometryMutation();
     }
 
     /**
@@ -1557,6 +1638,7 @@ public final class PdfPage implements AutoCloseable {
         // abandons pending progressive state on page close as a backstop).
         synchronized (this) {
             if (!closed.compareAndSet(false, true)) return;
+            cachedGeometry = null;
             // Retire the active session first, while the native page is still
             // valid, so its explicit progressive close runs instead of
             // depending on the abandon backstop. A session failure is

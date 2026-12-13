@@ -8,6 +8,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Create and edit page content: text objects, paths, rectangles, images.
@@ -30,6 +31,34 @@ import java.nio.charset.StandardCharsets;
  * }</pre>
  */
 public final class PdfPageEditor {
+
+    /**
+     * Library-wide page-geometry mutation epoch, bumped at the start of every
+     * segment-taking box/rotation mutator in this codebase (here, in
+     * {@code PdfPageBoxes}, {@code PdfMarginAdjuster}, {@code PdfPageScaler}
+     * and {@code PdfFlattenRotation}). Cached geometry snapshots on
+     * {@code PdfPage} / {@code PdfDocument} are tagged with it so a mutation
+     * made through a retained raw segment on any page invalidates them.
+     * Global rather than per-page because raw segments carry no owner
+     * back-reference; conservative refills are correct.
+     *
+     * <p><strong>Internal use only.</strong> Used by the page-geometry caches;
+     * external callers must not invoke this.
+     */
+    private static final AtomicLong GEOMETRY_MUTATION_EPOCH = new AtomicLong();
+
+    /** Returns the current page-geometry mutation epoch. Internal use only. */
+    public static long geometryMutationEpoch() {
+        return GEOMETRY_MUTATION_EPOCH.get();
+    }
+
+    /**
+     * Records that a page box or rotation mutation is about to happen,
+     * invalidating every cached geometry snapshot. Internal use only.
+     */
+    public static void noteGeometryMutation() {
+        GEOMETRY_MUTATION_EPOCH.incrementAndGet();
+    }
 
     /** Page object type constants matching PDFium's FPDF_PAGEOBJ_* enum */
     public static final int PAGEOBJ_UNKNOWN = 0;
@@ -457,6 +486,7 @@ public final class PdfPageEditor {
      * @param rotation       0=none, 1=90 degrees CW, 2=180 degrees, 3=270 degrees CW (90 degrees CCW)
      */
     public static void setRotation(MemorySegment rawPageSegment, int rotation) {
+        noteGeometryMutation();
         try {
             PageEditBindings.FPDFPage_SetRotation.invokeExact(rawPageSegment, rotation);
         } catch (Throwable t) {
@@ -504,6 +534,7 @@ public final class PdfPageEditor {
      */
     public static void setMediaBox(MemorySegment rawPageSegment, float left, float bottom,
                                     float right, float top) {
+        noteGeometryMutation();
         try {
             PageEditBindings.FPDFPage_SetMediaBox.invokeExact(rawPageSegment, left, bottom, right, top);
         } catch (Throwable t) {
@@ -551,6 +582,7 @@ public final class PdfPageEditor {
      */
     public static void setCropBox(MemorySegment rawPageSegment, float left, float bottom,
                                    float right, float top) {
+        noteGeometryMutation();
         try {
             PageEditBindings.FPDFPage_SetCropBox.invokeExact(rawPageSegment, left, bottom, right, top);
         } catch (Throwable t) {

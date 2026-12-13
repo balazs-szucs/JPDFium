@@ -103,6 +103,8 @@ public final class PdfFlattenRotation {
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
 
+        PdfPageEditor.noteGeometryMutation();
+
         // Swap MediaBox dimensions for 90 degrees and 270 degrees
         if (rotation == 1 || rotation == 3) {
             try {

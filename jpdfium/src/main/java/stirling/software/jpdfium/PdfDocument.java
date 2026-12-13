@@ -11,6 +11,7 @@ import stirling.software.jpdfium.doc.PdfBookmarks;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
+import stirling.software.jpdfium.doc.PdfPageEditor;
 import stirling.software.jpdfium.doc.PdfPageImporter;
 import stirling.software.jpdfium.doc.PdfSignatures;
 import stirling.software.jpdfium.doc.Signature;
@@ -57,6 +58,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -117,6 +119,37 @@ public final class PdfDocument implements AutoCloseable {
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
 
+    /**
+     * Upper bound on retained per-page geometry snapshots. Repeated geometry
+     * queries for the same page are the hot case; a whole-document cache would
+     * retain every page for a streaming caller that queries each page once, so
+     * only the most recently used pages are kept (same bound as the text cache).
+     */
+    private static final int MAX_CACHED_GEOMETRY_PAGES = 16;
+
+    /**
+     * Per-page geometry results (boxes, rotation, user unit), keyed by page
+     * index and tagged with the epoch snapshot taken before the native fill.
+     * Owned by this document so {@link #close()} can drop every entry promptly
+     * and the cache dies with the document. Guarded by synchronizing on the
+     * map itself; access-order LRU with the {@link #MAX_CACHED_GEOMETRY_PAGES}
+     * bound. Components are filled lazily by the matching getter, each through
+     * its original uncached code path, so returned values are unchanged.
+     */
+    private final Map<Integer, CachedPageGeometry> pageGeometryCache =
+            new LinkedHashMap<>(MAX_CACHED_GEOMETRY_PAGES, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Integer, CachedPageGeometry> eldest) {
+                    return size() > MAX_CACHED_GEOMETRY_PAGES;
+                }
+            };
+
+    private record CachedPageGeometry(long epoch, long globalEpoch, PageBoxes boxes,
+                                      Integer rotationDegrees, Float userUnit) {}
+
+    /** Native geometry fills performed for this document (page- and document-level). */
+    private final AtomicInteger geometrySnapshotFills = new AtomicInteger();
+
     PdfDocument(long handle) {
         this(handle, null);
     }
@@ -154,6 +187,7 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        clearPageGeometryCache();
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -179,6 +213,68 @@ public final class PdfDocument implements AutoCloseable {
     public void markContentModified() {
         contentGeneration.incrementAndGet();
         contentModified = true;
+        clearPageGeometryCache();
+    }
+
+    /**
+     * Snapshot token identifying the current document content for
+     * geometry-cache tagging: any content mutation ({@link #markContentModified()})
+     * or structural reload ({@link #refreshRawHandle()}) moves it, so a cached
+     * snapshot tagged with an older token can never be served.
+     *
+     * <p><strong>Internal use only.</strong> Used by the page-geometry caches
+     * in this class and {@link PdfPage}; external callers must not invoke this.
+     *
+     * @return current geometry-cache epoch token
+     */
+    long geometryCacheEpoch() {
+        ensureOpen();
+        return ((long) contentGeneration.get() << 32) | (structureEpoch.get() & 0xFFFF_FFFFL);
+    }
+
+    /** Returns how many native geometry fills this document has performed. Internal use only. */
+    int geometrySnapshotFillCount() {
+        return geometrySnapshotFills.get();
+    }
+
+    /** Records one native geometry fill. Internal use only. */
+    void noteGeometrySnapshotFill() {
+        geometrySnapshotFills.incrementAndGet();
+    }
+
+    private CachedPageGeometry cachedGeometryEntry(int pageIndex, long epoch, long globalEpoch) {
+        synchronized (pageGeometryCache) {
+            CachedPageGeometry entry = pageGeometryCache.get(pageIndex);
+            if (entry == null) return null;
+            if (entry.epoch() != epoch || entry.globalEpoch() != globalEpoch) {
+                pageGeometryCache.remove(pageIndex);
+                return null;
+            }
+            return entry;
+        }
+    }
+
+    private void storeGeometryComponent(int pageIndex, long epoch, long globalEpoch,
+                                        PageBoxes boxes, Integer rotationDegrees, Float userUnit) {
+        synchronized (pageGeometryCache) {
+            CachedPageGeometry existing = pageGeometryCache.get(pageIndex);
+            PageBoxes mergedBoxes = boxes;
+            Integer mergedRotation = rotationDegrees;
+            Float mergedUserUnit = userUnit;
+            if (existing != null && existing.epoch() == epoch && existing.globalEpoch() == globalEpoch) {
+                if (mergedBoxes == null) mergedBoxes = existing.boxes();
+                if (mergedRotation == null) mergedRotation = existing.rotationDegrees();
+                if (mergedUserUnit == null) mergedUserUnit = existing.userUnit();
+            }
+            pageGeometryCache.put(pageIndex,
+                    new CachedPageGeometry(epoch, globalEpoch, mergedBoxes, mergedRotation, mergedUserUnit));
+        }
+    }
+
+    private void clearPageGeometryCache() {
+        synchronized (pageGeometryCache) {
+            pageGeometryCache.clear();
+        }
     }
 
     /**
@@ -1320,8 +1416,28 @@ public final class PdfDocument implements AutoCloseable {
      *
      * @param pageIndex zero-based page index
      * @return {@link PageBoxes} containing MediaBox, CropBox, BleedBox, TrimBox, and ArtBox
+     *
+     * <p>Repeated calls for the same page return the cached snapshot while the
+     * document content and the library-wide geometry mutation epoch are
+     * unchanged; box/rotation setters, any content mutation, structural
+     * reloads and {@link #close()} invalidate it. In-place edits made directly
+     * through retained raw FFM handles bypassing those APIs are outside this
+     * guarantee, matching {@code PdfPage.rawHandle()}'s contract.
      */
     public PageBoxes getPageBoxes(int pageIndex) {
+        long epoch = geometryCacheEpoch();
+        long globalEpoch = PdfPageEditor.geometryMutationEpoch();
+        CachedPageGeometry cached = cachedGeometryEntry(pageIndex, epoch, globalEpoch);
+        if (cached != null && cached.boxes() != null) {
+            return cached.boxes();
+        }
+        PageBoxes boxes = loadPageBoxesUncached(pageIndex);
+        noteGeometrySnapshotFill();
+        storeGeometryComponent(pageIndex, epoch, globalEpoch, boxes, null, null);
+        return boxes;
+    }
+
+    private PageBoxes loadPageBoxesUncached(int pageIndex) {
         ensureOpen();
         MethodHandle getBox = EmbedPdfDocumentBindings.EPDF_GetPageBoxByIndex;
         if (getBox != null) {
@@ -1377,6 +1493,19 @@ public final class PdfDocument implements AutoCloseable {
      * @return page rotation in degrees (0, 90, 180, 270)
      */
     public int getPageRotation(int pageIndex) {
+        long epoch = geometryCacheEpoch();
+        long globalEpoch = PdfPageEditor.geometryMutationEpoch();
+        CachedPageGeometry cached = cachedGeometryEntry(pageIndex, epoch, globalEpoch);
+        if (cached != null && cached.rotationDegrees() != null) {
+            return cached.rotationDegrees();
+        }
+        int rotation = loadPageRotationUncached(pageIndex);
+        noteGeometrySnapshotFill();
+        storeGeometryComponent(pageIndex, epoch, globalEpoch, null, rotation, null);
+        return rotation;
+    }
+
+    private int loadPageRotationUncached(int pageIndex) {
         ensureOpen();
         MethodHandle getRot = EmbedPdfDocumentBindings.EPDF_GetPageRotateByIndex;
         if (getRot != null) {
@@ -1410,6 +1539,19 @@ public final class PdfDocument implements AutoCloseable {
      * @return user unit scale factor
      */
     public float getPageUserUnit(int pageIndex) {
+        long epoch = geometryCacheEpoch();
+        long globalEpoch = PdfPageEditor.geometryMutationEpoch();
+        CachedPageGeometry cached = cachedGeometryEntry(pageIndex, epoch, globalEpoch);
+        if (cached != null && cached.userUnit() != null) {
+            return cached.userUnit();
+        }
+        float userUnit = loadPageUserUnitUncached(pageIndex);
+        noteGeometrySnapshotFill();
+        storeGeometryComponent(pageIndex, epoch, globalEpoch, null, null, userUnit);
+        return userUnit;
+    }
+
+    private float loadPageUserUnitUncached(int pageIndex) {
         ensureOpen();
         MethodHandle getUnit = EmbedPdfDocumentBindings.EPDF_GetPageUserUnitByIndex;
         if (getUnit != null) {
@@ -1824,6 +1966,7 @@ public final class PdfDocument implements AutoCloseable {
         try {
             JpdfiumLib.docClose(handle);
         } finally {
+            clearPageGeometryCache();
             // PDFium has released its handle on the temp file, so it can go now.
             // A still-locked file (Windows) falls back to delete-on-exit rather
             // than leaving document content behind for an unbounded time.

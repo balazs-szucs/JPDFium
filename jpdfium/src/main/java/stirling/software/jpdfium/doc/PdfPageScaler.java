@@ -106,6 +106,7 @@ public final class PdfPageScaler {
             }
 
             // Update page boxes to target dimensions
+            PdfPageEditor.noteGeometryMutation();
             try {
                 PageEditBindings.FPDFPage_SetMediaBox.invokeExact(rawPage, 0f, 0f, tgtW, tgtH);
                 PageEditBindings.FPDFPage_SetCropBox.invokeExact(rawPage, 0f, 0f, tgtW, tgtH);
