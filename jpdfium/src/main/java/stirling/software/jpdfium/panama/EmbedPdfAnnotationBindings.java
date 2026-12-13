@@ -178,6 +178,16 @@ public final class EmbedPdfAnnotationBindings {
     public static final MethodHandle EPDFAnnot_SetDefaultAppearanceRegisteredFont = downcallOptional("EPDFAnnot_SetDefaultAppearanceRegisteredFont",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_INT, JAVA_INT, JAVA_INT));
 
+    /** Enable/disable Latin typographic features (kern, liga, ...) when shaping
+     *  rich text. Optional: absent from some builds. Session state of the
+     *  document handle; applies to appearances generated after the call. */
+    public static final MethodHandle EPDFDoc_SetTypographicFeatures = downcallOptional("EPDFDoc_SetTypographicFeatures",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+    /** Whether Latin typographic features are enabled for this document. Optional. */
+    public static final MethodHandle EPDFDoc_GetTypographicFeatures = downcallOptional("EPDFDoc_GetTypographicFeatures",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
     /** Get annotation by /NM name. */
     public static final MethodHandle EPDFPage_GetAnnotByName = downcall("EPDFPage_GetAnnotByName",
             FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));

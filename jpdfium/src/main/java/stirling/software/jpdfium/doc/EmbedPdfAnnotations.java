@@ -503,6 +503,58 @@ public final class EmbedPdfAnnotations {
     }
 
     /**
+     * Enable or disable Latin typographic features (kerning, ligatures, ...)
+     * when the native appearance generator shapes rich text (FreeText boxes).
+     *
+     * <p>Off by default, matching Acrobat's plain advance widths. When on,
+     * shaped advances carry the font's kern pairs into both the word-wrap
+     * width computation and the generated appearance stream (as TJ
+     * adjustments), so a line that only fits kerned stays on one line.
+     * Session state of the document handle; applies to appearances generated
+     * after the call and is never written to the file.
+     *
+     * @param rawDoc  raw FPDF_DOCUMENT
+     * @param enabled true to shape with typographic features
+     */
+    public static void setTypographicFeatures(MemorySegment rawDoc, boolean enabled) {
+        if (EmbedPdfAnnotationBindings.EPDFDoc_SetTypographicFeatures == null) {
+            throw new JPDFiumException("EPDFDoc_SetTypographicFeatures not in this native build");
+        }
+        PdfiumRuntime.execute(() -> {
+            try {
+                int ok = (int) EmbedPdfAnnotationBindings.EPDFDoc_SetTypographicFeatures.invokeExact(
+                        rawDoc, enabled ? 1 : 0);
+                if (ok == 0) throw new JPDFiumException("EPDFDoc_SetTypographicFeatures failed");
+            } catch (JPDFiumException e) {
+                throw e;
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException(t);
+            }
+        });
+    }
+
+    /**
+     * Whether Latin typographic features are enabled for this document.
+     *
+     * @param rawDoc raw FPDF_DOCUMENT
+     * @return true if enabled, false if disabled or the document is invalid
+     */
+    public static boolean getTypographicFeatures(MemorySegment rawDoc) {
+        if (EmbedPdfAnnotationBindings.EPDFDoc_GetTypographicFeatures == null) {
+            throw new JPDFiumException("EPDFDoc_GetTypographicFeatures not in this native build");
+        }
+        return PdfiumRuntime.execute(() -> {
+            try {
+                return (int) EmbedPdfAnnotationBindings.EPDFDoc_GetTypographicFeatures.invokeExact(rawDoc) != 0;
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException(t);
+            }
+        });
+    }
+
+    /**
      * Set text alignment on a FreeText annotation.
      *
      * @param alignment 0=left, 1=center, 2=right
