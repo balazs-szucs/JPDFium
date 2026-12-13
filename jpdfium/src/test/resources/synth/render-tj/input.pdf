@@ -1,0 +1,40 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 535 >>
+stream
+BT /F1 12 Tf 0 Tc 0 Tw 72 700 Td (Hello) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 72 664 Td (AVa) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 72 628 Td [(A)200(V)200(a)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 72 592 Td [(H)-400(e)-400(l)-400(l)-400(o)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 72 556 Td [(Hello)-1000(world)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 72 520 Td [(A)-1000(B)-1000(C)-1000(D)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 72 484 Td [(W)500(o)500(w)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 72 448 Td [(S)-300(P)-300(A)250(C)-300(E)250(D)] TJ ET
+BT /F1 12 Tf 4 Tc 0 Tw 72 412 Td (SPACED) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000826 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+923
+%%EOF
