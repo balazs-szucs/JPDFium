@@ -733,7 +733,13 @@ public final class PdfColorConverter {
                 return this;
             }
 
-            /** Convert Separation/DeviceN spots to process CMYK (opt-in; names/overprint are lost). */
+            /**
+             * Convert Separation/DeviceN spots to process CMYK (opt-in; names/overprint are lost).
+             * Conversion goes through the alternate colour space's rendered RGB, so ink totals
+             * are recomputed rather than summed from the source colorants: full GCR bounds the
+             * naive path at 200% total ink, and an ICC profile bounds it by that profile's own
+             * separation (total area coverage) cap.
+             */
             public Builder convertSpotColors(boolean v) {
                 this.convertSpotColors = v;
                 return this;
@@ -750,7 +756,12 @@ public final class PdfColorConverter {
                 return this;
             }
 
-            /** Toggle black generation for the naive (non-ICC) CMYK maths. */
+            /**
+             * Toggle black generation for the naive (non-ICC) CMYK maths. With black generation
+             * off, neutral colours are built from equal C/M/Y only, so total ink can reach 300%
+             * (C=M=Y=100%, K=0); there is no total-ink limit option here, supply an ICC profile
+             * when a press total-ink limit must be enforced.
+             */
             public Builder extractBlack(boolean v) {
                 this.extractBlack = v;
                 return this;
