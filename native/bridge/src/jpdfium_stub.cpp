@@ -1168,6 +1168,12 @@ int32_t jpdfium_text_shape(const uint8_t*, int64_t, const char*, float, char** j
     return JPDFIUM_OK;
 }
 
+int32_t jpdfium_text_shape_vertical(const uint8_t*, int64_t, const char*, float, char** json) {
+    if (!json) return JPDFIUM_ERR_INVALID;
+    *json = dup_cstring("[]");
+    return JPDFIUM_OK;
+}
+
 // Glyph-Level Redaction stub
 
 int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, float, uint32_t,

@@ -35,7 +35,7 @@ use lopdf::Document;
 use zopfli::{compress as zopfli_compress, Format, Options};
 
 use harfrust::{
-    Buffer as HarfBuffer, Font as HarfFont, Language, ShapeOptions, ShapePlan,
+    Buffer as HarfBuffer, Direction, Feature, Font as HarfFont, Language, ShapeOptions, ShapePlan,
     ShaperFont as HarfShaperFont,
 };
 use read_fonts::collections::IntSet;
@@ -1148,6 +1148,7 @@ unsafe fn shape_utf8(
     font_len: i64,
     utf8_text: *const c_char,
     font_size: f32,
+    vertical: bool,
 ) -> Result<HarfBuffer, i32> {
     if font_data.is_null() || font_len <= 0 || utf8_text.is_null() || !font_size.is_finite() {
         return Err(JPDFIUM_ERR_INVALID);
@@ -1177,8 +1178,29 @@ unsafe fn shape_utf8(
     buffer.push_str(text.as_ref());
     buffer.set_language(shaping_language());
     buffer.guess_segment_properties();
+    // Vertical runs: force top-to-bottom after guessing script/language.
+    // HarfBuzz/harfrust then enables `vert` automatically (global search),
+    // but deliberately does not enable `vrt2`, so enable both explicitly:
+    // `vert` gives upright vertical forms of CJK punctuation, `vrt2` gives
+    // the rotated forms for Latin/ASCII/digits in vertical text. In real
+    // fonts the two feature input sets are disjoint; where a font maps the
+    // same glyph in both, GSUB lookup order decides (as with hb-shape).
+    let vertical_features = [
+        Feature::new(Tag::new(b"vert"), 1, ..),
+        Feature::new(Tag::new(b"vrt2"), 1, ..),
+    ];
+    let features: &[Feature] = if vertical {
+        buffer.set_direction(Direction::TopToBottom);
+        &vertical_features
+    } else {
+        &[]
+    };
     checked_shape(
-        harfrust::shape(&shaper, &mut buffer, ShapeOptions::default()),
+        harfrust::shape(
+            &shaper,
+            &mut buffer,
+            ShapeOptions::default().features(features),
+        ),
         &buffer,
     )?;
     Ok(buffer)
@@ -1198,7 +1220,37 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape(
     utf8_text: *const c_char,
     font_size: f32,
 ) -> *mut c_char {
-    let Ok(buffer) = (unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) }) else {
+    unsafe { shape_json(font_data, font_len, utf8_text, font_size, false) }
+}
+
+/// Vertical variant of [`jpdfium_rust_text_shape`]: top-to-bottom direction
+/// with `vert` and `vrt2` enabled (see [`shape_utf8`]).
+///
+/// # Safety
+///
+/// The pointers must satisfy the contract of [`shape_utf8`].
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_text_shape_vertical(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+) -> *mut c_char {
+    unsafe { shape_json(font_data, font_len, utf8_text, font_size, true) }
+}
+
+/// # Safety
+///
+/// The pointers must satisfy the contract of [`shape_utf8`].
+unsafe fn shape_json(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+    vertical: bool,
+) -> *mut c_char {
+    let Ok(buffer) = (unsafe { shape_utf8(font_data, font_len, utf8_text, font_size, vertical) })
+    else {
         return std::ptr::null_mut();
     };
 
@@ -1251,6 +1303,41 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
     out: *mut *mut JpdfiumShapedGlyph,
     count: *mut i32,
 ) -> i32 {
+    unsafe { shape_packed(font_data, font_len, utf8_text, font_size, false, out, count) }
+}
+
+/// Vertical variant of [`jpdfium_rust_text_shape_packed`]: top-to-bottom
+/// direction with `vert` and `vrt2` enabled (see [`shape_utf8`]).
+///
+/// # Safety
+///
+/// The font/text pointers must satisfy the contract of [`shape_utf8`]; `out`
+/// and `count` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn jpdfium_rust_text_shape_packed_vertical(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+    out: *mut *mut JpdfiumShapedGlyph,
+    count: *mut i32,
+) -> i32 {
+    unsafe { shape_packed(font_data, font_len, utf8_text, font_size, true, out, count) }
+}
+
+/// # Safety
+///
+/// The font/text pointers must satisfy the contract of [`shape_utf8`]; `out`
+/// and `count` must be writable.
+unsafe fn shape_packed(
+    font_data: *const u8,
+    font_len: i64,
+    utf8_text: *const c_char,
+    font_size: f32,
+    vertical: bool,
+    out: *mut *mut JpdfiumShapedGlyph,
+    count: *mut i32,
+) -> i32 {
     if out.is_null() || count.is_null() {
         return JPDFIUM_ERR_INVALID;
     }
@@ -1259,7 +1346,7 @@ pub unsafe extern "C" fn jpdfium_rust_text_shape_packed(
         *count = 0;
     }
 
-    let buffer = match unsafe { shape_utf8(font_data, font_len, utf8_text, font_size) } {
+    let buffer = match unsafe { shape_utf8(font_data, font_len, utf8_text, font_size, vertical) } {
         Ok(buffer) => buffer,
         Err(code) => return code,
     };

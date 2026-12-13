@@ -171,6 +171,15 @@ JPDFIUM_EXPORT int32_t jpdfium_rust_text_shape_packed(const uint8_t* font_data, 
                                                       const char* utf8_text, float font_size,
                                                       jpdfium_shaped_glyph** out, int32_t* count);
 
+// Vertical variants: top-to-bottom direction with `vert` (upright vertical
+// forms of CJK punctuation) and `vrt2` (rotated Latin/ASCII forms) enabled.
+JPDFIUM_EXPORT char* jpdfium_rust_text_shape_vertical(const uint8_t* font_data, int64_t font_len,
+                                                      const char* utf8_text, float font_size);
+
+JPDFIUM_EXPORT int32_t jpdfium_rust_text_shape_packed_vertical(
+    const uint8_t* font_data, int64_t font_len, const char* utf8_text, float font_size,
+    jpdfium_shaped_glyph** out, int32_t* count);
+
 // Shape UTF-32 codepoints with LTR direction and fill `out[p]` with the first
 // codepoint index of the cluster containing position `p`. Returns the number
 // of positions on success, or a negative error code.

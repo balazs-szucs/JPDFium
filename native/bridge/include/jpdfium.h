@@ -459,6 +459,18 @@ JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64
                                                  const char* utf8_text, float font_size, void** out,
                                                  int32_t* count);
 
+// Vertical shaping variants: top-to-bottom direction with `vert` and `vrt2`
+// enabled, so CJK punctuation takes its upright vertical forms and
+// Latin/ASCII its rotated forms. JSON variant mirrors jpdfium_text_shape;
+// advances come back on the Y axis (x_advance 0, y_advance negative).
+JPDFIUM_EXPORT int32_t jpdfium_text_shape_vertical(const uint8_t* font_data, int64_t font_len,
+                                                   const char* utf8_text, float font_size,
+                                                   char** json);
+JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed_vertical(const uint8_t* font_data,
+                                                          int64_t font_len,
+                                                          const char* utf8_text, float font_size,
+                                                          void** out, int32_t* count);
+
 // Fix /ToUnicode CMap for all fonts on a page using the font's internal cmap table.
 // This is the most critical step for reliable auto-redact: wrong ToUnicode -> wrong text
 // extraction -> patterns miss -> redact silently fails.

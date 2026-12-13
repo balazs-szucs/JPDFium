@@ -48,6 +48,14 @@ public final class FontLib {
             Symbols.downcallOptional("jpdfium_text_shape_packed",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS, ADDRESS));
 
+    private static final MethodHandle jpdfium_text_shape_vertical =
+            Symbols.downcallOptional("jpdfium_text_shape_vertical",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS));
+
+    private static final MethodHandle jpdfium_text_shape_packed_vertical =
+            Symbols.downcallOptional("jpdfium_text_shape_packed_vertical",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_FLOAT, ADDRESS, ADDRESS));
+
     // jpdfium_shaped_glyph: six int32 fields per glyph.
     private static final int SHAPED_GLYPH_INTS = 6;
     private static final int SHAPED_GLYPH_BYTES = SHAPED_GLYPH_INTS * Integer.BYTES;
@@ -98,21 +106,46 @@ public final class FontLib {
      */
     public static List<ShapedGlyph> shapeText(
             byte[] fontData, String text, float fontSize) {
-        if (jpdfium_text_shape == null) {
-            throw new JPDFiumException("jpdfium_text_shape not in this native build");
-        }
+        return shapeText(fontData, text, fontSize, false);
+    }
+
+    /**
+     * Shape text with a font program, optionally for vertical writing.
+     *
+     * <p>With {@code vertical} the run is shaped top-to-bottom with the GSUB
+     * {@code vert} and {@code vrt2} features enabled: CJK punctuation takes
+     * its upright vertical forms and Latin/ASCII/digits their rotated forms.
+     * (HarfBuzz enables {@code vert} on its own in vertical direction but not
+     * {@code vrt2}; both are requested here. Where a font maps a glyph in
+     * both features, GSUB lookup order decides, as in hb-shape.) Advances
+     * then come back on the Y axis: {@code advanceX} is typically 0 and
+     * {@code advanceY} negative. Fonts without {@code vert}/{@code vrt2}
+     * shape unchanged apart from direction.
+     *
+     * @throws JPDFiumException if this native build has no vertical shaping
+     *         entry point
+     */
+    public static List<ShapedGlyph> shapeText(
+            byte[] fontData, String text, float fontSize, boolean vertical) {
         if (fontData == null || fontData.length == 0) throw new IllegalArgumentException("fontData must not be empty");
         if (text == null || text.isEmpty()) throw new IllegalArgumentException("text must not be empty");
         if (!Float.isFinite(fontSize) || fontSize <= 0 || fontSize > Integer.MAX_VALUE / 64.0) {
             throw new IllegalArgumentException("fontSize must be finite and fit a 26.6 fixed-point scale");
         }
+        MethodHandle packed = vertical ? jpdfium_text_shape_packed_vertical : jpdfium_text_shape_packed;
+        MethodHandle jsonShape = vertical ? jpdfium_text_shape_vertical : jpdfium_text_shape;
+        if (packed == null && jsonShape == null) {
+            throw new JPDFiumException(vertical
+                    ? "vertical text shaping not in this native build"
+                    : "jpdfium_text_shape not in this native build");
+        }
         return PdfiumRuntime.execute(() -> {
             try {
-                if (jpdfium_text_shape_packed != null) {
+                if (packed != null) {
                     try (Arena a = Arena.ofConfined()) {
                         MemorySegment outSeg = a.allocate(ADDRESS);
                         MemorySegment countSeg = a.allocate(JAVA_INT);
-                        JpdfiumLib.check((int) jpdfium_text_shape_packed.invokeExact(
+                        JpdfiumLib.check((int) packed.invokeExact(
                                 a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
                                 a.allocateFrom(text), fontSize, outSeg, countSeg), "textShape");
                         int count = countSeg.get(JAVA_INT, 0);
@@ -143,7 +176,7 @@ public final class FontLib {
                 }
                 try (Arena a = Arena.ofConfined()) {
                     MemorySegment ptrSeg = a.allocate(ADDRESS);
-                    JpdfiumLib.check((int) jpdfium_text_shape.invokeExact(
+                    JpdfiumLib.check((int) jsonShape.invokeExact(
                             a.allocateFrom(JAVA_BYTE, fontData), (long) fontData.length,
                             a.allocateFrom(text), fontSize, ptrSeg), "textShape");
                     MemorySegment strPtr = ptrSeg.get(ADDRESS, 0);

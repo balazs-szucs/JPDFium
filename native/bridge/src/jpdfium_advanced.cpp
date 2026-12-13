@@ -550,17 +550,21 @@ JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64
     return jpdfium_rust_text_shape_packed(font_data, font_len, utf8_text, font_size,
                                           reinterpret_cast<jpdfium_shaped_glyph**>(out), count);
 }
+
+JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed_vertical(const uint8_t* font_data,
+                                                          int64_t font_len,
+                                                          const char* utf8_text, float font_size,
+                                                          void** out, int32_t* count) {
+    return jpdfium_rust_text_shape_packed_vertical(
+        font_data, font_len, utf8_text, font_size,
+        reinterpret_cast<jpdfium_shaped_glyph**>(out), count);
+}
 #endif
 
-int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const char* utf8_text,
-                           float font_size, char** json) {
-#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
-    if (!json) return JPDFIUM_ERR_INVALID;
-    char* out = jpdfium_rust_text_shape(font_data, font_len, utf8_text, font_size);
-    if (!out) return JPDFIUM_ERR_INVALID;
-    *json = out;
-    return JPDFIUM_OK;
-#else
+#ifndef JPDFIUM_HAS_RUST_HARFBUZZ
+static int32_t text_shape_hb_json(const uint8_t* font_data, int64_t font_len,
+                                  const char* utf8_text, float font_size, bool vertical,
+                                  char** json) {
     try {
         // 26.6 scale: reject sizes whose scaled value overflows the int cast.
         if (!font_data || font_len <= 0 || !utf8_text || !json || !std::isfinite(font_size) ||
@@ -586,7 +590,18 @@ int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const cha
         // Script/direction/language default from content; same as plain hb-shape.
         // One buffer is one run: mixed direction/script must be split by the caller.
         hb_buffer_guess_segment_properties(buf);
-        hb_shape(font, buf, nullptr, 0);
+        if (vertical) {
+            // TTB makes HarfBuzz enable `vert`; it does not enable `vrt2`, so
+            // request both explicitly (see the Rust backend for rationale).
+            hb_buffer_set_direction(buf, HB_DIRECTION_TTB);
+            hb_feature_t features[2] = {
+                {HB_TAG('v', 'e', 'r', 't'), 1, 0, UINT_MAX},
+                {HB_TAG('v', 'r', 't', '2'), 1, 0, UINT_MAX},
+            };
+            hb_shape(font, buf, features, 2);
+        } else {
+            hb_shape(font, buf, nullptr, 0);
+        }
 
         unsigned int count = 0;
         hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buf, &count);
@@ -611,6 +626,32 @@ int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const cha
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
     }
+}
+#endif
+
+int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const char* utf8_text,
+                           float font_size, char** json) {
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    if (!json) return JPDFIUM_ERR_INVALID;
+    char* out = jpdfium_rust_text_shape(font_data, font_len, utf8_text, font_size);
+    if (!out) return JPDFIUM_ERR_INVALID;
+    *json = out;
+    return JPDFIUM_OK;
+#else
+    return text_shape_hb_json(font_data, font_len, utf8_text, font_size, false, json);
+#endif
+}
+
+int32_t jpdfium_text_shape_vertical(const uint8_t* font_data, int64_t font_len,
+                                    const char* utf8_text, float font_size, char** json) {
+#ifdef JPDFIUM_HAS_RUST_HARFBUZZ
+    if (!json) return JPDFIUM_ERR_INVALID;
+    char* out = jpdfium_rust_text_shape_vertical(font_data, font_len, utf8_text, font_size);
+    if (!out) return JPDFIUM_ERR_INVALID;
+    *json = out;
+    return JPDFIUM_OK;
+#else
+    return text_shape_hb_json(font_data, font_len, utf8_text, font_size, true, json);
 #endif
 }
 
@@ -764,6 +805,10 @@ int32_t jpdfium_font_covers_text(const uint8_t*, int64_t, const int32_t*, int32_
     return JPDFIUM_ERR_NOT_FOUND;
 }
 int32_t jpdfium_text_shape(const uint8_t*, int64_t, const char*, float, char** json) {
+    if (json) *json = nullptr;
+    return JPDFIUM_ERR_NOT_FOUND;
+}
+int32_t jpdfium_text_shape_vertical(const uint8_t*, int64_t, const char*, float, char** json) {
     if (json) *json = nullptr;
     return JPDFIUM_ERR_NOT_FOUND;
 }
