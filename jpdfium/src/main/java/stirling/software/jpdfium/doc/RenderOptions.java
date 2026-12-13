@@ -94,7 +94,13 @@ public final class RenderOptions {
             // failure path below cannot destroy the same handle twice.
             boolean bitmapDestroyed = false;
             try {
-                RenderBindings.FPDFBitmap_FillRect.invokeExact(bitmap, 0, 0, w, h, (background & 0xFFFFFFFFL));
+                // Transparent backdrop: blend modes and non-isolated form
+                // groups must blend against the transparent page-group
+                // backdrop, not against the configured background colour.
+                // The background is composited underneath after rendering
+                // (see compositeOverBackground), so the visible result for
+                // ordinary content is unchanged.
+                RenderBindings.FPDFBitmap_FillRect.invokeExact(bitmap, 0, 0, w, h, 0L);
                 if (colorScheme != null) {
                     try (Arena arena = Arena.ofConfined()) {
                         MemorySegment cs = arena.allocate(RenderBindings.COLORSCHEME_LAYOUT);
@@ -115,6 +121,7 @@ public final class RenderOptions {
                     RenderBindings.FPDF_RenderPageBitmap.invokeExact(
                             bitmap, rawPage, 0, 0, w, h, 0, flags());
                 }
+                compositeOverBackground(bitmap, w, h);
                 MemorySegment buffer = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
                 int stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
                 MemorySegment pixels;
@@ -164,6 +171,49 @@ public final class RenderOptions {
             NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("Render failed", t);
         }
+    }
+
+    /**
+     * Composites the straight RGBA bitmap rendered onto a transparent
+     * backdrop over the configured {@link #background} colour, in place.
+     * With an opaque background this sets every alpha to 255 and uncovered
+     * pixels to the background colour, matching the old pre-fill result for
+     * ordinary content; with a translucent background the exact
+     * source-over composite is applied. Pixel order in the buffer is RGBA
+     * because {@link #flags()} sets {@code FPDF_REVERSE_BYTE_ORDER}.
+     */
+    private void compositeOverBackground(MemorySegment bitmap, int w, int h) throws Throwable {
+        int ba = (background >>> 24) & 0xFF;
+        int br = (background >>> 16) & 0xFF;
+        int bg = (background >>> 8) & 0xFF;
+        int bb = background & 0xFF;
+        MemorySegment buffer = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
+        int stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
+        MemorySegment pixels = buffer.reinterpret((long) stride * h);
+        byte[] rgba = pixels.toArray(ValueLayout.JAVA_BYTE);
+        for (int y = 0; y < h; y++) {
+            int row = y * stride;
+            for (int x = 0; x < w; x++) {
+                int off = row + x * 4;
+                int sa = rgba[off + 3] & 0xFF;
+                if (sa == 255) {
+                    continue;
+                }
+                // Straight-colour source-over: Co = (Cs*sa*255 + Cb*ba*(255-sa))
+                // / (sa*255 + ba*(255-sa)); alpha likewise. Denominator 0 only
+                // when both alphas are 0, leaving the pixel transparent black.
+                int denom = sa * 255 + ba * (255 - sa);
+                if (denom == 0) {
+                    continue;
+                }
+                int ta = ba * (255 - sa);
+                rgba[off] = (byte) (((rgba[off] & 0xFF) * sa * 255 + br * ta) / denom);
+                rgba[off + 1] = (byte) (((rgba[off + 1] & 0xFF) * sa * 255 + bg * ta) / denom);
+                rgba[off + 2] = (byte) (((rgba[off + 2] & 0xFF) * sa * 255 + bb * ta) / denom);
+                rgba[off + 3] = (byte) (denom / 255);
+            }
+        }
+        MemorySegment.copy(MemorySegment.ofArray(rgba), 0, pixels, 0, rgba.length);
     }
 
     private static RenderedPageView emptyView() {
