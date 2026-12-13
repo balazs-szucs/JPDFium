@@ -40,6 +40,9 @@ public final class DocInfo {
     private final Map<AnnotationType, Integer> annotationCounts;
     private final boolean hasFormFields;
     private final int formFieldCount;
+    private final boolean hasXfa;
+    private final int xfaWidgetCount;
+    private final List<String> warnings;
     private final int imageCount;
     private final int estimatedTextPages;
     private final List<Integer> blankPages;
@@ -64,6 +67,9 @@ public final class DocInfo {
         this.annotationCounts = b.annotationCounts;
         this.hasFormFields = b.hasFormFields;
         this.formFieldCount = b.formFieldCount;
+        this.hasXfa = b.hasXfa;
+        this.xfaWidgetCount = b.xfaWidgetCount;
+        this.warnings = b.warnings;
         this.imageCount = b.imageCount;
         this.estimatedTextPages = b.estimatedTextPages;
         this.blankPages = b.blankPages;
@@ -100,6 +106,7 @@ public final class DocInfo {
         int totalAnnots = 0;
         Map<AnnotationType, Integer> annotCounts = new EnumMap<>(AnnotationType.class);
         int widgets = 0;
+        int xfaWidgets = 0;
         int imgCount = 0;
         int textPages = 0;
         List<Integer> blanks = new ArrayList<>();
@@ -113,6 +120,7 @@ public final class DocInfo {
                 for (Annotation a : annots) {
                     annotCounts.merge(a.type(), 1, Integer::sum);
                     if (a.type() == AnnotationType.WIDGET) widgets++;
+                    else if (a.type() == AnnotationType.XFA_WIDGET) { widgets++; xfaWidgets++; }
                     totalAnnots++;
                 }
 
@@ -147,6 +155,25 @@ public final class DocInfo {
         b.annotationCounts = Collections.unmodifiableMap(annotCounts);
         b.hasFormFields = widgets > 0;
         b.formFieldCount = widgets;
+        b.xfaWidgetCount = xfaWidgets;
+
+        // XFA stream detection (best-effort): scan the serialized document, whose
+        // classic cross-reference output exposes the /XFA token even when the source
+        // packed /AcroForm into a compressed object stream. Never fail the audit.
+        boolean hasXfaStream = false;
+        try {
+            byte[] serialized = doc.saveBytes();
+            if (serialized == null || serialized.length == 0) serialized = doc.sourceBytes();
+            hasXfaStream = PdfXfa.hasXfaStream(serialized);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            hasXfaStream = PdfXfa.hasXfaStream(doc.sourceBytes());
+        }
+        b.hasXfa = hasXfaStream || xfaWidgets > 0;
+        List<String> warnings = new ArrayList<>();
+        if (xfaWidgets > 0) warnings.add(PdfXfa.warningXfaWidgets(xfaWidgets));
+        if (hasXfaStream) warnings.add(PdfXfa.WARNING_XFA_STREAM);
+        b.warnings = Collections.unmodifiableList(warnings);
         b.imageCount = imgCount;
         b.estimatedTextPages = textPages;
         b.blankPages = Collections.unmodifiableList(blanks);
@@ -218,6 +245,17 @@ public final class DocInfo {
     public Map<AnnotationType, Integer> annotationCounts() { return annotationCounts; }
     public boolean hasFormFields() { return hasFormFields; }
     public int formFieldCount() { return formFieldCount; }
+    /**
+     * True when XFA form content was detected (an {@code /AcroForm/XFA} stream
+     * and/or {@code /XFAWidget} annotations). This build has no XFA engine:
+     * XFA-driven fields are not reliably enumerated and XFA widgets without a
+     * static {@code /AP} render blank. See {@link #warnings()}.
+     */
+    public boolean hasXfa() { return hasXfa; }
+    /** Number of {@code /XFAWidget} annotations seen (included in {@link #formFieldCount()}). */
+    public int xfaWidgetCount() { return xfaWidgetCount; }
+    /** Honesty warnings about unsupported content (currently XFA), never null. */
+    public List<String> warnings() { return warnings; }
     public int imageCount() { return imageCount; }
     public int estimatedTextPages() { return estimatedTextPages; }
     public List<Integer> blankPages() { return blankPages; }
@@ -234,6 +272,9 @@ public final class DocInfo {
         if (tagged) sb.append(", tagged");
         if (encrypted) sb.append(", encrypted");
         if (formFieldCount > 0) sb.append(String.format(", %d form fields", formFieldCount));
+        if (hasXfa) sb.append(xfaWidgetCount > 0
+                ? String.format(", XFA form (%d XFA widgets)", xfaWidgetCount)
+                : ", XFA form");
         if (signatureCount > 0) sb.append(String.format(", %d signatures", signatureCount));
         if (bookmarkCount > 0) sb.append(String.format(", %d bookmarks", bookmarkCount));
         if (imageCount > 0) sb.append(String.format(", %d images", imageCount));
@@ -252,6 +293,11 @@ public final class DocInfo {
                 String.format(",\"bookmarkCount\":%d", bookmarkCount) +
                 String.format(",\"attachmentCount\":%d", attachmentCount) +
                 String.format(",\"formFieldCount\":%d", formFieldCount) +
+                String.format(",\"hasXfa\":%b", hasXfa) +
+                String.format(",\"xfaWidgetCount\":%d", xfaWidgetCount) +
+                String.format(",\"warnings\":[%s]", warnings.stream()
+                        .map(w -> "\"" + w.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
+                        .collect(java.util.stream.Collectors.joining(","))) +
                 String.format(",\"imageCount\":%d", imageCount) +
                 String.format(",\"estimatedTextPages\":%d", estimatedTextPages) +
                 String.format(",\"fileSize\":%d", fileSize) +
@@ -270,6 +316,9 @@ public final class DocInfo {
         boolean hasAttachments;
         boolean hasAnnotations;
         boolean hasFormFields;
+        boolean hasXfa;
+        int xfaWidgetCount;
+        List<String> warnings = List.of();
         int pageCount;
         int javaScriptCount;
         int signatureCount;

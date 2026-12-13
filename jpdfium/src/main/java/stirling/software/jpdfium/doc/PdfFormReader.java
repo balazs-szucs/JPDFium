@@ -60,20 +60,47 @@ public final class PdfFormReader {
     }
 
     private static List<FormField> readPageInternal(MemorySegment formHandle, MemorySegment rawPage, int pageIndex) {
+        // Snapshot stored /AP presence before FORM_OnAfterLoadPage: loading the form
+        // makes PDFium generate in-memory appearances for bare widgets, which would
+        // otherwise be indistinguishable from a stored static appearance.
+        boolean[] storedAppearance = snapshotStoredAppearances(rawPage);
         // FORM_OnAfterLoadPage is required for export values, IsChecked, and other
         // form-field metadata to become available on the annotations.
         try { FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, formHandle); }
         catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
         try {
-            return readPageAnnotations(formHandle, rawPage, pageIndex);
+            return readPageAnnotations(formHandle, rawPage, pageIndex, storedAppearance);
         } finally {
             try { FormFillBindings.FORM_OnBeforeClosePage.invokeExact(rawPage, formHandle); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
         }
     }
 
-    private static List<FormField> readPageAnnotations(MemorySegment formHandle, MemorySegment rawPage, int pageIndex) {
+    private static boolean[] snapshotStoredAppearances(MemorySegment rawPage) {
+        int annotCount;
+        try {
+            annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
+        } catch (Throwable t) { throw new JPDFiumException(t); }
+        boolean[] stored = new boolean[Math.max(0, annotCount)];
+        for (int i = 0; i < annotCount; i++) {
+            MemorySegment annot;
+            try {
+                annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, i);
+            } catch (Throwable t) { throw new JPDFiumException(t); }
+            if (annot.equals(MemorySegment.NULL)) continue;
+            try {
+                stored[i] = hasStoredAppearance(annot);
+            } finally {
+                try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
+                catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+            }
+        }
+        return stored;
+    }
+
+    private static List<FormField> readPageAnnotations(MemorySegment formHandle, MemorySegment rawPage,
+                                                          int pageIndex, boolean[] storedAppearance) {
         int annotCount;
         try {
             annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
@@ -92,7 +119,11 @@ public final class PdfFormReader {
                 try {
                     subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
                 } catch (Throwable t) { throw new JPDFiumException(t); }
-                if (subtype != 20) continue; // 20 = WIDGET
+                // 20 = WIDGET, 27 = XFA_WIDGET. XFA widgets are included (flagged via
+                // FormField.xfaWidget) instead of silently skipped: this build has no
+                // XFA engine, so their name/value are usually empty and they render
+                // blank without a static /AP, which callers need to be able to see.
+                if (subtype != 20 && subtype != 27) continue;
 
                 int fieldTypeCode;
                 try {
@@ -136,14 +167,28 @@ public final class PdfFormReader {
                 }
 
                 Rect rect = getAnnotRect(annot);
+                boolean hasAppearance = i < storedAppearance.length && storedAppearance[i];
                 fields.add(new FormField(pageIndex, name, fieldType, value, exportValue,
-                        checked, readOnly, required, tooltip, options, selectedIndices, rect));
+                        checked, readOnly, required, tooltip, options, selectedIndices, rect,
+                        subtype == 27, hasAppearance));
             } finally {
                 try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
                 catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
             }
         }
         return fields;
+    }
+
+    /** Stored static appearance ({@code /AP}) presence; false when the binding is unavailable. */
+    private static boolean hasStoredAppearance(MemorySegment annot) {
+        if (AnnotationBindings.FPDFAnnot_HasKey == null) return false;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment apKey = arena.allocateFrom("AP");
+            return (int) AnnotationBindings.FPDFAnnot_HasKey.invokeExact(annot, apKey) != 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return false;
+        }
     }
 
     private static String getFormFieldString(MethodHandle mh,
