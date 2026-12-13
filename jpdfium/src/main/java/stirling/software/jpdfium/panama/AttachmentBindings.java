@@ -22,6 +22,10 @@ public final class AttachmentBindings {
         return Symbols.downcallCritical(name, desc);
     }
 
+    private static MethodHandle downcallOptional(String name, FunctionDescriptor desc) {
+        return Symbols.downcallOptional(name, desc);
+    }
+
     public static final MethodHandle FPDFDoc_GetAttachmentCount = downcallCritical("FPDFDoc_GetAttachmentCount",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
 
@@ -48,4 +52,23 @@ public final class AttachmentBindings {
 
     public static final MethodHandle FPDFAttachment_GetStringValue = downcall("FPDFAttachment_GetStringValue",
             FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
+
+    // Optional: FPDFAttachment_GetAFRelationship (and the description/subtype
+    // accessors) are absent from some bundled PDFium builds. Callers must
+    // null-check these handles instead of failing class initialization.
+    public static final MethodHandle FPDFAttachment_GetAFRelationship = downcallOptional(
+            "FPDFAttachment_GetAFRelationship",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG));
+
+    public static final MethodHandle FPDFAttachment_GetDescription = downcallOptional(
+            "FPDFAttachment_GetDescription",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG));
+
+    public static final MethodHandle FPDFAttachment_GetSubtype = downcallOptional(
+            "FPDFAttachment_GetSubtype",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG));
+
+    public static final MethodHandle FPDFAttachment_SetDescription = downcallOptional(
+            "FPDFAttachment_SetDescription",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
 }

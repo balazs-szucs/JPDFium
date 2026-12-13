@@ -1,0 +1,120 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 10 0 R >> /MarkInfo << /Marked true >> /StructTreeRoot 11 0 R /Metadata 18 0 R /AF [5 0 R 14 0 R 16 0 R] >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 19 0 R >> >> /Annots [7 0 R 8 0 R] /StructParents 0 >>
+endobj
+4 0 obj
+<< /Length 84 >>
+stream
+/Document <</MCID 0>> BDC BT /F1 18 Tf 72 720 Td (AF relationships probe) Tj ET EMC
+
+endstream
+endobj
+5 0 obj
+<< /Type /Filespec /F (source-data.xml) /UF (source-data.xml) /Desc (Source data for FD459) /AFRelationship /Source /EF << /F 6 0 R /UF 6 0 R >> >>
+endobj
+6 0 obj
+<< /Type /EmbeddedFile /Subtype /text#2Fxml /Params << /Size 49 >> /Length 48 >>
+stream
+<source id='fd459'>AF-SOURCE-DATA-00459</source>
+endstream
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /FileAttachment /Rect [100 700 120 720] /Contents (Attached source data) /NM (fd459-file-annot) /FS 5 0 R /AF [5 0 R] >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Text /Rect [200 700 220 720] /Contents (See alternative text) /NM (fd459-text-annot) /AF [9 0 R] >>
+endobj
+9 0 obj
+<< /Type /Filespec /F (alternative.txt) /UF (alternative.txt) /Desc (Alternative text for FD459) /AFRelationship /Alternative /EF << /F 12 0 R /UF 12 0 R >> >>
+endobj
+10 0 obj
+<< /Names [(alternative.txt) 9 0 R (coid-notes.txt) 16 0 R (data.csv) 14 0 R (source-data.xml) 5 0 R] >>
+endobj
+11 0 obj
+<< /Type /StructTreeRoot /K [13 0 R] /ParentTree << /Nums [0 [13 0 R]] >> >>
+endobj
+12 0 obj
+<< /Type /EmbeddedFile /Subtype /text#2Fplain /Params << /Size 26 >> /Length 25 >>
+stream
+AF-ALTERNATIVE-TEXT-00459
+endstream
+endobj
+13 0 obj
+<< /Type /StructElem /S /Document /P 11 0 R /Pg 3 0 R /K 0 /AF [5 0 R] >>
+endobj
+14 0 obj
+<< /Type /Filespec /F (data.csv) /UF (data.csv) /Desc (Data file for FD459) /AFRelationship /Data /EF << /F 15 0 R /UF 15 0 R >> >>
+endobj
+15 0 obj
+<< /Type /EmbeddedFile /Subtype /text#2Fcsv /Params << /Size 35 >> /Length 34 >>
+stream
+col1,col2
+AF-DATA-ROW-00459,second
+endstream
+endobj
+16 0 obj
+<< /Type /Filespec /F (coid-notes.txt) /UF (coid-notes.txt) /Desc (COID probe file for FD459) /AFRelationship /COID /EF << /F 17 0 R /UF 17 0 R >> >>
+endobj
+17 0 obj
+<< /Type /EmbeddedFile /Subtype /text#2Fplain /Params << /Size 55 >> /Length 54 >>
+stream
+AF-COID-NOTES-00459 (nonstandard AFRelationship probe)
+endstream
+endobj
+18 0 obj
+<< /Type /Metadata /Subtype /XML /Length 379 >>
+stream
+<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?>
+<x:xmpmeta xmlns:x='adobe:ns:meta/'>
+ <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+  <rdf:Description rdf:about='' xmlns:pdfaid='http://www.aiim.org/pdfa/ns/id/'>
+   <pdfaid:part>3</pdfaid:part>
+   <pdfaid:conformance>B</pdfaid:conformance>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end='w'?>
+
+endstream
+endobj
+19 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+20 0 obj
+<< /Title (FD459 AF relationships) /Creator (fd459 synth) >>
+endobj
+xref
+0 21
+0000000000 65535 f 
+0000000015 00000 n 
+0000000194 00000 n 
+0000000251 00000 n 
+0000000417 00000 n 
+0000000551 00000 n 
+0000000714 00000 n 
+0000000876 00000 n 
+0000001037 00000 n 
+0000001178 00000 n 
+0000001353 00000 n 
+0000001474 00000 n 
+0000001567 00000 n 
+0000001709 00000 n 
+0000001799 00000 n 
+0000001947 00000 n 
+0000002096 00000 n 
+0000002262 00000 n 
+0000002433 00000 n 
+0000002894 00000 n 
+0000002992 00000 n 
+trailer
+<< /Size 21 /Root 1 0 R /Info 20 0 R >>
+startxref
+3069
+%%EOF

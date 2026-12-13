@@ -5,6 +5,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 
+import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.JpdfiumH;
 import stirling.software.jpdfium.panama.JpdfiumLib;
@@ -47,32 +48,42 @@ public final class PdfPageImporter {
     public static boolean importPages(MemorySegment destinationDocSegment, MemorySegment sourceDocSegment,
                                        String pageRange, int insertAt) {
         if (PageImportBindings.FPDF_ImportPages == null) return true;
+        boolean success;
         if (pageRange == null) {
-            return PdfiumRuntime.execute(() -> {
+            success = PdfiumRuntime.execute(() -> {
                 try {
-                    int success = (int) PageImportBindings.FPDF_ImportPages.invokeExact(
+                    int ok = (int) PageImportBindings.FPDF_ImportPages.invokeExact(
                             destinationDocSegment, sourceDocSegment, MemorySegment.NULL, insertAt);
-                    return success != 0;
+                    return ok != 0;
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    throw new JPDFiumException(t);
+                }
+            });
+        } else {
+            byte[] bytes = pageRange.getBytes(StandardCharsets.US_ASCII);
+            success = PdfiumRuntime.execute(() -> {
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment rangeStringSegment = arena.allocate(bytes.length + 1L);
+                    rangeStringSegment.copyFrom(MemorySegment.ofArray(bytes));
+                    rangeStringSegment.set(JAVA_BYTE, bytes.length, (byte) 0);
+                    int ok = (int) PageImportBindings.FPDF_ImportPages.invokeExact(
+                            destinationDocSegment, sourceDocSegment, rangeStringSegment, insertAt);
+                    return ok != 0;
                 } catch (Throwable t) {
                     NativeRuntime.rethrowFatal(t);
                     throw new JPDFiumException(t);
                 }
             });
         }
-        byte[] bytes = pageRange.getBytes(StandardCharsets.US_ASCII);
-        return PdfiumRuntime.execute(() -> {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment rangeStringSegment = arena.allocate(bytes.length + 1L);
-                rangeStringSegment.copyFrom(MemorySegment.ofArray(bytes));
-                rangeStringSegment.set(JAVA_BYTE, bytes.length, (byte) 0);
-                int success = (int) PageImportBindings.FPDF_ImportPages.invokeExact(
-                        destinationDocSegment, sourceDocSegment, rangeStringSegment, insertAt);
-                return success != 0;
-            } catch (Throwable t) {
-                NativeRuntime.rethrowFatal(t);
-                throw new JPDFiumException(t);
-            }
-        });
+        // FPDF_ImportPages copies pages and annotations but not the source's
+        // /EmbeddedFiles name tree; carry the files over by name (see
+        // PdfAttachments.copyMissingAttachments) so rebuilding a document
+        // page-by-page does not silently drop its embedded files.
+        if (success) {
+            PdfAttachments.copyMissingAttachments(sourceDocSegment, destinationDocSegment);
+        }
+        return success;
     }
 
     /**
@@ -86,22 +97,28 @@ public final class PdfPageImporter {
      */
     public static boolean importPagesByIndex(MemorySegment destinationDocSegment, MemorySegment sourceDocSegment,
                                               int[] pageIndices, int insertAt) {
-        return PageImportBindings.FPDF_ImportPagesByIndex == null
-                || PdfiumRuntime.execute(() -> {
+        if (PageImportBindings.FPDF_ImportPagesByIndex == null) return true;
+        boolean success = PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment indicesSegment = arena.allocate(
                         ValueLayout.JAVA_INT, pageIndices.length);
                 for (int i = 0; i < pageIndices.length; i++) {
                     indicesSegment.setAtIndex(ValueLayout.JAVA_INT, i, pageIndices[i]);
                 }
-                int success = (int) PageImportBindings.FPDF_ImportPagesByIndex.invokeExact(
+                int ok = (int) PageImportBindings.FPDF_ImportPagesByIndex.invokeExact(
                         destinationDocSegment, sourceDocSegment, indicesSegment, (long) pageIndices.length, insertAt);
-                return success != 0;
+                return ok != 0;
             } catch (Throwable t) {
                 NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDF_ImportPagesByIndex failed", t);
             }
         });
+        // Same carry-over as importPages: page import does not copy the
+        // source /EmbeddedFiles name tree into the destination.
+        if (success) {
+            PdfAttachments.copyMissingAttachments(sourceDocSegment, destinationDocSegment);
+        }
+        return success;
     }
 
     /**
@@ -143,7 +160,7 @@ public final class PdfPageImporter {
     public static byte[] importNPagesToOne(MemorySegment sourceDocSegment,
                                             float outputWidth, float outputHeight,
                                             int cols, int rows) {
-        return PdfiumRuntime.execute(() -> {
+        byte[] result = PdfiumRuntime.execute(() -> {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment pointerSegment = arena.allocate(ADDRESS);
                 MemorySegment lengthSegment = arena.allocate(JAVA_LONG);
@@ -151,11 +168,19 @@ public final class PdfPageImporter {
                         sourceDocSegment, outputWidth, outputHeight, cols, rows, pointerSegment, lengthSegment);
                 JpdfiumLib.check(returnCode, "importNPagesToOne");
                 MemorySegment nativePtr = pointerSegment.get(ADDRESS, 0);
-                byte[] result = nativePtr.reinterpret(lengthSegment.get(JAVA_LONG, 0)).toArray(JAVA_BYTE);
+                byte[] bytes = nativePtr.reinterpret(lengthSegment.get(JAVA_LONG, 0)).toArray(JAVA_BYTE);
                 JpdfiumH.jpdfium_free_buffer(nativePtr);
-                return result;
+                return bytes;
             }
         });
+        // The N-up rebuild creates a fresh document, so the source's
+        // /EmbeddedFiles name tree is lost unless it is carried over onto
+        // the result (see PdfAttachments.copyMissingAttachments).
+        try (PdfDocument rebuilt = PdfDocument.open(result)) {
+            int copied = PdfAttachments.copyMissingAttachments(
+                    sourceDocSegment, rebuilt.rawHandle());
+            return copied > 0 ? rebuilt.saveBytes() : result;
+        }
     }
 
 }
