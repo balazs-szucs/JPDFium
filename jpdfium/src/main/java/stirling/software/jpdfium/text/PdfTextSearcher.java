@@ -44,16 +44,41 @@ public final class PdfTextSearcher {
     /**
      * Search for text on a specific page.
      *
+     * <p>The searchable page text is retained on the document under its
+     * content generation, so repeated searches (for any query, case
+     * included) scan the cached text instead of re-extracting the page for
+     * every query. Any mutation of the document moves the generation and
+     * the next search rebuilds the cached text. Matching is
+     * case-insensitive substring search with the same hit positions the
+     * native find reports. An empty query matches nothing.
+     *
      * @param doc       open PDF document
      * @param pageIndex zero-based page index
      * @param query     text to search for
      * @return list of matches on this page
      */
     public static List<SearchMatch> searchPage(PdfDocument doc, int pageIndex, String query) {
-        try (PdfPage page = doc.page(pageIndex)) {
-            String json = page.findTextJson(query);
-            return parseMatchesJson(json, pageIndex);
+        if (query == null) throw new NullPointerException("query must not be null");
+        long epoch = doc.searchCacheEpoch();
+        if (query.isEmpty()) return new ArrayList<>();
+        SearchablePageText cached = doc.cachedSearchablePageText(pageIndex, epoch);
+        if (cached == null) {
+            try (PdfPage page = doc.page(pageIndex)) {
+                try {
+                    cached = SearchablePageText.fromPage(page);
+                } catch (RuntimeException e) {
+                    // Structured character extraction is unavailable in this
+                    // runtime: keep the native find behaviour.
+                    return parseMatchesJson(page.findTextJson(query), pageIndex);
+                }
+            }
+            doc.cacheSearchablePageText(pageIndex, epoch, cached);
         }
+        List<SearchMatch> matches = new ArrayList<>();
+        for (int[] hit : cached.findPositions(query)) {
+            matches.add(new SearchMatch(pageIndex, hit[0], hit[1]));
+        }
+        return matches;
     }
 
     /**

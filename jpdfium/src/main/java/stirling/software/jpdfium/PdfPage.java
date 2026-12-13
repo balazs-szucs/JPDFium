@@ -31,6 +31,7 @@ import stirling.software.jpdfium.panama.PdfiumBuffers;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.TextPageBindings;
+import stirling.software.jpdfium.text.SearchablePageText;
 import stirling.software.jpdfium.transform.PdfPageBoxes;
 
 import java.awt.image.BufferedImage;
@@ -848,10 +849,37 @@ public final class PdfPage implements AutoCloseable {
         return JpdfiumLib.textGetCharPositions(handle);
     }
 
-    /** Returns matching character positions as JSON for the given query string. */
+    /**
+     * Returns matching character positions as JSON for the given query string.
+     *
+     * <p>Matching is case-insensitive, as the native find is, and runs against
+     * a searchable copy of the page text retained on the owning document, so
+     * repeated finds on the same page (through any page handle) do not
+     * re-extract the page. Any mutation of the owning document moves its
+     * content generation and the next find rebuilds the searchable text and
+     * searches afresh. An empty query matches nothing.
+     *
+     * @param query text to find
+     * @return JSON array of {@code {"start":N,"len":M}} match objects in
+     *         text-page character indexes, exactly as the native find formats it
+     */
     public String findTextJson(String query) {
         ensureOpen();
-        return JpdfiumLib.textFind(handle, query);
+        if (query == null) throw new NullPointerException("query must not be null");
+        if (query.isEmpty()) return "[]";
+        long epoch = ownerDoc.searchCacheEpoch();
+        SearchablePageText cached = ownerDoc.cachedSearchablePageText(pageIndex, epoch);
+        if (cached == null) {
+            try {
+                cached = SearchablePageText.fromPage(this);
+            } catch (RuntimeException e) {
+                // Structured character extraction is unavailable in this
+                // runtime (for example a stub bridge): keep the native find.
+                return JpdfiumLib.textFind(handle, query);
+            }
+            ownerDoc.cacheSearchablePageText(pageIndex, epoch, cached);
+        }
+        return cached.findJson(query);
     }
 
     public void redactRegion(Rect rect, int argbColor) {
@@ -1473,7 +1501,16 @@ public final class PdfPage implements AutoCloseable {
      */
     public int applyRedaction(int annotIndex) {
         ensureOpen();
-        return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        try {
+            return EmbedPdfAnnotations.applyRedactionWithCount(rawPageSegment, annotIndex);
+        } finally {
+            // Applying permanently removes page content, and earlier marks stay
+            // applied if a later step fails, so the content generation (and
+            // with it every text cache) must move even on failure; otherwise
+            // retained searchable text would still describe the
+            // pre-redaction page.
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
@@ -1483,7 +1520,13 @@ public final class PdfPage implements AutoCloseable {
      */
     public boolean applyRedactions() {
         ensureOpen();
-        return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        try {
+            return EmbedPdfAnnotations.applyAllRedactions(rawPageSegment);
+        } finally {
+            // See applyRedaction: content is permanently removed (possibly
+            // partially, if a later mark fails), so the generation must move.
+            ownerDoc.markContentModified();
+        }
     }
 
     /**
