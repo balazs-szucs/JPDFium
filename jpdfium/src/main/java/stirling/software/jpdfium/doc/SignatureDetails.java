@@ -1,5 +1,7 @@
 package stirling.software.jpdfium.doc;
 
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.Optional;
 
 /**
@@ -10,7 +12,7 @@ import java.util.Optional;
  * @param index               0-based signature field index
  * @param fieldName           fully qualified field name
  * @param signed              whether the field carries a /V dictionary with /Contents
- * @param kind                0 = signature, 1 = document timestamp
+ * @param kind                {@link #KIND_SIGNATURE} or {@link #KIND_DOC_TIMESTAMP}
  * @param coverage            0 = whole revision, 1 = partial, 2 = malformed
  * @param revisionIndex       revision the signature seals, -1 unless coverage is whole
  * @param byteRange           the four /ByteRange integers, or null when absent
@@ -23,7 +25,7 @@ import java.util.Optional;
  * @param reason              /Reason text
  * @param location            /Location text
  * @param contactInfo         /ContactInfo text
- * @param signingTime         /M text
+ * @param signingTime         /M text (see {@link #signingTimeOffsetDateTime()})
  * @param contentsLength      DER length of /Contents
  */
 public record SignatureDetails(
@@ -45,6 +47,20 @@ public record SignatureDetails(
         String contactInfo,
         String signingTime,
         long contentsLength) {
+
+    /** /Type /Sig, or no /Type. */
+    public static final int KIND_SIGNATURE = 0;
+    /** /Type /DocTimeStamp: an RFC 3161 timestamp token sealing the revision. */
+    public static final int KIND_DOC_TIMESTAMP = 1;
+
+    /** /SubFilter of a document timestamp token. */
+    public static final String SUBFILTER_ETSI_RFC3161 = "ETSI.RFC3161";
+    /** /SubFilter of a PAdES (CAdES) signature. */
+    public static final String SUBFILTER_ETSI_CADES_DETACHED = "ETSI.CAdES.detached";
+    /** /SubFilter of a detached PKCS#7 signature. */
+    public static final String SUBFILTER_ADBE_PKCS7_DETACHED = "adbe.pkcs7.detached";
+    /** /SubFilter of a PKCS#7 signature over the SHA-1 digest only. */
+    public static final String SUBFILTER_ADBE_PKCS7_SHA1 = "adbe.pkcs7.sha1";
 
     /** /ByteRange coverage is a whole revision prefix. */
     public static final int COVERAGE_WHOLE_REVISION = 0;
@@ -76,5 +92,32 @@ public record SignatureDetails(
     /** /M signing time as an Optional. */
     public Optional<String> signingTimeOpt() {
         return signingTime == null || signingTime.isEmpty() ? Optional.empty() : Optional.of(signingTime);
+    }
+
+    /**
+     * Whether this entry is a document timestamp (an RFC 3161 token) rather
+     * than a signature: its /Type is /DocTimeStamp, or its /SubFilter is
+     * {@link #SUBFILTER_ETSI_RFC3161} (the token type by definition).
+     */
+    public boolean isDocumentTimestamp() {
+        return kind == KIND_DOC_TIMESTAMP || SUBFILTER_ETSI_RFC3161.equals(subFilter);
+    }
+
+    /**
+     * The /M signing time with its written zone applied. Empty when /M is
+     * absent, garbled, or carries no zone (a zoneless /M is local time; see
+     * {@link #signingTimeLocalDateTime()}).
+     */
+    public Optional<OffsetDateTime> signingTimeOffsetDateTime() {
+        return PdfDateParser.toOffsetDateTime(signingTime);
+    }
+
+    /**
+     * The wall-clock fields of /M exactly as written, with the specification
+     * defaults for fields the text omitted (a truncated {@code D:2026} reads
+     * as 2026-01-01 midnight). Empty when /M is absent or garbled.
+     */
+    public Optional<LocalDateTime> signingTimeLocalDateTime() {
+        return PdfDateParser.toLocalDateTime(signingTime);
     }
 }

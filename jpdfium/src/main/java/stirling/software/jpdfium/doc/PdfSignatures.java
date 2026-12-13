@@ -8,6 +8,7 @@ import stirling.software.jpdfium.util.NativeJsonParser;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -139,6 +140,36 @@ public final class PdfSignatures {
         }
     }
 
+    /**
+     * /M comes back from PDFium as a byte string, but it is a PDF text string:
+     * most writers emit ASCII, some emit UTF-16BE/LE (with a BOM, or bare).
+     * Decoding those bytes straight as UTF-8 yields interleaved NULs, so
+     * decode a UTF-16 shape as UTF-16 and everything else as UTF-8.
+     */
+    private static String decodePdfText(byte[] bytes) {
+        if (bytes.length >= 2) {
+            boolean beBom = (bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF;
+            boolean leBom = (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE;
+            if (beBom) return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE);
+            if (leBom) return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE);
+            if (bytes.length % 2 == 0 && nulPadded(bytes, 1)) {
+                return new String(bytes, StandardCharsets.UTF_16BE);
+            }
+            if (nulPadded(bytes, 0)) {
+                return new String(bytes, StandardCharsets.UTF_16LE);
+            }
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /** Whether every byte at the given parity is NUL (a bare UTF-16 date string). */
+    private static boolean nulPadded(byte[] bytes, int parity) {
+        for (int i = parity; i < bytes.length; i += 2) {
+            if (bytes[i] != 0) return false;
+        }
+        return true;
+    }
+
     private static Optional<String> getTime(MemorySegment signatureSegment) {
         try (Arena arena = Arena.ofConfined()) {
             long needed;
@@ -156,7 +187,8 @@ public final class PdfSignatures {
             } catch (Throwable t) {
                 throw new JPDFiumException(t);
             }
-            return Optional.of(FfmHelper.fromByteString(bufferSegment, needed));
+            byte[] bytes = bufferSegment.asSlice(0, needed - 1).toArray(ValueLayout.JAVA_BYTE);
+            return Optional.of(decodePdfText(bytes));
         }
     }
 
