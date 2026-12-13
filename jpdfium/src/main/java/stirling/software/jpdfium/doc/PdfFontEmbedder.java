@@ -49,8 +49,11 @@ import stirling.software.jpdfium.panama.QpdfLib;
  * full name in the bundled fallback set and then the given font directories (the system ones
  * when none are given, indexed once per list), falls back to a metric-compatible substitute for
  * the standard 14 and their Microsoft equivalents, and never picks a font whose {@code fsType}
- * forbids embedding. Its result lists the fonts embedded, those still missing, and one
- * {@link FontStatus} per requested name with the selected source and {@code fsType}.
+ * forbids embedding. A serif or monospace family identified by name alone (for example Georgia
+ * or Consolas) resolves to the bundled generic serif/mono face of the requested style; sans
+ * families without a metric match stay unresolved. Its result lists the fonts embedded, those
+ * still missing, and one {@link FontStatus} per requested name with the selected source and
+ * {@code fsType}.
  *
  * CID fonts and legacy non-ASCII font names without {@code /ToUnicode} are reported instead
  * of substituted because their original code-to-glyph mapping cannot be preserved. A styled
@@ -548,7 +551,65 @@ public final class PdfFontEmbedder {
                 }
             }
         }
+        // Generic-class fallback for serif/mono families with no metric-compatible group
+        // (e.g. Georgia, Consolas): the name alone identifies the class, so substitute the
+        // bundled generic face of the requested style. Sans families get no such fallback --
+        // variants like Arial Narrow or Verdana-Bold stay unresolved rather than silently
+        // becoming a different-width sans -- and a missing style face stays unresolved
+        // instead of using the regular face.
+        String generic = genericFamily(key);
+        if (generic != null) {
+            String style = styleSuffix(key);
+            if (style != null) {
+                Face candidate = index.get(generic + style);
+                if (candidate != null && (!embeddableOnly || candidate.embeddable())) {
+                    return candidate;
+                }
+            }
+        }
         return null;
+    }
+
+    /**
+     * Bundled generic family a name belongs to by family-name knowledge alone, or null when the
+     * name identifies no serif/mono class. Mono wins over serif, matching the classification
+     * order used for missing-font fallbacks elsewhere.
+     */
+    private static String genericFamily(String key) {
+        if (key.contains("mono") || key.contains("courier") || key.contains("consol")
+                || key.contains("code") || key.contains("typewriter")
+                || key.contains("menlo") || key.contains("monaco") || key.startsWith("hack")) {
+            return "liberationmono";
+        }
+        if (key.contains("times") || key.contains("roman")
+                || key.contains("serif") && !key.contains("sans")
+                || key.contains("georgia") || key.contains("cambria") || key.contains("garamond")
+                || key.startsWith("book") || key.contains("palatino") || key.contains("century")
+                || key.contains("minion") || key.contains("baskerville") || key.contains("caslon")
+                || key.contains("mincho") || key.contains("song") || key.contains("constantia")
+                || key.contains("playfair") || key.contains("merriweather") || key.contains("lora")
+                || key.contains("crimson") || key.contains("alegreya") || key.contains("spectral")
+                || key.contains("bitter") || key.contains("vollkorn") || key.contains("simsun")
+                || key.contains("slab")) {
+            return "liberationserif";
+        }
+        return null;
+    }
+
+    /** Non-empty {@link #STYLES} suffixes, longest first so {@code bolditalic} beats {@code bold}. */
+    private static final String[] STYLE_SUFFIXES = STYLES.keySet().stream()
+            .filter(suffix -> !suffix.isEmpty())
+            .sorted((a, b) -> Integer.compare(b.length(), a.length()))
+            .toArray(String[]::new);
+
+    /** Style suffix of {@code key} mapped through {@link #STYLES}, longest match first. */
+    private static String styleSuffix(String key) {
+        for (String suffix : STYLE_SUFFIXES) {
+            if (key.endsWith(suffix)) {
+                return STYLES.get(suffix);
+            }
+        }
+        return "";
     }
 
     /** All groups whose family prefix has the longest match for {@code key}. */

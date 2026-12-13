@@ -1121,6 +1121,25 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    void genericSerifAndMonoFamiliesResolveByName(@TempDir Path empty) {
+        // No metric group covers these families; the name alone identifies the generic class.
+        assertTrue(PdfFontEmbedder.diagnose("Georgia", empty).source()
+                .endsWith("LiberationSerif-Regular.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("Georgia-Bold", empty).source()
+                .endsWith("LiberationSerif-Bold.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("Garamond-Italic", empty).source()
+                .endsWith("LiberationSerif-Italic.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("PlayfairDisplay", empty).source()
+                .endsWith("LiberationSerif-Regular.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("Consolas", empty).source()
+                .endsWith("LiberationMono-Regular.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("Menlo-BoldItalic", empty).source()
+                .endsWith("LiberationMono-BoldItalic.ttf.xz"));
+        assertTrue(PdfFontEmbedder.diagnose("ABCDEF+SourceCodePro-Regular", empty).source()
+                .endsWith("LiberationMono-Regular.ttf.xz"));
+    }
+
+    @Test
     void normalizedKeysKeepResolverSemantics() {
         assertEquals("helvetica", PdfFontEmbedder.key("Helvetica"));
         assertEquals("helvetica", PdfFontEmbedder.key("/Helvetica"));
