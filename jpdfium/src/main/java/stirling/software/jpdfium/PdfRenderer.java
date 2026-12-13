@@ -3,7 +3,6 @@ package stirling.software.jpdfium;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.ColorType;
 import stirling.software.jpdfium.model.ImageFormat;
-import stirling.software.jpdfium.model.PageSize;
 
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -223,16 +222,16 @@ public final class PdfRenderer {
         if (count == 0) {
             throw new IllegalArgumentException("Document contains no pages");
         }
+        // Size the canvas from the pages as actually rendered, not from a
+        // re-derived round(points * dpi / 72): the native raster floors the
+        // scaled page size, so rounding here left a stray white row/column
+        // (and off-centre pages) on fractional-size pages such as A4.
+        List<BufferedImage> pages = renderImages(dpi, colorType);
         int maxW = 0;
         long totalH = 0;
-        for (int i = 0; i < count; i++) {
-            try (PdfPage p = document.page(i)) {
-                PageSize sz = p.size();
-                int w = Math.max(1, Math.round(sz.width() * dpi / 72.0f));
-                int h = Math.max(1, Math.round(sz.height() * dpi / 72.0f));
-                maxW = Math.max(maxW, w);
-                totalH += h;
-            }
+        for (BufferedImage pageImg : pages) {
+            maxW = Math.max(maxW, pageImg.getWidth());
+            totalH += pageImg.getHeight();
         }
         // Same budget as single-page renders; fail loudly instead of OOM in allocation.
         long maxPixels = JpdfiumLib.maxRenderPixels();
@@ -259,8 +258,7 @@ public final class PdfRenderer {
                 g.fillRect(0, 0, maxW, totalHeight);
             }
             int currentY = 0;
-            for (int i = 0; i < count; i++) {
-                BufferedImage pageImg = renderImageWithDPI(i, dpi, colorType);
+            for (BufferedImage pageImg : pages) {
                 int x = (maxW - pageImg.getWidth()) / 2;
                 g.drawImage(pageImg, x, currentY, null);
                 currentY += pageImg.getHeight();

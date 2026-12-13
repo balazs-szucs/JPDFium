@@ -80,11 +80,14 @@ public final class RenderOptions {
     }
 
     RenderedPageView renderView(MemorySegment rawPage, float pageWidth, float pageHeight) {
-        int w = Math.round(pageWidth * dpi / POINTS_PER_INCH);
-        int h = Math.round(pageHeight * dpi / POINTS_PER_INCH);
-        if (w <= 0 || h <= 0) {
+        // Match PdfPage's native raster size, which floors the scaled page
+        // dimensions (see PdfFormRenderer.renderPage). Rounding here made
+        // this API disagree by a pixel on fractional-size pages such as A4.
+        if (pageWidth <= 0 || pageHeight <= 0 || dpi <= 0) {
             return emptyView();
         }
+        int w = Math.max(1, (int) Math.floor((double) pageWidth * dpi / POINTS_PER_INCH));
+        int h = Math.max(1, (int) Math.floor((double) pageHeight * dpi / POINTS_PER_INCH));
         try {
             MemorySegment bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(w, h, 1);
             if (bitmap.equals(MemorySegment.NULL)) {

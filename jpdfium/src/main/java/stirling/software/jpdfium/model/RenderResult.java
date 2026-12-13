@@ -7,6 +7,11 @@ import java.awt.Graphics2D;
 
 public record RenderResult(int width, int height, byte[] rgba) {
 
+    /** Rec.601 luma with nearest-integer rounding (the bare shift truncated, biasing every gray value down by up to one). */
+    private static int luminance(int r, int g, int b) {
+        return (r * 77 + g * 150 + b * 29 + 128) >> 8;
+    }
+
     /**
      * Converts the RGBA bytes into a {@link BufferedImage} of type {@link BufferedImage#TYPE_INT_ARGB}.
      *
@@ -73,7 +78,7 @@ public record RenderResult(int width, int height, byte[] rgba) {
                 int r = rgba[off] & 0xFF;
                 int g = rgba[off + 1] & 0xFF;
                 int b = rgba[off + 2] & 0xFF;
-                grayPixels[i] = (byte) ((r * 77 + g * 150 + b * 29) >> 8);
+                grayPixels[i] = (byte) luminance(r, g, b);
             }
             return grayImg;
         }
@@ -89,7 +94,7 @@ public record RenderResult(int width, int height, byte[] rgba) {
                     int r = rgba[off] & 0xFF;
                     int g = rgba[off + 1] & 0xFF;
                     int b = rgba[off + 2] & 0xFF;
-                    int lum = (r * 77 + g * 150 + b * 29) >> 8;
+                    int lum = luminance(r, g, b);
                     if (lum > 128) {
                         binData[lineOff + (x >> 3)] |= (byte) (0x80 >> (x & 7));
                     }
@@ -152,15 +157,16 @@ public record RenderResult(int width, int height, byte[] rgba) {
                     g = 255;
                     b = 255;
                 } else if (a != 255) {
-                    r = (r * a + 255 * (255 - a)) / 255;
-                    g = (g * a + 255 * (255 - a)) / 255;
-                    b = (b * a + 255 * (255 - a)) / 255;
+                    // Composite over white with nearest-integer rounding.
+                    r = (r * a + 255 * (255 - a) + 127) / 255;
+                    g = (g * a + 255 * (255 - a) + 127) / 255;
+                    b = (b * a + 255 * (255 - a) + 127) / 255;
                 }
                 a = 255;
             }
 
             if (isGray) {
-                int gray = (r * 77 + g * 150 + b * 29) >> 8;
+                int gray = luminance(r, g, b);
                 if (colorType == ColorType.BINARY) {
                     gray = gray > 128 ? 255 : 0;
                 }
