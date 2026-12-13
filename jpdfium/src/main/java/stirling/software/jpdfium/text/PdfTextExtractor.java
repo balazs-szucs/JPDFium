@@ -363,12 +363,28 @@ public final class PdfTextExtractor {
         return new TextLine(words, minX, minY, maxX - minX, maxY - minY);
     }
 
+    /**
+     * Gap (in em) below which a PDFium-inserted synthetic newline between two
+     * glyph boxes on the same line is not a word break. Tatechuyoko digits
+     * emitted as separate text objects get a synthetic CR/LF pair between
+     * them although the ink gap is a fraction of an em; a genuine break
+     * (next fragment a word-width away) stays a break.
+     */
+    private static final float SYNTHETIC_NEWLINE_WORD_GAP_EM = 0.2f;
+
     private static List<TextWord> buildWords(List<TextChar> lineChars) {
         List<TextWord> words = new ArrayList<>();
         List<TextChar> currentWord = new ArrayList<>();
 
-        for (TextChar textChar : lineChars) {
-            if (textChar.isWhitespace() || textChar.isNewline()) {
+        for (int i = 0; i < lineChars.size(); i++) {
+            TextChar textChar = lineChars.get(i);
+            if (isSyntheticNewline(textChar)) {
+                if (!currentWord.isEmpty()
+                        && syntheticNewlineIsWordBreak(currentWord.getLast(), lineChars, i)) {
+                    words.add(buildWord(currentWord));
+                    currentWord = new ArrayList<>();
+                }
+            } else if (textChar.isWhitespace() || textChar.isNewline()) {
                 if (!currentWord.isEmpty()) {
                     words.add(buildWord(currentWord));
                     currentWord = new ArrayList<>();
@@ -383,6 +399,49 @@ public final class PdfTextExtractor {
         }
 
         return words;
+    }
+
+    /**
+     * PDFium inserts zero-size CR/LF (and LS/PS) records between text objects
+     * ({@code jpdfium_text_get_chars_packed}); they carry no glyph box. Real
+     * whitespace glyphs report a non-zero box. Synthetic <em>spaces</em> are
+     * deliberately not treated this way: they are how PDFium marks word and
+     * fragment gaps, so they keep splitting words.
+     */
+    private static boolean isSyntheticNewline(TextChar textChar) {
+        if (textChar.width() != 0f || textChar.height() != 0f) return false;
+        int unicode = textChar.unicode();
+        return unicode == '\r' || unicode == '\n' || unicode == 0x2028 || unicode == 0x2029;
+    }
+
+    private static boolean syntheticNewlineIsWordBreak(
+            TextChar prev, List<TextChar> lineChars, int separatorIndex) {
+        TextChar next = null;
+        for (int j = separatorIndex + 1; j < lineChars.size(); j++) {
+            TextChar candidate = lineChars.get(j);
+            if (candidate.width() == 0f && candidate.height() == 0f) continue;
+            next = candidate;
+            break;
+        }
+        if (next == null || next.isWhitespace() || next.isNewline()) return true;
+
+        float prevCx = prev.x() + prev.width() / 2f;
+        float prevCy = prev.y() + prev.height() / 2f;
+        float nextCx = next.x() + next.width() / 2f;
+        float nextCy = next.y() + next.height() / 2f;
+        float gap;
+        if (Math.abs(nextCx - prevCx) >= Math.abs(nextCy - prevCy)) {
+            gap = nextCx >= prevCx
+                    ? next.x() - (prev.x() + prev.width())
+                    : prev.x() - (next.x() + next.width());
+        } else {
+            gap = nextCy >= prevCy
+                    ? next.y() - (prev.y() + prev.height())
+                    : prev.y() - (next.y() + next.height());
+        }
+        float ref = Math.max(prev.fontSize(), next.fontSize());
+        if (ref <= 0f) ref = Math.max(prev.height(), next.height());
+        return gap >= SYNTHETIC_NEWLINE_WORD_GAP_EM * ref;
     }
 
     private static TextWord buildWord(List<TextChar> wordChars) {
