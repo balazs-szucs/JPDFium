@@ -57,6 +57,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -117,6 +118,32 @@ public final class PdfDocument implements AutoCloseable {
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
 
+    /** Upper bound on total /Contents bytes retained by the signature enumeration cache. */
+    private static final long MAX_CACHED_SIGNATURE_BYTES = 32L * 1024 * 1024;
+
+    /**
+     * Canonical signature enumeration snapshot for {@link #signatures()} and
+     * {@link #signatureCount()}, stamped with the structure epoch, content
+     * generation and raw segment it was read from. Published as one volatile
+     * holder so stamp and snapshot are never torn. {@code signatures} is null
+     * for a count-only snapshot (populated by {@link #signatureCount()} when
+     * no listing was requested yet). The snapshot is never handed out
+     * directly: callers receive fresh {@link Signature} records with copied
+     * contents arrays, so mutating a returned array cannot poison it.
+     *
+     * <p>Only enumeration is cached. Verification-oriented APIs
+     * ({@link #signatureDetails(int)}, {@link #signatureDigest(int, int)},
+     * {@link #signatureRevisionCount()}) are deliberately not served from
+     * this snapshot: they re-derive ByteRange coverage, the revision chain
+     * and the digest over the live document bytes on every call natively, so
+     * a trust verdict can never be served stale. {@link PdfSignatures}
+     * static reads likewise always query natively.
+     */
+    private volatile CachedSignatures cachedSignatures;
+
+    private record CachedSignatures(int epoch, int generation, MemorySegment rawSegment,
+                                    List<Signature> signatures, int count) {}
+
     PdfDocument(long handle) {
         this(handle, null);
     }
@@ -154,6 +181,7 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        cachedSignatures = null;
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -178,6 +206,7 @@ public final class PdfDocument implements AutoCloseable {
     /** Records a content mutation so retained open-time bytes are not reused. */
     public void markContentModified() {
         contentGeneration.incrementAndGet();
+        cachedSignatures = null;
         contentModified = true;
     }
 
@@ -1673,23 +1702,112 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Get all digital signatures in the document.
+     *
+     * <p>The enumeration is read from the native document once per document
+     * state and then served from a generation-stamped snapshot: a fresh
+     * listing costs a signature-object call plus five two-call field reads
+     * per signature (SubFilter, Reason, time, Contents, DocMDP permission),
+     * so repeated enumeration dominated callers that poll signature info.
+     * Every call still returns fresh {@link Signature} records with copied
+     * contents arrays in an unmodifiable list, so mutating what a caller
+     * receives cannot poison later calls; repeat polls at the same
+     * generation skip the native reads entirely.
+     *
+     * <p>Invalidation follows the document mutation counters: any
+     * {@link #markContentModified()}/{@link #refreshRawHandle()} bump (which
+     * every typed edit, signing-capable reload, page edit and
+     * {@link #rawHandle()}/{@link #nativeHandle()} escape performs) and
+     * {@link #close()} drop the snapshot, so the next call rebuilds it from
+     * the live document. Snapshots whose total /Contents bytes exceed
+     * {@value #MAX_CACHED_SIGNATURE_BYTES} are returned but not retained.
+     * Writing through {@link #rawHandleForRead()} is a documented misuse
+     * whose effects JPDFium cannot see; use {@code PdfSignatures.list(...)}
+     * directly for an always-fresh native read.
+     *
+     * <p>This caches enumeration only, never a trust verdict:
+     * {@link #signatureDetails(int)} and {@link #signatureDigest(int, int)}
+     * always re-derive coverage, revision chain and digest natively.
      */
     public List<Signature> signatures() {
-        return PdfSignatures.list(rawHandleForRead());
+        MemorySegment raw = rawHandleForRead();
+        int epoch = structureEpoch.get();
+        int generation = contentGeneration.get();
+        CachedSignatures snap = cachedSignatures;
+        if (snap != null && snap.signatures() != null && snap.epoch() == epoch
+                && snap.generation() == generation && snap.rawSegment() == raw) {
+            return defensiveSignatureCopies(snap.signatures());
+        }
+        List<Signature> fresh = PdfSignatures.list(raw);
+        long totalBytes = 0;
+        for (Signature signature : fresh) {
+            totalBytes += signature.contents() == null ? 0 : signature.contents().length;
+            if (totalBytes > MAX_CACHED_SIGNATURE_BYTES) break;
+        }
+        if (totalBytes <= MAX_CACHED_SIGNATURE_BYTES) {
+            // Publish only if no mutation/reload raced the native read; a lost
+            // race still returns the list just built, it is simply not cached.
+            List<Signature> canonical = fresh.isEmpty()
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(fresh));
+            if (!closed.get() && structureEpoch.get() == epoch
+                    && contentGeneration.get() == generation && rawDocSegment == raw) {
+                cachedSignatures = new CachedSignatures(epoch, generation, raw, canonical, canonical.size());
+            }
+            return defensiveSignatureCopies(canonical);
+        }
+        return fresh;
     }
 
-    /** Number of digital signatures PDFium finds, without reading their details. */
+    /** Fresh records with copied contents arrays; the input is never handed out. */
+    private static List<Signature> defensiveSignatureCopies(List<Signature> source) {
+        if (source.isEmpty()) return List.of();
+        List<Signature> copies = new ArrayList<>(source.size());
+        for (Signature signature : source) {
+            byte[] contents = signature.contents();
+            copies.add(new Signature(
+                    signature.index(),
+                    signature.subFilter(),
+                    signature.reason(),
+                    signature.signingTime(),
+                    contents == null ? new byte[0] : contents.clone(),
+                    signature.permission()));
+        }
+        return Collections.unmodifiableList(copies);
+    }
+
+    /**
+     * Number of digital signatures PDFium finds, without reading their details.
+     * Served from the same generation-stamped enumeration snapshot as
+     * {@link #signatures()}; a cold call only reads the native count and
+     * records it without listing the signatures.
+     */
     public int signatureCount() {
         MemorySegment raw = rawHandleForRead();
         if (raw == null || raw.equals(MemorySegment.NULL)) {
             return 0;
         }
-        return PdfSignatures.count(raw);
+        int epoch = structureEpoch.get();
+        int generation = contentGeneration.get();
+        CachedSignatures snap = cachedSignatures;
+        if (snap != null && snap.epoch() == epoch && snap.generation() == generation
+                && snap.rawSegment() == raw) {
+            return snap.count();
+        }
+        int count = PdfSignatures.count(raw);
+        if (!closed.get() && structureEpoch.get() == epoch
+                && contentGeneration.get() == generation && rawDocSegment == raw) {
+            cachedSignatures = new CachedSignatures(epoch, generation, raw, null, count);
+        }
+        return count;
     }
 
     /**
      * Verification-oriented details for one signature field: /ByteRange coverage,
      * the revision it seals, DocMDP permission and the signing strings.
+     *
+     * <p>Not cached: the native bridge re-loads the signature model and
+     * re-derives coverage and revision-chain validity on every call, so the
+     * reported verdict always reflects the live document state.
      *
      * @param index 0-based signature field index
      */
@@ -1700,6 +1818,10 @@ public final class PdfDocument implements AutoCloseable {
 
     /**
      * Digest of the signature's /ByteRange over the document's own bytes.
+     *
+     * <p>Not cached: the digest is verification material computed over the
+     * live bytes on every call, so an intervening edit can never leave a
+     * stale digest in front of a caller.
      *
      * @param index     0-based signature field index
      * @param algorithm 0=SHA1, 1=SHA256, 2=SHA384, 3=SHA512
@@ -1821,6 +1943,7 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        cachedSignatures = null;
         try {
             JpdfiumLib.docClose(handle);
         } finally {
