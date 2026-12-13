@@ -1,0 +1,12 @@
+# FD565 kern reconstruction trio: DejaVu Serif (jpdfium/src/test/resources/fonts/DejaVuSerif.ttf)
+# Columns: text<TAB>kerned-width-pt<TAB>stripped-width-pt at 12pt via FontLib.shapeText.
+# "stripped" removes the kern table and renames the GPOS kern feature tag away; widths were measured with
+# HarfBuzz at units-per-em scale (2048) and converted: pt = units * 12 / 2048.
+# AVAToTy	53.01	56.01
+# WaY To AVA	72.879	76.266
+# Techo Yoyo	67.77	69.744
+# Hello 123	59.186	59.186
+AVAToTy	53.01	56.01
+WaY To AVA	72.879	76.266
+Techo Yoyo	67.77	69.744
+Hello 123	59.186	59.186
