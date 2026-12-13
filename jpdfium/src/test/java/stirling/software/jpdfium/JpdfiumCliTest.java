@@ -383,6 +383,18 @@ class JpdfiumCliTest {
     }
 
     @Test
+    void checkAccessibilityReportsSignalsAndStrictGates() throws Exception {
+        // Synth trio fixture: tagged, Title + element Lang present, no outline,
+        // one Figure without Alt, non-embedded Helvetica.
+        Path pdf = fixture("/synth/a11y-check/input.pdf");
+        assertOk("check-accessibility", pdf.toString());
+        assertOk("--check-accessibility", pdf.toString());
+        assertEquals(1, JpdfiumCli.run(new String[] {
+                "check-accessibility", pdf.toString(), "--strict"}),
+                "--strict must exit 1 when findings exist");
+    }
+
+    @Test
     void benchMeasuresThroughput() throws Exception {
         Path pdf = fixture("/pdfs/general/basic-text.pdf");
         assertOk("bench", pdf.toString(), "--dpi", "72", "--iterations", "2");

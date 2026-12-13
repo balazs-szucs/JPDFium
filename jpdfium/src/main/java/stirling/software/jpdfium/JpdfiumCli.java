@@ -6,6 +6,7 @@ import stirling.software.jpdfium.doc.CompressOptions;
 import stirling.software.jpdfium.doc.CompressPreset;
 import stirling.software.jpdfium.doc.MetadataTag;
 import stirling.software.jpdfium.doc.NUpLayout;
+import stirling.software.jpdfium.doc.PdfAccessibilityChecker;
 import stirling.software.jpdfium.doc.PdfAutoCrop;
 import stirling.software.jpdfium.doc.PdfBackground;
 import stirling.software.jpdfium.doc.PdfColorConverter;
@@ -258,6 +259,9 @@ public final class JpdfiumCli {
                 "Print JPDFium version, binary size, platform and runtime details", JpdfiumCli::opVersion));
         ops.put("bench", new Operation("bench <input.pdf> [--dpi N] [--iterations N]",
                 "Benchmark PDF parsing, rendering, text extraction and memory throughput", JpdfiumCli::opBench));
+        ops.put("check-accessibility", new Operation("check-accessibility <input.pdf> [--strict]",
+                "Report accessibility signals (heuristic triage only, not PDF/UA conformance)",
+                JpdfiumCli::opCheckAccessibility));
         return Map.copyOf(ops);
     }
 
@@ -267,6 +271,9 @@ public final class JpdfiumCli {
             return 2;
         }
         String opName = args[0];
+        if ("--check-accessibility".equals(opName)) {
+            opName = "check-accessibility";
+        }
         if ("help".equals(opName) || "--help".equals(opName) || "-h".equals(opName)) {
             printHelp();
             return 0;
@@ -337,7 +344,7 @@ public final class JpdfiumCli {
             "cols", "rows", "pages-per", "dpi", "page", "iterations");
 
     private static final Set<String> BOOLEAN_FLAGS = Set.of(
-            "remove", "force", "quiet", "verbose", "perf", "time");
+            "remove", "force", "quiet", "verbose", "perf", "time", "strict");
 
 
     private static int transform(Args a, String verb, DocOp op) throws Exception {
@@ -739,6 +746,17 @@ public final class JpdfiumCli {
             }
         }
         return 0;
+    }
+
+    private static int opCheckAccessibility(Args a) throws Exception {
+        Path in = Path.of(a.positional(0));
+        PdfAccessibilityChecker.Report report;
+        try (PdfDocument doc = PdfDocument.open(in)) {
+            report = PdfAccessibilityChecker.check(doc);
+        }
+        System.out.print(report.toText());
+        // Default: findings are data (exit 0). --strict gates on findings.
+        return (a.has("strict") && report.hasFindings()) ? 1 : 0;
     }
 
     private static int opVersion(Args a) {

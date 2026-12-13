@@ -1,0 +1,13 @@
+Accessibility check (heuristic triage only; not a PDF/UA conformance claim)
+tagged: yes
+title-present: yes
+lang-present: yes (structure-element /Lang; catalog /Lang not exposed)
+outline-present: no (bookmarks: 0)
+structure-tree: present (elements: 5, pages-with-structure: 1/1)
+reading-order: from-structure-tree
+fonts: audit-supported=yes, non-embedded: 1
+alt-text-missing: 1 (of 2 Figure elements)
+findings: 3
+- [OUTLINE_MISSING] document outline (bookmarks) is absent or empty
+- [FONT_NOT_EMBEDDED] font is not embedded: Helvetica
+- [ALT_TEXT_MISSING] page 1: Figure has neither /Alt nor /Title
