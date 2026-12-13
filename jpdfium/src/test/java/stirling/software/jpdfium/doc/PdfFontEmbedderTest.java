@@ -221,6 +221,93 @@ class PdfFontEmbedderTest {
     }
 
     @Test
+    void condensedRequestResolvesToMetricCompatibleNarrowFace(@TempDir Path temp) throws Exception {
+        Path dir = syntheticNarrowDir(temp);
+        assertTrue(PdfFontEmbedder.diagnose("ArialNarrow", dir).source()
+                .endsWith("LiberationSansNarrow.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose("ArialNarrow-Bold", dir).source()
+                .endsWith("LiberationSansNarrow-Bold.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose("ArialNarrow-Italic", dir).source()
+                .endsWith("LiberationSansNarrow-Italic.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose("Helvetica-Condensed", dir).source()
+                .endsWith("LiberationSansNarrow.ttf"));
+        assertTrue(PdfFontEmbedder.diagnose("NimbusSansNarrow", dir).source()
+                .endsWith("LiberationSansNarrow.ttf"));
+        // No width face for these, so they must not fall back to a regular-width face.
+        assertFalse(PdfFontEmbedder.diagnose("Arial-Black", dir).resolved());
+        assertFalse(PdfFontEmbedder.diagnose("Verdana-Bold", dir).resolved());
+        assertFalse(PdfFontEmbedder.diagnose("HelveticaNeue-Light", dir).resolved());
+    }
+
+    @Test
+    void widthCandidateSuffixesStayWithinTheirClass() {
+        assertEquals(List.of("bold"), PdfFontEmbedder.candidateSuffixes("bold"));
+        assertEquals("narrow", PdfFontEmbedder.candidateSuffixes("narrow").getFirst());
+        assertEquals("narrowbold", PdfFontEmbedder.candidateSuffixes("narrowbold").getFirst());
+        assertEquals("condensed", PdfFontEmbedder.candidateSuffixes("condensed").getFirst());
+        assertTrue(PdfFontEmbedder.candidateSuffixes("condensed").contains("narrow"));
+        assertTrue(PdfFontEmbedder.candidateSuffixes("expanded").contains("wide"));
+        assertFalse(PdfFontEmbedder.candidateSuffixes("condensed").contains(""));
+        assertTrue(PdfFontEmbedder.candidateSuffixes("black").isEmpty());
+        assertTrue(PdfFontEmbedder.candidateSuffixes("extracondensed").stream()
+                .noneMatch(s -> s.equals("condensed") || s.equals("narrow")));
+        assertTrue(PdfFontEmbedder.candidateSuffixes("neuelight").isEmpty());
+    }
+
+    /** A directory holding only synthetic Liberation Sans Narrow faces (name table + OS/2 only). */
+    private static Path syntheticNarrowDir(Path temp) throws IOException {
+        Path dir = Files.createDirectories(temp.resolve("narrowfonts"));
+        Files.write(dir.resolve("LiberationSansNarrow.ttf"),
+                syntheticFace("LiberationSansNarrow", "Liberation Sans Narrow"));
+        Files.write(dir.resolve("LiberationSansNarrow-Bold.ttf"),
+                syntheticFace("LiberationSansNarrow-Bold", "Liberation Sans Narrow Bold"));
+        Files.write(dir.resolve("LiberationSansNarrow-Italic.ttf"),
+                syntheticFace("LiberationSansNarrow-Italic", "Liberation Sans Narrow Italic"));
+        return dir;
+    }
+
+    /** Minimal sfnt carrying only an OS/2 table (fsType 0) and name IDs 4 and 6. */
+    private static byte[] syntheticFace(String postScriptName, String fullName) {
+        byte[] os2 = new byte[96];
+        byte[] name = syntheticNameTable(postScriptName, fullName);
+        int header = 12 + 32;
+        int nameOffset = header + ((os2.length + 3) & ~3);
+        ByteBuffer buffer = ByteBuffer.allocate(nameOffset + name.length);
+        buffer.putInt(0x00010000).putShort((short) 2).putShort((short) 32)
+                .putShort((short) 1).putShort((short) 0);
+        syntheticTableDir(buffer, "OS/2", header, os2.length);
+        syntheticTableDir(buffer, "name", nameOffset, name.length);
+        buffer.position(header).put(os2);
+        buffer.position(nameOffset).put(name);
+        return buffer.array();
+    }
+
+    private static void syntheticTableDir(ByteBuffer buffer, String tag, int offset, int length) {
+        buffer.put(tag.getBytes(StandardCharsets.US_ASCII)).putInt(0).putInt(offset).putInt(length);
+    }
+
+    private static byte[] syntheticNameTable(String postScriptName, String fullName) {
+        byte[][] strings = {
+            fullName.getBytes(StandardCharsets.UTF_16BE),
+            postScriptName.getBytes(StandardCharsets.UTF_16BE)
+        };
+        int[] ids = {4, 6};
+        int stringsOffset = 6 + 12 * strings.length;
+        ByteBuffer buffer = ByteBuffer.allocate(
+                stringsOffset + strings[0].length + strings[1].length);
+        buffer.putShort((short) 0).putShort((short) strings.length).putShort((short) stringsOffset);
+        int relative = 0;
+        for (int i = 0; i < strings.length; i++) {
+            buffer.putShort((short) 3).putShort((short) 1).putShort((short) 0x409)
+                    .putShort((short) ids[i]).putShort((short) strings[i].length)
+                    .putShort((short) relative);
+            relative += strings[i].length;
+        }
+        for (byte[] string : strings) buffer.put(string);
+        return buffer.array();
+    }
+
+    @Test
     void replacesAnExistingEmbeddedFontStreamWithExactMatching() throws Exception {
         assumeTrue(PdfFontEmbedder.isAvailable(), "native qpdf font replacement unavailable");
         Path source = Path.of(PdfFontEmbedderTest.class.getResource("/pdfs/general/basic-text.pdf")

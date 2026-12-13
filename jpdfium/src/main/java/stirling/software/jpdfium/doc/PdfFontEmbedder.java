@@ -18,6 +18,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -122,7 +123,8 @@ public final class PdfFontEmbedder {
 
     private static final int TTCF = 0x74746366;
     private static final Pattern TYPE1_NAME = Pattern.compile("/FontName\\s*/(\\S+)");
-    // Suffixes a metric-compatible face covers; Narrow, Black, Light or Neue change the metrics.
+    // Suffixes a metric-compatible face covers; Black, Light or Neue change the metrics.
+    // Width requests are handled by WIDTHS below and still never fall back to the regular face.
     private static final Map<String, String> STYLES = Map.ofEntries(
             Map.entry("", ""), Map.entry("italic", "italic"),
             Map.entry("bold", "bold"), Map.entry("bolditalic", "bolditalic"),
@@ -134,6 +136,23 @@ public final class PdfFontEmbedder {
             Map.entry("regu", ""), Map.entry("ital", "italic"), Map.entry("reguital", "italic"),
             Map.entry("medi", "bold"), Map.entry("mediital", "bolditalic"),
             Map.entry("boldital", "bolditalic"));
+    // Width (stretch) classes, in normalized-name form: the CSS font-stretch scale.
+    // Synonyms share a class (Condensed faces are sold as Narrow or Compressed), but a
+    // class never resolves to another class because the advances differ.
+    private static final List<List<String>> WIDTHS = List.of(
+            List.of("ultracondensed"),
+            List.of("extracondensed"),
+            List.of("condensed", "narrow", "compressed"),
+            List.of("semicondensed"),
+            List.of("semiexpanded"),
+            List.of("expanded", "wide"),
+            List.of("extraexpanded"),
+            List.of("ultraexpanded"));
+    // Longest first so "extracondensed" is not read as a plain "condensed".
+    private static final List<String> WIDTH_WORDS = WIDTHS.stream()
+            .flatMap(List::stream)
+            .sorted(Comparator.comparingInt(String::length).reversed())
+            .toList();
     private static final List<List<String>> METRIC_COMPATIBLE = List.of(
             List.of("liberationsans", "helvetica", "arial", "nimbussans", "nimbussanl", "arimo", "freesans"),
             List.of("liberationserif", "times", "timesnewroman", "nimbusroman", "nimbusromno9l", "tinos",
@@ -539,16 +558,50 @@ public final class PdfFontEmbedder {
         if (face != null && (!embeddableOnly || face.embeddable())) return face;
         for (List<String> group : bestGroups(key)) {
             String family = matchingFamily(key, group);
-            String style = STYLES.get(key.substring(family.length()));
-            if (style == null) continue;
-            for (String member : group) {
-                Face candidate = index.get(member + style);
-                if (candidate != null && (!embeddableOnly || candidate.embeddable())) {
-                    return candidate;
+            for (String suffix : candidateSuffixes(key.substring(family.length()))) {
+                for (String member : group) {
+                    Face candidate = index.get(member + suffix);
+                    if (candidate != null && (!embeddableOnly || candidate.embeddable())) {
+                        return candidate;
+                    }
                 }
             }
         }
         return null;
+    }
+
+    /**
+     * Candidate face suffixes for the part of a request after its family: the plain
+     * style when the request carries no width, or width+style (either order, as face
+     * names use both) for the requested width word first and then each synonym of its
+     * class. Empty for a variant no metric-compatible face covers (Black, Light, ...),
+     * so such a request stays unresolved instead of taking the regular-width face.
+     */
+    static List<String> candidateSuffixes(String suffix) {
+        String style = STYLES.get(suffix);
+        if (style != null) return List.of(style);
+        Set<String> candidates = new LinkedHashSet<>();
+        for (String word : WIDTH_WORDS) {
+            String rest = null;
+            if (suffix.startsWith(word)) {
+                rest = suffix.substring(word.length());
+            } else if (suffix.endsWith(word) && suffix.length() > word.length()) {
+                rest = suffix.substring(0, suffix.length() - word.length());
+            }
+            if (rest == null) continue;
+            String mapped = STYLES.get(rest);
+            if (mapped == null) continue;
+            for (List<String> widthClass : WIDTHS) {
+                if (!widthClass.contains(word)) continue;
+                candidates.add(word + mapped);
+                candidates.add(mapped + word);
+                for (String synonym : widthClass) {
+                    candidates.add(synonym + mapped);
+                    candidates.add(mapped + synonym);
+                }
+            }
+        }
+        return List.copyOf(candidates);
     }
 
     /** All groups whose family prefix has the longest match for {@code key}. */
@@ -711,9 +764,11 @@ public final class PdfFontEmbedder {
                 Face face = faces.get(i);
                 for (List<String> group : bestGroups(faceKey)) {
                     String family = matchingFamily(faceKey, group);
-                    String style = STYLES.get(faceKey.substring(family.length()));
-                    if (style == null) continue;
-                    for (String member : group) index.putIfAbsent(member + style, face);
+                    for (String suffix : candidateSuffixes(faceKey.substring(family.length()))) {
+                        for (String member : group) {
+                            index.putIfAbsent(member + suffix, face);
+                        }
+                    }
                 }
             }
             BUNDLED_LOADER = new WeakReference<>(manifest.loader());
