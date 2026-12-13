@@ -1187,14 +1187,19 @@ public final class PdfPage implements AutoCloseable {
      */
     public void flatten() {
         ensureOpen();
-        JpdfiumLib.pageFlatten(handle);
+        // Bake-all entry (the native "*_display" symbol): clears the no-view
+        // flag before flattening so no-view markup is baked like the batched
+        // PdfDocument ANNOTATIONS pass; hidden/invisible markup stays out.
+        JpdfiumLib.pageFlattenDisplay(handle);
         ownerDoc.markContentModified();
     }
 
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
-        JpdfiumLib.pageFlattenDisplay(handle);
+        // Display entry (the native plain symbol): removes no-view/hidden
+        // annotations before flattening, so rasterization shows the screen view.
+        JpdfiumLib.pageFlatten(handle);
         ownerDoc.markContentModified();
     }
 

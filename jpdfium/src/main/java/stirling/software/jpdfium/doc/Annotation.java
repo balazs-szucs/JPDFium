@@ -30,6 +30,19 @@ public record Annotation(
         return (flags & 0x02) != 0; // FPDF_ANNOT_FLAG_HIDDEN
     }
 
+    /** Returns true if this annotation is invisible (ISO 32000 flag bit 1). */
+    public boolean isInvisible() {
+        return (flags & 0x01) != 0;
+    }
+
+    /**
+     * Returns true if this annotation carries the no-view flag (ISO 32000 flag bit 6): it is
+     * not drawn on screen, but may still print when {@link #isPrintable()} is also set.
+     */
+    public boolean isNoView() {
+        return (flags & 0x20) != 0; // FPDF_ANNOT_FLAG_NO_VIEW
+    }
+
     /** Returns true if this annotation is a redaction annotation. */
     public boolean isRedaction() {
         return type == AnnotationType.REDACT;

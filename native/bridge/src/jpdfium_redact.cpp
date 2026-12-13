@@ -881,14 +881,16 @@ struct AppearanceGuard {
     }
 };
 
-int flattenPage(FPDF_PAGE page, bool displayOnly, AppearanceGuard& guard, int32_t pageIndex) {
+// bakeNoView=true: ANNOTATIONS mode bakes every drawable markup, including no-view
+// annotations (reached via the legacy "*_display" entry points). bakeNoView=false:
+// FULL/display mode rasterizes what a viewer sees; no-view/hidden markup stays out
+// (reached via the plain entry points).
+int flattenPage(FPDF_PAGE page, bool bakeNoView, AppearanceGuard& guard, int32_t pageIndex) {
     if (!guard.allows(page, pageIndex)) return FLATTEN_FAIL;
 
-    if (displayOnly) {
-        // Annotations mode bakes every markup, including no-view annotations.
+    if (bakeNoView) {
         clearNoViewAnnotations(page);
     } else {
-        // Full mode rasterizes what a viewer sees; no-view/hidden markup stays out.
         removeUndisplayedAnnotations(page);
     }
     return FPDFPage_Flatten(page, FLAT_NORMALDISPLAY);
@@ -912,7 +914,7 @@ int32_t jpdfium_page_flatten_display(int64_t page) noexcept {
     return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 }
 
-int32_t flattenDocument(int64_t docHandle, bool displayOnly) {
+int32_t flattenDocument(int64_t docHandle, bool bakeNoView) {
     DocWrapper* w = decodeDoc(docHandle);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     const int pages = FPDF_GetPageCount(w->core->doc);
@@ -924,7 +926,7 @@ int32_t flattenDocument(int64_t docHandle, bool displayOnly) {
             failed = true;
             continue;
         }
-        const int rc = flattenPage(page, displayOnly, guard, i);
+        const int rc = flattenPage(page, bakeNoView, guard, i);
         FPDF_ClosePage(page);
         if (rc != FLATTEN_SUCCESS && rc != FLATTEN_NOTHINGTODO) failed = true;
     }

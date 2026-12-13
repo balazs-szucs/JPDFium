@@ -10,6 +10,7 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import stirling.software.jpdfium.doc.Annotation;
 import stirling.software.jpdfium.doc.AnnotationType;
 import stirling.software.jpdfium.doc.FormField;
 import stirling.software.jpdfium.doc.FormFieldType;
@@ -21,6 +22,8 @@ import stirling.software.jpdfium.doc.PdfFormReader;
 import stirling.software.jpdfium.doc.PdfPageObjects;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.FlattenMode;
+import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.model.RenderQuality;
 import stirling.software.jpdfium.model.RenderResult;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.transform.PageOps;
@@ -33,6 +36,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.IntPredicate;
 
@@ -54,6 +58,9 @@ class FlattenApiTest {
     private static final int FULL_DPI = 100;
     /** ISO 32000-1 table 165, no-view flag. */
     private static final int NO_VIEW = 1 << 5;
+    private static final int FLAG_PRINT = 1 << 2;
+    private static final int FLAG_HIDDEN = 1 << 1;
+    private static final int FLAG_INVISIBLE = 1;
 
     @Test
     void annotationsBatchMatchesPerPage(@TempDir Path dir) throws IOException {
@@ -643,6 +650,160 @@ class FlattenApiTest {
                         "the no-view markup must be baked into content, not left as an annotation");
             }
         }
+    }
+
+    @Test
+    void singlePageAnnotationsFlattenBakesNoViewMarkup(@TempDir Path dir) throws Exception {
+        // The single-page ANNOTATIONS paths used the screen-view bake and dropped
+        // no-view markup that the batched pass (annotationsFlattenBakesNoViewMarkup) bakes.
+        assumeTrue(NativeRuntime.isFull(), "annotation flattening needs the real PDFium natives");
+        byte[] bytes = Files.readAllBytes(annotFlagsFixture(dir));
+        boolean[] expected = {true, true, true, true, false, false, false, false};
+        try (PdfDocument doc = PdfDocument.open(bytes)) {
+            doc.flattenPage(0, FlattenMode.ANNOTATIONS);
+            assertRowStates(renderedPage0(doc), expected, "flattenPage(ANNOTATIONS)");
+        }
+        try (PdfDocument doc = PdfDocument.open(bytes); PdfPage page = doc.page(0)) {
+            page.flatten();
+            // Render after save+reopen: rendering the same page handle right after a flatten
+            // does not reflect the bake (PDFium stale page object; see trio README).
+            try (PdfDocument reopened = PdfDocument.open(doc.saveBytes())) {
+                assertRowStates(renderedPage0(reopened), expected, "PdfPage.flatten()");
+            }
+        }
+    }
+
+    @Test
+    void singlePageFullFlattenLeavesNoViewOut(@TempDir Path dir) throws Exception {
+        // ConvertPageToImage (and flattenPage(FULL) via it) used the bake-all entry
+        // and rasterized no-view markup that the batched FULL pass leaves out.
+        assumeTrue(NativeRuntime.isFull(), "full flattening needs the real PDFium natives");
+        byte[] bytes = Files.readAllBytes(annotFlagsFixture(dir));
+        boolean[] expected = {true, true, false, false, false, false, false, false};
+        try (PdfDocument doc = PdfDocument.open(bytes)) {
+            doc.flattenPage(0, FlattenMode.FULL, 72);
+            assertRowStates(renderedPage0(doc), expected, "flattenPage(FULL)");
+        }
+        try (PdfDocument doc = PdfDocument.open(bytes)) {
+            doc.convertPageToImage(0, 72);
+            assertRowStates(renderedPage0(doc), expected, "convertPageToImage");
+        }
+    }
+
+    @Test
+    void annotFlagsSynthTrio() throws Exception {
+        assumeTrue(NativeRuntime.isFull(), "rendering the trio needs the real PDFium natives");
+        Path trio = Path.of("src/test/resources/synth/annot-flags/input.pdf");
+        assertTrue(Files.exists(trio), "synth trio input missing: " + trio);
+        int[] expectedFlags = {
+            FLAG_PRINT, 0, NO_VIEW | FLAG_PRINT, NO_VIEW,
+            FLAG_HIDDEN | FLAG_PRINT, FLAG_HIDDEN, FLAG_INVISIBLE | FLAG_PRINT, FLAG_INVISIBLE
+        };
+        try (PdfDocument doc = PdfDocument.open(Files.readAllBytes(trio));
+             PdfPage page = doc.page(0)) {
+            var annots = PdfAnnotations.list(page.rawHandleForRead());
+            assertEquals(8, annots.size(), "trio must carry one annotation per flag row");
+            for (int i = 0; i < expectedFlags.length; i++) {
+                assertEquals(expectedFlags[i], annots.get(i).flags(), "trio row " + i + " flags");
+            }
+            assertTrue(annots.get(2).isNoView() && annots.get(2).isPrintable(), "row C helpers");
+            assertTrue(annots.get(4).isHidden() && annots.get(4).isPrintable(), "row E helpers");
+            assertTrue(annots.get(6).isInvisible() && annots.get(6).isPrintable(), "row G helpers");
+            assertFalse(
+                    annots.get(1).isNoView() || annots.get(1).isHidden()
+                            || annots.get(1).isInvisible() || annots.get(1).isPrintable(),
+                    "row B must carry no visibility flags");
+            assertRowStates(
+                    page.renderAt(72),
+                    new boolean[] {true, true, false, false, false, false, true, true},
+                    "trio[screen]");
+            assertRowStates(
+                    page.renderAt(72, RenderQuality.PRINT),
+                    new boolean[] {true, false, true, false, false, false, true, false},
+                    "trio[print]");
+        }
+        String expectedText = Files.readString(Path.of("src/test/resources/synth/annot-flags/output.txt"));
+        assertTrue(
+                expectedText.contains("[screen]")
+                        && expectedText.contains("[print]")
+                        && expectedText.contains("[flatten-annotations]")
+                        && expectedText.contains("[flatten-full]"),
+                "trio output.txt must name every probed intent");
+    }
+
+    @Test
+    void annotationFlagHelpers() {
+        assertTrue(annotWithFlags(NO_VIEW | FLAG_PRINT).isNoView());
+        assertTrue(annotWithFlags(NO_VIEW | FLAG_PRINT).isPrintable());
+        assertFalse(annotWithFlags(NO_VIEW).isPrintable());
+        assertTrue(annotWithFlags(FLAG_HIDDEN).isHidden());
+        assertTrue(annotWithFlags(FLAG_INVISIBLE | FLAG_PRINT).isInvisible());
+        assertFalse(annotWithFlags(0).isNoView());
+        assertFalse(annotWithFlags(0).isInvisible());
+    }
+
+    private static Annotation annotWithFlags(int flags) {
+        return new Annotation(0, AnnotationType.HIGHLIGHT, new Rect(0, 0, 10, 10), flags, Optional.empty());
+    }
+
+    private static RenderResult renderedPage0(PdfDocument doc) throws IOException {
+        try (PdfPage page = doc.page(0)) {
+            return page.renderAt(72);
+        }
+    }
+
+    /** Asserts row-centre visibility for the 8-row annot-flags fixture (rows A-H, top to bottom). */
+    private static void assertRowStates(RenderResult rendered, boolean[] expected, String label) {
+        byte[] px = rendered.rgba();
+        int w = rendered.width();
+        for (int i = 0; i < 8; i++) {
+            int row = 30 + 50 * i;
+            int o = (row * w + 100) * 4;
+            boolean present = (px[o] & 0xFF) < 240 || (px[o + 1] & 0xFF) < 240 || (px[o + 2] & 0xFF) < 240;
+            assertEquals(
+                    expected[i],
+                    present,
+                    label + ": row " + "ABCDEFGH".charAt(i) + " visibility");
+        }
+    }
+
+    private static final int[][] ANNOT_FLAG_COLORS = {
+        {255, 0, 0}, {0, 180, 0}, {0, 0, 255}, {255, 165, 0},
+        {128, 0, 255}, {0, 200, 200}, {200, 0, 128}, {120, 80, 0}
+    };
+    private static final int[] ANNOT_FLAG_FLAGS = {
+        FLAG_PRINT, 0, NO_VIEW | FLAG_PRINT, NO_VIEW,
+        FLAG_HIDDEN | FLAG_PRINT, FLAG_HIDDEN, FLAG_INVISIBLE | FLAG_PRINT, FLAG_INVISIBLE
+    };
+
+    /**
+     * Eight highlight rows (200x400pt page, one 50pt row each) covering the print / plain /
+     * no-view / hidden / invisible flag combinations; same recipe as the synth trio input.
+     */
+    private static Path annotFlagsFixture(Path dir) throws IOException {
+        Path base = writePdfBoxFixture(
+                dir.resolve("annot-flags-base.pdf"),
+                pdf -> pdf.addPage(new PDPage(new PDRectangle(200, 400))));
+        Path fixture = dir.resolve("annot-flags.pdf");
+        try (PdfDocument doc = PdfDocument.open(base)) {
+            try (PdfPage page = doc.page(0)) {
+                for (int i = 0; i < 8; i++) {
+                    float y = 400f - 50f * (i + 1);
+                    int index = PdfAnnotationBuilder.on(page.rawHandle())
+                            .type(AnnotationType.HIGHLIGHT)
+                            .rect(20, y, 160, 40)
+                            .color(
+                                    ANNOT_FLAG_COLORS[i][0],
+                                    ANNOT_FLAG_COLORS[i][1],
+                                    ANNOT_FLAG_COLORS[i][2])
+                            .generateAppearance()
+                            .build();
+                    PdfAnnotations.setFlags(page.rawHandle(), index, ANNOT_FLAG_FLAGS[i]);
+                }
+            }
+            doc.save(fixture);
+        }
+        return fixture;
     }
 
     /** One screen-only highlight and one no-view highlight on a blank page. */

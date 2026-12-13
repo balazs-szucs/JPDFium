@@ -1577,6 +1577,11 @@ public final class JpdfiumLib {
         }
     }
 
+    /**
+     * Bakes the annotations a viewer draws on screen into page content, removing no-view and
+     * hidden annotations first (invisible annotations are not baked by PDFium's flatten). Used
+     * before rasterizing a page so the raster matches the screen view.
+     */
     public static void pageFlatten(long page) {
         PdfiumRuntime.execute(() -> {
             // Binding selected before invocation; a mutation must never be
@@ -1600,8 +1605,11 @@ public final class JpdfiumLib {
     }
 
     /**
-     * Bakes the annotations a viewer draws into page content, leaving no-view markup out. Used
-     * before rasterizing a page.
+     * Bakes every drawable annotation into page content, including no-view markup (which a
+     * viewer would not draw on screen); hidden and invisible annotations are not baked. This is
+     * the {@link stirling.software.jpdfium.model.FlattenMode#ANNOTATIONS} bake. Despite the
+     * legacy native name ("*_display"), this entry clears the no-view flag before flattening
+     * rather than following the screen view; {@link #pageFlatten} is the screen-view bake.
      */
     public static void pageFlattenDisplay(long page) {
         PdfiumRuntime.execute(() -> {
@@ -1654,8 +1662,10 @@ public final class JpdfiumLib {
     }
 
     /**
-     * Bakes annotations and form fields into page content on every page, in one native pass over
-     * the document handle.
+     * Bakes the annotations a viewer draws on screen into page content on every page, in one
+     * native pass over the document handle, removing no-view and hidden annotations first
+     * (invisible annotations are not baked by PDFium's flatten). Used before rasterizing the
+     * document so the raster matches the screen view.
      */
     public static void docFlattenAnnotations(long doc) {
         PdfiumRuntime.execute(() -> {
@@ -1664,8 +1674,12 @@ public final class JpdfiumLib {
     }
 
     /**
-     * Bakes the annotations a viewer draws on every page, leaving no-view markup out. Used before
-     * rasterizing the document.
+     * Bakes every drawable annotation on every page into page content, including no-view markup;
+     * hidden and invisible annotations are not baked. This is the batched
+     * {@link stirling.software.jpdfium.model.FlattenMode#ANNOTATIONS} bake. Despite the legacy
+     * native name ("*_display"), this entry clears the no-view flag before flattening rather
+     * than following the screen view; {@link #docFlattenAnnotations} is the screen-view bake
+     * used before rasterizing.
      */
     public static void docFlattenAnnotationsDisplay(long doc) {
         PdfiumRuntime.execute(() -> {

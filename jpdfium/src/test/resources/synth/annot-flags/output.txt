@@ -1,0 +1,6 @@
+annot-flags visibility matrix (row-center pixel present at 72dpi; see README.txt)
+rows: A=print(4) B=plain(0) C=noview+print(36) D=noview(32) E=hidden+print(6) F=hidden(2) G=invisible+print(5) H=invisible(1)
+[screen] A=yes B=yes C=no D=no E=no F=no G=yes H=yes
+[print] A=yes B=no C=yes D=no E=no F=no G=yes H=no
+[flatten-annotations] A=yes B=yes C=yes D=yes E=no F=no G=no H=no
+[flatten-full] A=yes B=yes C=no D=no E=no F=no G=no H=no

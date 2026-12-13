@@ -256,8 +256,10 @@ JPDFIUM_EXPORT int32_t jpdfium_redact_words_ex(int64_t page, const char** words,
                                                int32_t caseSensitive,
                                                int32_t* matchCount) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int32_t jpdfium_page_flatten(int64_t page) JPDFIUM_NOEXCEPT;
-// Same bake, but skips annotations with the no-view flag so the result matches
-// what a viewer draws on screen. Used before rasterizing a page.
+// Same bake, but clears the no-view flag first so no-view markup is baked too
+// (hidden/invisible markup is not). NOTE: despite the "_display" name, this
+// entry is the bake-everything pass; the plain entry above is the one that
+// follows the screen view. The names are legacy and kept for ABI stability.
 JPDFIUM_EXPORT int32_t jpdfium_page_flatten_display(int64_t page) JPDFIUM_NOEXCEPT;
 JPDFIUM_EXPORT int32_t jpdfium_page_to_image(int64_t doc, int32_t pageIndex, int32_t dpi);
 JPDFIUM_EXPORT int32_t jpdfium_doc_rebuild_clean(int64_t doc) JPDFIUM_NOEXCEPT;
@@ -267,13 +269,16 @@ JPDFIUM_EXPORT int32_t jpdfium_page_replace_with_jpeg(int64_t doc, int32_t pageI
 
 // Document-wide flatten over a file-backed document handle.
 //
-// jpdfium_doc_flatten_annotations: bakes every drawable annotation/form field into page content
-// on every page (FPDFPage_Flatten). Returns JPDFIUM_OK when every page flattened or had nothing to
-// do. Flattening rewrites page content in place: the FPDF_PAGE handles stay valid, so this does
-// not bump the structural generation.
+// jpdfium_doc_flatten_annotations: bakes the annotations a viewer draws on screen into page
+// content on every page (FPDFPage_Flatten), removing no-view/hidden annotations first.
+// Returns JPDFIUM_OK when every page flattened or had nothing to do. Flattening rewrites page
+// content in place: the FPDF_PAGE handles stay valid, so this does not bump the structural
+// generation. Used before rasterizing every page so the raster matches the screen view.
 //
-// jpdfium_doc_flatten_annotations_display: same pass, but hides annotations with the no-view flag
-// for the bake so the content matches the on-screen view. Used before rasterizing every page.
+// jpdfium_doc_flatten_annotations_display: same pass, but clears the no-view flag first so
+// no-view markup is baked too (hidden/invisible markup is not). NOTE: despite the "_display"
+// name, this entry is the bake-everything pass; the plain entry above is the screen-view one.
+// The names are legacy and kept for ABI stability.
 //
 // jpdfium_doc_flatten_to_images: rasterizes every page at `dpi` and replaces its content with the
 // resulting image, borrowing one scratch frame from the document. It returns

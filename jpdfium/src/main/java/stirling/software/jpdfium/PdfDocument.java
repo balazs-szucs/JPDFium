@@ -1021,7 +1021,9 @@ public final class PdfDocument implements AutoCloseable {
             case ANNOTATIONS -> {
                 long pageHandle = JpdfiumLib.pageOpen(handle, pageIndex);
                 try {
-                    JpdfiumLib.pageFlatten(pageHandle);
+                    // Bake-all entry, matching the batched ANNOTATIONS pass:
+                    // no-view markup is baked, hidden/invisible markup is not.
+                    JpdfiumLib.pageFlattenDisplay(pageHandle);
                 } finally {
                     JpdfiumLib.pageClose(pageHandle);
                 }
