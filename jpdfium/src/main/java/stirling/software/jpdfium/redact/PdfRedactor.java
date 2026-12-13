@@ -2,6 +2,7 @@ package stirling.software.jpdfium.redact;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.FontNormalizationException;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.fonts.FontNormalizer;
 import stirling.software.jpdfium.panama.FlashTextLib;
@@ -55,6 +56,8 @@ import java.util.regex.Pattern;
  * }</pre>
  */
 public final class PdfRedactor {
+
+    private static final System.Logger LOG = System.getLogger(PdfRedactor.class.getName());
 
     // Native redaction skips unmatched pages itself, so for a few literal words the prefilter only
     // adds a second text load per matching page; long lists still gain from per-page narrowing.
@@ -338,21 +341,37 @@ public final class PdfRedactor {
 
     private static FontNormalizer.Result runFontNormalization(
             PdfDocument doc, RedactOptions options) {
-        if (options.fixToUnicode() && options.repairWidths()) {
-            return FontNormalizer.normalizeAll(doc);
-        }
+        try {
+            if (options.fixToUnicode() && options.repairWidths()) {
+                return FontNormalizer.normalizeAll(doc);
+            }
 
-        int totalTuc = 0;
-        int totalWidths = 0;
-        for (int i = 0; i < doc.pageCount(); i++) {
-            if (options.fixToUnicode()) {
-                totalTuc += FontNormalizer.fixToUnicode(doc, i);
+            int totalTuc = 0;
+            int totalWidths = 0;
+            for (int i = 0; i < doc.pageCount(); i++) {
+                if (options.fixToUnicode()) {
+                    totalTuc += FontNormalizer.fixToUnicode(doc, i);
+                }
+                if (options.repairWidths()) {
+                    totalWidths += FontNormalizer.repairWidths(doc, i);
+                }
             }
-            if (options.repairWidths()) {
-                totalWidths += FontNormalizer.repairWidths(doc, i);
-            }
+            return new FontNormalizer.Result(0, totalTuc, totalWidths, 0, 0);
+        } catch (FontNormalizationException e) {
+            // In-place normalization is refused: the byte-array API cannot run
+            // mid-pipeline on an open document the caller still owns. Redaction itself
+            // never depended on the native stub doing work, so warn and continue with
+            // the fonts as they are instead of failing the whole redaction.
+            LOG.log(System.Logger.Level.WARNING,
+                    "Font normalization skipped: {0}", e.getMessage());
+            return new FontNormalizer.Result(0, 0, 0, 0, 0);
+        } catch (JPDFiumException e) {
+            // The /ToUnicode and /W bridge entries are stubs in some native builds and
+            // refuse outright in others; treat both as "nothing repaired" here.
+            LOG.log(System.Logger.Level.WARNING,
+                    "Font normalization stage unavailable: {0}", e.getMessage());
+            return new FontNormalizer.Result(0, 0, 0, 0, 0);
         }
-        return new FontNormalizer.Result(0, totalTuc, totalWidths, 0, 0);
     }
 
     private static EntityRedactor.Result runSemanticAnalysis(

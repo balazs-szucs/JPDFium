@@ -64,10 +64,12 @@ class Type3StructureFixtureTest {
         byte[] input = Files.readAllBytes(fixture());
         try (PdfDocument doc = PdfDocument.open(input)) {
             BufferedImage before = new PdfRenderer(doc).renderImageWithDPI(0, 96);
-            FontNormalizer.Result result = FontNormalizer.normalizeAll(doc);
-            assertEquals(0, result.fontsProcessed(),
+            // The byte[] pass leaves Type 3 glyphs alone: no SFNT program to subset,
+            // and the standard font is not embedded.
+            FontNormalizer.Outcome outcome = FontNormalizer.normalizeAll(input);
+            assertEquals(0, outcome.result().resubset(),
                     "the Type3 font has no Unicode cmap to normalize");
-            byte[] normalized = doc.saveBytes();
+            byte[] normalized = outcome.pdf();
             try (PdfDocument reopened = PdfDocument.open(normalized)) {
                 assertEquals(2, reopened.pageCount());
                 BufferedImage after = new PdfRenderer(reopened).renderImageWithDPI(0, 96);

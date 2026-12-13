@@ -16,6 +16,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -317,6 +318,134 @@ public final class PdfFontAuditor {
         byte[] source = doc.sourceBytes();
         if (doc.isContentModified() || source == null) source = doc.saveBytes();
         return source == null ? List.of() : inventoryBytes(source);
+    }
+
+    /**
+     * Embedded font programs keyed by exact {@code /BaseFont} (subset prefix included),
+     * collected from text objects on every page, recursing into form XObjects.
+     *
+     * <p>A name served by two different programs is omitted rather than guessed at, and
+     * fonts without a readable program are absent. An empty map means this PDFium build
+     * cannot walk page fonts, has no embedded page fonts, or every name was ambiguous.
+     *
+     * @param doc open PDF document
+     * @return exact {@code /BaseFont} to font program bytes, in first-use order
+     */
+    public static Map<String, byte[]> fontPrograms(PdfDocument doc) {
+        if (!isSupported()) return Map.of();
+        Map<String, byte[]> programs = new LinkedHashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        for (int pageIdx = 0; pageIdx < doc.pageCount(); pageIdx++) {
+            try (PdfPage page = doc.page(pageIdx)) {
+                MemorySegment rawPage = page.rawHandleForRead();
+                int objCount;
+                try {
+                    objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    throw new JPDFiumException("Failed to count page objects on page " + pageIdx, t);
+                }
+                Set<Long> seenOnPage = new HashSet<>();
+                for (int i = 0; i < objCount; i++) {
+                    MemorySegment obj;
+                    try {
+                        obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        throw new JPDFiumException("Failed to get page object " + i + " on page " + pageIdx, t);
+                    }
+                    if (obj.equals(MemorySegment.NULL)) continue;
+                    collectProgram(obj, seenOnPage, programs, ambiguous, 0);
+                }
+            }
+        }
+        return Collections.unmodifiableMap(new LinkedHashMap<>(programs));
+    }
+
+    private static void collectProgram(
+            MemorySegment obj,
+            Set<Long> seenOnPage,
+            Map<String, byte[]> programs,
+            Set<String> ambiguous,
+            int depth) {
+        if (depth > 32) {
+            throw new JPDFiumException(
+                    "Form XObject nesting exceeds 32 levels; font program collection is incomplete");
+        }
+        int type;
+        try {
+            type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw t instanceof JPDFiumException jpe ? jpe : new JPDFiumException(t);
+        }
+        if (type == FPDF_PAGEOBJ_TEXT) {
+            MemorySegment font;
+            try {
+                font = (MemorySegment) PageEditBindings.FPDFTextObj_GetFont.invokeExact(obj);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw t instanceof JPDFiumException jpe ? jpe : new JPDFiumException(t);
+            }
+            if (font.equals(MemorySegment.NULL)) return;
+            if (!seenOnPage.add(font.address())) return;
+            String baseName = getFontBaseName(font);
+            if (baseName.isEmpty() || "<unknown>".equals(baseName) || ambiguous.contains(baseName)) {
+                return;
+            }
+            byte[] data = getFontDataBytes(font);
+            if (data == null || data.length == 0) return;
+            byte[] previous = programs.putIfAbsent(baseName, data);
+            if (previous != null && !Arrays.equals(previous, data)) {
+                programs.remove(baseName);
+                ambiguous.add(baseName);
+            }
+            return;
+        }
+        if (type != FPDF_PAGEOBJ_FORM) return;
+        if (!PageEditBindings.formTraversalAvailable()) {
+            throw new JPDFiumException("Form XObject traversal not supported in this PDFium build");
+        }
+        int children;
+        try {
+            children = (int) PageEditBindings.FPDFFormObj_CountObjects.invokeExact(obj);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to count form child objects", t);
+        }
+        for (int i = 0; i < children; i++) {
+            MemorySegment child;
+            try {
+                child = PageEditBindings.formObject(obj, i);
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("Failed to get form child object " + i, t);
+            }
+            if (!child.equals(MemorySegment.NULL)) {
+                collectProgram(child, seenOnPage, programs, ambiguous, depth + 1);
+            }
+        }
+    }
+
+    private static byte[] getFontDataBytes(MemorySegment font) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outBuflen = arena.allocate(ValueLayout.JAVA_LONG);
+            int ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(
+                    font, MemorySegment.NULL, 0L, outBuflen);
+            if (ok == 0) return null;
+            long length = outBuflen.get(ValueLayout.JAVA_LONG, 0);
+            if (length <= 0 || length > Integer.MAX_VALUE) return null;
+            MemorySegment buf = arena.allocate(length);
+            MemorySegment outActual = arena.allocate(ValueLayout.JAVA_LONG);
+            ok = (int) PageEditBindings.FPDFFont_GetFontData.invokeExact(font, buf, length, outActual);
+            if (ok == 0) return null;
+            long actual = outActual.get(ValueLayout.JAVA_LONG, 0);
+            if (actual <= 0 || actual > length) return null;
+            return buf.asSlice(0, actual).toArray(ValueLayout.JAVA_BYTE);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return null;
+        }
     }
 
     /**

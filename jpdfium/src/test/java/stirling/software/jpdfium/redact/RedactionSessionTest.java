@@ -3,6 +3,7 @@ package stirling.software.jpdfium.redact;
 import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
 import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.TestResources;
+import stirling.software.jpdfium.exception.FontNormalizationException;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.exception.RedactedSaveException;
 import stirling.software.jpdfium.exception.UncommittedMarksException;
@@ -210,28 +211,25 @@ class RedactionSessionTest {
     }
 
     @Test
-    void normalizeFontsDoesNotThrow() throws Exception {
+    void normalizeFontsRefusesLiveSession() throws Exception {
         try (var session = RedactionSession.open(pdfPath())) {
-            var result = session.normalizeFonts();
-            assertNotNull(result);
-            assertTrue(result.fontsProcessed() >= 0);
-            assertTrue(result.toUnicodeFixed() >= 0);
-            assertTrue(result.widthsRepaired() >= 0);
+            // In-place normalization is refused; the byte[] API is the real pass.
+            assertThrows(FontNormalizationException.class, session::normalizeFonts);
         }
     }
 
     @Test
-    void normalizeFontsOnPageDoesNotThrow() throws Exception {
+    void normalizeFontsOnPageRefusesLiveSession() throws Exception {
         try (var session = RedactionSession.open(pdfPath())) {
-            var result = session.normalizeFontsOnPage(0);
-            assertNotNull(result);
+            assertThrows(FontNormalizationException.class,
+                    () -> session.normalizeFontsOnPage(0));
         }
     }
 
     @Test
     void normalizeThenMarkThenCommit() throws Exception {
         try (var session = RedactionSession.open(pdfPath())) {
-            session.normalizeFonts();
+            assertThrows(FontNormalizationException.class, session::normalizeFonts);
 
             session.markWords(new String[]{"Hello"}, 0xFF000000,
                     0f, false, false, false);

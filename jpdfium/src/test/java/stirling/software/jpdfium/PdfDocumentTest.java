@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.exception.JPDFiumException;
+import stirling.software.jpdfium.exception.FontNormalizationException;
 import stirling.software.jpdfium.fonts.FontNormalizer;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.PdfiumRuntime;
@@ -256,29 +257,29 @@ class PdfDocumentTest {
     }
 
     @Test
-    void fontNormalizePageDoesNotThrow() throws Exception {
+    void fontNormalizePageRefusesLiveDocument() throws Exception {
         try (var doc = PdfDocument.open(pdfPath())) {
-            FontNormalizer.Result result = FontNormalizer.normalizePage(doc, 0);
-            assertNotNull(result);
-            assertTrue(result.fontsProcessed() >= 0);
-            assertTrue(result.toUnicodeFixed() >= 0);
-            assertTrue(result.widthsRepaired() >= 0);
+            // The native bridge is a stub and no reload export exists for an
+            // open handle, so the live-document entry points refuse instead of
+            // reporting an all-zero result. The byte[] API does the real pass.
+            assertThrows(FontNormalizationException.class,
+                    () -> FontNormalizer.normalizePage(doc, 0));
         }
     }
 
     @Test
-    void fontNormalizeAllPages() throws Exception {
+    void fontNormalizeAllPagesRefusesLiveDocument() throws Exception {
         try (var doc = PdfDocument.open(pdfPath())) {
-            FontNormalizer.Result result = FontNormalizer.normalizeAll(doc);
-            assertNotNull(result);
-            assertTrue(result.fontsProcessed() >= 0);
+            assertThrows(FontNormalizationException.class,
+                    () -> FontNormalizer.normalizeAll(doc));
         }
     }
 
     @Test
     void fontNormalizeThenRedact() throws Exception {
         try (var doc = PdfDocument.open(pdfPath())) {
-            FontNormalizer.normalizeAll(doc);
+            assertThrows(FontNormalizationException.class,
+                    () -> FontNormalizer.normalizeAll(doc));
 
             try (var page = doc.page(0)) {
                 int matches = page.redactWordsEx(
@@ -298,8 +299,9 @@ class PdfDocumentTest {
     @Test
     void fontNormalizeThenMarkCommit() throws Exception {
         try (var doc = PdfDocument.open(pdfPath())) {
-            // Normalize -> Mark -> Commit -> full save
-            FontNormalizer.normalizeAll(doc);
+            // Normalize (refused live; see byte[] API) -> Mark -> Commit -> full save
+            assertThrows(FontNormalizationException.class,
+                    () -> FontNormalizer.normalizeAll(doc));
 
             try (var page = doc.page(0)) {
                 page.markRedactWords(new String[]{"Hello"}, 0xFF000000,
