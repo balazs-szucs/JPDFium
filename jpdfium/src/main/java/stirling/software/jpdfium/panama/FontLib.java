@@ -259,7 +259,25 @@ public final class FontLib {
         });
     }
 
+    /**
+     * Subset an SFNT font program to the given Unicode codepoints.
+     *
+     * <p>The native subsetter (HarfBuzz/skera) only understands SFNT containers
+     * (TrueType/OpenType, including CFF-flavored OpenType). Type 1 programs
+     * (raw, PFB or PFA, whose CharStrings sit behind eexec/charstring
+     * encryption) and bare CFF programs are rejected by the native layer with
+     * a {@link JPDFiumException}; embed those whole via the font embedder
+     * instead of subsetting them here.
+     */
     public static byte[] subset(byte[] fontData, int[] codepoints, boolean retainGids) {
+        if (fontData == null || fontData.length == 0) throw new IllegalArgumentException("fontData must not be empty");
+        if (codepoints == null || codepoints.length == 0) throw new IllegalArgumentException("codepoints must not be empty");
+        for (int cp : codepoints) {
+            if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                throw new IllegalArgumentException(
+                        "codepoints must be valid Unicode scalar values: " + cp);
+            }
+        }
         return PdfiumRuntime.execute(() -> {
             try (Arena a = Arena.ofConfined()) {
                 MemorySegment ptrSeg = a.allocate(ADDRESS);
@@ -271,6 +289,12 @@ public final class FontLib {
                         ptrSeg, lenSeg), "fontSubset");
                 MemorySegment nativePtr = ptrSeg.get(ADDRESS, 0);
                 long len = lenSeg.get(JAVA_LONG, 0);
+                if (nativePtr.equals(MemorySegment.NULL) || len <= 0) {
+                    if (!nativePtr.equals(MemorySegment.NULL)) {
+                        JpdfiumH.jpdfium_free_buffer(nativePtr);
+                    }
+                    throw new JPDFiumException("fontSubset returned no font data");
+                }
                 byte[] result = nativePtr.reinterpret(len).toArray(JAVA_BYTE);
                 JpdfiumH.jpdfium_free_buffer(nativePtr);
                 return result;

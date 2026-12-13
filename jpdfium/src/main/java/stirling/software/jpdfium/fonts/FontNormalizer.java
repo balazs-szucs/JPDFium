@@ -141,6 +141,12 @@ public final class FontNormalizer {
      * <p>Use {@code retainGids=true} to keep original glyph IDs so existing content streams
      * continue to reference correct glyphs after subsetting.
      *
+     * <p>Only SFNT programs (TrueType/OpenType, including CFF-flavored OpenType) can be
+     * subset here. Type 1 programs (raw, PFB or PFA, behind eexec/charstring encryption)
+     * and bare CFF programs fail with a {@code JPDFiumException} from the native layer
+     * rather than risk corrupting the encrypted CharStrings; embed those programs whole.
+     * Codepoints must be valid Unicode scalar values.
+     *
      * @param fontData    raw font bytes
      * @param codepoints  Unicode codepoints to retain in the subset
      * @param retainGids  if true, keep original GIDs (HB_SUBSET_FLAGS_RETAIN_GIDS)
