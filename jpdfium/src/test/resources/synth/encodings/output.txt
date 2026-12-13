@@ -1,0 +1,12 @@
+Wpres cafe: café ©
+Wabs cafe: café
+©
+
+Mpres cafe: café ©
+Mabs cafe: cafŽ
+©
+
+Spres: ÆØæø
+Sabs: áéñù
+TTabs cafe: café
+©

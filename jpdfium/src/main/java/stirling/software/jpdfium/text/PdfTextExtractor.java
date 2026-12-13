@@ -2,6 +2,7 @@ package stirling.software.jpdfium.text;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.doc.PdfFontAuditor;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 import java.nio.BufferUnderflowException;
@@ -10,7 +11,11 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * High-level structured text extraction from PDF documents.
@@ -48,14 +53,22 @@ public final class PdfTextExtractor {
      * @return structured page text
      */
     public static PageText extractPage(PdfDocument doc, int pageIndex) {
+        return extractPage(doc, pageIndex, new AbsentEncodingFonts(doc));
+    }
+
+    private static PageText extractPage(PdfDocument doc, int pageIndex, AbsentEncodingFonts absentEncoding) {
+        List<TextChar> chars;
         try (PdfPage page = doc.page(pageIndex)) {
             byte[] packed = page.extractTextCharsPacked();
-            List<TextChar> chars = packed != null
+            chars = packed != null
                     ? parseCharsPacked(packed)
                     : parseCharsJson(page.extractTextJson());
-            List<TextLine> lines = buildLines(chars);
-            return new PageText(pageIndex, lines, chars);
         }
+        // The page is closed before the font inventory runs: inventorying a
+        // modified document serializes it, which must not race an open page.
+        chars = absentEncoding.remapIfNeeded(chars, pageIndex);
+        List<TextLine> lines = buildLines(chars);
+        return new PageText(pageIndex, lines, chars);
     }
 
     /**
@@ -65,9 +78,10 @@ public final class PdfTextExtractor {
      * @return list of page text results
      */
     public static List<PageText> extractAll(PdfDocument doc) {
+        AbsentEncodingFonts absentEncoding = new AbsentEncodingFonts(doc);
         List<PageText> results = new ArrayList<>();
         for (int i = 0; i < doc.pageCount(); i++) {
-            results.add(extractPage(doc, i));
+            results.add(extractPage(doc, i, absentEncoding));
         }
         return results;
     }
@@ -402,5 +416,211 @@ public final class PdfTextExtractor {
             if (bottomY > maxY) maxY = bottomY;
         }
         return new TextWord(wordChars, minX, minY, maxX - minX, maxY - minY);
+    }
+
+    // ---------- absent-/Encoding default resolution ----------
+    //
+    // PDFium (like PDFBox) decodes a simple font with no /Encoding entry as
+    // StandardEncoding when the font is non-symbolic, so a producer that
+    // wrote WinAnsi bytes but omitted /Encoding extracts as cafe-acute ->
+    // caf + Oslash (0xE9) and copyright sign -> quotesingle (0xA9).
+    // Producers in the wild overwhelmingly emit WinAnsi/Latin-1 bytes in
+    // that situation, so extraction re-decodes those fonts as WinAnsi:
+    // recover the Standard code from the delivered unicode, then map the
+    // code through WinAnsi. Fonts that carry any /Encoding (name or
+    // dictionary), a /ToUnicode CMap, or the symbolic flag are untouched,
+    // as are ASCII-range characters (the two Standard/WinAnsi ambiguities
+    // below 0x80 never arise from a Standard-decoded ASCII stream: PDFium
+    // maps 0x27/0x60 there to U+2019/U+2018, so a delivered U+0027/U+0060
+    // can only have come from a high code).
+
+    /** PDFium StandardEncoding table entries for codes 0x80..0xFF (0 = undefined). */
+    private static final int[] STANDARD_HIGH = {
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0000, 0x00A1, 0x00A2, 0x00A3, 0x2044, 0x00A5, 0x0192, 0x00A7,
+            0x00A4, 0x0027, 0x201C, 0x00AB, 0x2039, 0x203A, 0xFB01, 0xFB02,
+            0x0000, 0x2013, 0x2020, 0x2021, 0x00B7, 0x0000, 0x00B6, 0x2022,
+            0x201A, 0x201E, 0x201D, 0x00BB, 0x2026, 0x2030, 0x0000, 0x00BF,
+            0x0000, 0x0060, 0x00B4, 0x02C6, 0x02DC, 0x00AF, 0x02D8, 0x02D9,
+            0x00A8, 0x0000, 0x02DA, 0x00B8, 0x0000, 0x02DD, 0x02DB, 0x02C7,
+            0x2014, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0000, 0x00C6, 0x0000, 0x00AA, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0141, 0x00D8, 0x0152, 0x00BA, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x0000, 0x00E6, 0x0000, 0x0000, 0x0000, 0x0131, 0x0000, 0x0000,
+            0x0142, 0x00F8, 0x0153, 0x00DF, 0x0000, 0x0000, 0x0000, 0x0000,
+    };
+
+    /** PDFium Adobe WinAnsi table entries for codes 0x80..0x9F. */
+    private static final int[] WINANSI_80_9F = {
+            0x20AC, 0x2022, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x2022, 0x017D, 0x2022,
+            0x2022, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x2022, 0x017E, 0x0178,
+    };
+
+    /** Unicode -> Standard code (0x80..0xFF) inverse; the high table has no duplicates. */
+    private static final Map<Integer, Integer> STANDARD_HIGH_INVERSE = buildStandardHighInverse();
+
+    private static Map<Integer, Integer> buildStandardHighInverse() {
+        Map<Integer, Integer> inverse = new HashMap<>();
+        for (int code = 0x80; code <= 0xFF; code++) {
+            int unicode = STANDARD_HIGH[code - 0x80];
+            if (unicode != 0) inverse.putIfAbsent(unicode, code);
+        }
+        return Map.copyOf(inverse);
+    }
+
+    static int winAnsiUnicode(int code) {
+        if (code < 0x80) return code;
+        if (code < 0xA0) return WINANSI_80_9F[code - 0x80];
+        if (code == 0xA0) return 0x20;
+        if (code == 0xAD) return 0x2D;
+        return code;
+    }
+
+    /** Strip a six-letter subset prefix ("ABCDEF+Arial" -&gt; "Arial"); null becomes empty. */
+    static String normalizeFontName(String fontName) {
+        if (fontName == null) return "";
+        if (fontName.length() > 7 && fontName.charAt(6) == '+') {
+            boolean subset = true;
+            for (int i = 0; i < 6; i++) {
+                char c = fontName.charAt(i);
+                if (c < 'A' || c > 'Z') {
+                    subset = false;
+                    break;
+                }
+            }
+            if (subset) return fontName.substring(7);
+        }
+        return fontName;
+    }
+
+    /**
+     * Re-decode high characters of absent-{@code /Encoding} candidate fonts
+     * from PDFium's Standard default to WinAnsi. {@code candidateNames} holds
+     * normalized font names (see {@link #normalizeFontName(String)}).
+     */
+    static List<TextChar> remapAbsentEncodingHighChars(List<TextChar> chars, Set<String> candidateNames) {
+        if (candidateNames.isEmpty()) return chars;
+        List<TextChar> remapped = new ArrayList<>(chars.size());
+        for (TextChar ch : chars) {
+            int unicode = ch.unicode();
+            int code = -1;
+            if (candidateNames.contains(normalizeFontName(ch.fontName()))) {
+                Integer standardCode = STANDARD_HIGH_INVERSE.get(unicode);
+                if (standardCode != null) {
+                    code = standardCode;
+                } else if (unicode >= 0x80 && unicode <= 0xFF && STANDARD_HIGH[unicode - 0x80] == 0) {
+                    // Undefined Standard slot: PDFium delivers the raw code
+                    // as the unicode (identity fallback), so the code is the
+                    // delivered value itself.
+                    code = unicode;
+                }
+            }
+            if (code >= 0x80) {
+                int winAnsi = winAnsiUnicode(code);
+                if (winAnsi != unicode) {
+                    remapped.add(new TextChar(ch.index(), winAnsi, ch.x(), ch.y(),
+                            ch.width(), ch.height(), ch.fontName(), ch.fontSize()));
+                    continue;
+                }
+            }
+            remapped.add(ch);
+        }
+        return remapped;
+    }
+
+    /**
+     * Lazily resolves, per page, the normalized names of simple non-symbolic
+     * fonts that carry no {@code /Encoding} and no {@code /ToUnicode}. Matching
+     * is by font name only (the packed record carries no resource name), so a
+     * name is a candidate only when every font resource with that name on the
+     * page is eligible; mixed-encoding reuse of one base name is left alone.
+     * Any inventory/audit failure degrades to no remapping, never to a failed
+     * extraction. The inventory is loaded at most once per resolver (shared
+     * across {@link #extractAll(PdfDocument)} pages) and only when a page
+     * actually contains a high character.
+     */
+    private static final class AbsentEncodingFonts {
+        private final PdfDocument doc;
+        private List<PdfFontAuditor.FontResource> inventory;
+        private Map<String, Integer> auditFlagsByName;
+        private final Map<Integer, Set<String>> candidatesByPage = new HashMap<>();
+
+        AbsentEncodingFonts(PdfDocument doc) {
+            this.doc = doc;
+        }
+
+        List<TextChar> remapIfNeeded(List<TextChar> chars, int pageIndex) {
+            boolean hasHigh = false;
+            for (TextChar ch : chars) {
+                if (ch.unicode() >= 0x80) {
+                    hasHigh = true;
+                    break;
+                }
+            }
+            if (!hasHigh) return chars;
+            Set<String> candidates = candidatesByPage.computeIfAbsent(pageIndex, this::computeCandidates);
+            return remapAbsentEncodingHighChars(chars, candidates);
+        }
+
+        private Set<String> computeCandidates(int pageIndex) {
+            try {
+                if (inventory == null) {
+                    inventory = PdfFontAuditor.inventoryAvailable()
+                            ? PdfFontAuditor.inventory(doc)
+                            : List.of();
+                }
+                Map<String, Boolean> eligibleByName = new HashMap<>();
+                boolean anyEligible = false;
+                for (PdfFontAuditor.FontResource resource : inventory) {
+                    if (!resource.pages().contains(pageIndex)) continue;
+                    String name = normalizeFontName(resource.baseName());
+                    boolean eligible = isEligible(resource, name);
+                    anyEligible |= eligible;
+                    eligibleByName.merge(name, eligible, (a, b) -> a && b);
+                }
+                if (!anyEligible) return Set.of();
+                Map<String, Integer> flags = auditFlags();
+                Set<String> candidates = new HashSet<>();
+                for (PdfFontAuditor.FontResource resource : inventory) {
+                    if (!resource.pages().contains(pageIndex)) continue;
+                    String name = normalizeFontName(resource.baseName());
+                    if (!Boolean.TRUE.equals(eligibleByName.get(name))) continue;
+                    Integer fontFlags = flags.get(name);
+                    if (fontFlags != null && (fontFlags & PdfFontAuditor.FLAG_SYMBOLIC) != 0) continue;
+                    candidates.add(name);
+                }
+                return Set.copyOf(candidates);
+            } catch (RuntimeException e) {
+                return Set.of();
+            }
+        }
+
+        private Map<String, Integer> auditFlags() {
+            if (auditFlagsByName == null) {
+                Map<String, Integer> flags = new HashMap<>();
+                if (PdfFontAuditor.isSupported()) {
+                    for (PdfFontAuditor.FontInfo font : PdfFontAuditor.audit(doc).fonts()) {
+                        flags.put(normalizeFontName(font.baseName()), font.flags());
+                    }
+                }
+                auditFlagsByName = flags;
+            }
+            return auditFlagsByName;
+        }
+
+        private static boolean isEligible(PdfFontAuditor.FontResource resource, String name) {
+            String subtype = resource.subtype();
+            if (!"Type1".equals(subtype) && !"MMType1".equals(subtype) && !"TrueType".equals(subtype)) {
+                return false;
+            }
+            if (!resource.encoding().isEmpty() || resource.hasToUnicode() || resource.cid()) return false;
+            return !"Symbol".equals(name) && !"ZapfDingbats".equals(name);
+        }
     }
 }
