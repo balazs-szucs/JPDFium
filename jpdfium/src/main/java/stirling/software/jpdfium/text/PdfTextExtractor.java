@@ -320,27 +320,153 @@ public final class PdfTextExtractor {
         return json.substring(start, end);
     }
 
+    // Stitching for fragments of one visual line split in the char stream by
+    // an intervening different-baseline text object (header/footer/page-number
+    // artifact, stamp Form XObject). PDFium ends each text chunk with a
+    // synthetic CR/LF pair and keeps chunks in stream order across baselines
+    // (it reorders same-baseline chunks itself), so such fragments land in
+    // separate sequential groups and words/lines split at the artifact edges.
+    // Fragments re-join only when they share a baseline and their x intervals
+    // are near-touching; the 0.5em cap keeps neighbouring columns apart. At a
+    // junction an ink gap of 0.25em or more (or a whitespace glyph on either
+    // side) stays a word break: intra-word ink gaps reach ~0.24em (side
+    // bearings, tight TJ), a space-width advance gap measures ~0.33em up.
+    private static final double STITCH_MAX_X_GAP_EM = 0.5;
+    private static final double STITCH_WORD_GAP_EM = 0.25;
+
     static List<TextLine> buildLines(List<TextChar> characters) {
         if (characters.isEmpty()) return List.of();
 
-        List<TextLine> lines = new ArrayList<>();
-        List<TextChar> currentLineChars = new ArrayList<>();
+        List<List<TextChar>> groups = new ArrayList<>();
+        List<TextChar> currentGroup = new ArrayList<>();
         float currentLineY = characters.getFirst().y();
         float lineThreshold = characters.getFirst().height() * 0.5f;
 
         for (TextChar textChar : characters) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
-                lines.add(buildLine(currentLineChars));
-                currentLineChars.clear();
+            if (!currentGroup.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
+                groups.add(currentGroup);
+                currentGroup = new ArrayList<>();
                 lineThreshold = textChar.height() * 0.5f;
             }
-            currentLineChars.add(textChar);
+            currentGroup.add(textChar);
             currentLineY = textChar.y();
         }
+        groups.add(currentGroup);
 
-        lines.add(buildLine(currentLineChars));
+        List<List<TextChar>> stitched = new ArrayList<>();
+        for (List<TextChar> group : groups) {
+            int target = stitchTarget(stitched, group);
+            if (target < 0) {
+                stitched.add(new ArrayList<>(group));
+            } else {
+                appendStitched(stitched.get(target), group);
+            }
+        }
 
+        List<TextLine> lines = new ArrayList<>(stitched.size());
+        for (List<TextChar> group : stitched) {
+            lines.add(buildLine(group));
+        }
         return lines;
+    }
+
+    private record GroupBounds(float minX, float minY, float maxX, float maxY, float fontSize) {}
+
+    private static GroupBounds groupBounds(List<TextChar> group) {
+        float minX = Float.POSITIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        float fontSize = 0f;
+        for (TextChar c : group) {
+            minX = Math.min(minX, c.x());
+            minY = Math.min(minY, c.y());
+            maxX = Math.max(maxX, c.x() + c.width());
+            maxY = Math.max(maxY, c.y() + c.height());
+            if (!isSyntheticBreak(c)) {
+                fontSize = Math.max(fontSize, c.fontSize());
+            }
+        }
+        return new GroupBounds(minX, minY, maxX, maxY, fontSize);
+    }
+
+    /** Index of the nearest already-stitched group continuing {@code group}, or -1. */
+    private static int stitchTarget(List<List<TextChar>> stitched, List<TextChar> group) {
+        if (group.isEmpty()) return -1;
+        GroupBounds g = groupBounds(group);
+        if (!Float.isFinite(g.minX()) || !Float.isFinite(g.minY())
+                || !Float.isFinite(g.maxX()) || !Float.isFinite(g.maxY())) {
+            return -1;
+        }
+        float gHeight = g.maxY() - g.minY();
+        for (int i = stitched.size() - 1; i >= 0; i--) {
+            GroupBounds t = groupBounds(stitched.get(i));
+            if (!Float.isFinite(t.minX()) || !Float.isFinite(t.minY())
+                    || !Float.isFinite(t.maxX()) || !Float.isFinite(t.maxY())) {
+                continue;
+            }
+            float yTol = 0.5f * Math.min(t.maxY() - t.minY(), gHeight);
+            if (yTol <= 0f) {
+                yTol = 0.5f * Math.max(t.fontSize(), g.fontSize());
+            }
+            if (Math.abs(t.minY() - g.minY()) > yTol) continue;
+            double xGap = Math.max((double) t.minX(), (double) g.minX())
+                    - Math.min((double) t.maxX(), (double) g.maxX());
+            if (xGap <= 0) return i;
+            double ref = Math.max(t.fontSize(), g.fontSize());
+            if (ref > 0 && xGap <= STITCH_MAX_X_GAP_EM * ref) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Appends {@code group} to a stitched fragment, dropping the synthetic
+     * CR/LF chunk terminators at the junction. When the junction is a word
+     * break with no whitespace glyph on either side, one synthetic space is
+     * inserted so {@code buildWords} still breaks there.
+     */
+    private static void appendStitched(List<TextChar> into, List<TextChar> group) {
+        TextChar prev = null;
+        for (int i = into.size() - 1; i >= 0; i--) {
+            if (!isSyntheticBreak(into.get(i))) {
+                prev = into.get(i);
+                break;
+            }
+        }
+        TextChar curr = null;
+        for (TextChar c : group) {
+            if (!isSyntheticBreak(c)) {
+                curr = c;
+                break;
+            }
+        }
+        boolean wordBreak = prev != null && curr != null && isJunctionWordBreak(prev, curr);
+        while (!into.isEmpty() && isSyntheticBreak(into.getLast())) {
+            into.removeLast();
+        }
+        int from = 0;
+        while (from < group.size() && isSyntheticBreak(group.get(from))) {
+            from++;
+        }
+        if (wordBreak && !prev.isWhitespace() && !curr.isWhitespace()) {
+            into.add(new TextChar(curr.index(), ' ', curr.x(), curr.y(), 0f, 0f,
+                    curr.fontName(), curr.fontSize()));
+        }
+        into.addAll(group.subList(from, group.size()));
+    }
+
+    private static boolean isJunctionWordBreak(TextChar prev, TextChar curr) {
+        if (prev.isWhitespace() || curr.isWhitespace()) return true;
+        float ref = Math.max(prev.fontSize(), curr.fontSize());
+        if (!(ref > 0f)) ref = Math.max(prev.height(), curr.height());
+        if (!(ref > 0f) || !Float.isFinite(ref)) return true;
+        double gapEm = ((double) curr.x() - ((double) prev.x() + (double) prev.width())) / ref;
+        return gapEm >= STITCH_WORD_GAP_EM;
+    }
+
+    /** PDFium chunk terminators: CR/LF glyphs with an empty box, inserted between text objects. */
+    private static boolean isSyntheticBreak(TextChar c) {
+        return (c.unicode() == '\n' || c.unicode() == '\r') && c.width() == 0f && c.height() == 0f;
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {
