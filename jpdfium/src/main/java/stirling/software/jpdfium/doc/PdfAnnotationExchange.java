@@ -267,7 +267,20 @@ public final class PdfAnnotationExchange {
         if (annotsIdx < 0) return new ImportResult(0, 0, List.of("No /Annots array in FDF"));
 
         int arrayStart = fdfStr.indexOf('[', annotsIdx);
-        int arrayEnd = fdfStr.indexOf(']', arrayStart);
+        // Match the closing bracket by depth: annotation dicts contain their own
+        // arrays (e.g. /Rect [...]), so the first ']' is not the end of /Annots.
+        int arrayEnd = -1;
+        if (arrayStart >= 0) {
+            int depth = 0;
+            for (int i = arrayStart; i < fdfStr.length(); i++) {
+                char c = fdfStr.charAt(i);
+                if (c == '[') depth++;
+                else if (c == ']') {
+                    depth--;
+                    if (depth == 0) { arrayEnd = i; break; }
+                }
+            }
+        }
         if (arrayStart < 0 || arrayEnd < 0) return new ImportResult(0, 0, List.of("Malformed /Annots array"));
 
         String annotsStr = fdfStr.substring(arrayStart + 1, arrayEnd);
@@ -382,10 +395,11 @@ public final class PdfAnnotationExchange {
                 if (ok == 0) return;
             } catch (Throwable t) { return; }
 
+            // FS_RECTF layout is {left, top, right, bottom}.
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
-            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
+            float top = rect.get(ValueLayout.JAVA_FLOAT, 4);
             float right = rect.get(ValueLayout.JAVA_FLOAT, 8);
-            float top = rect.get(ValueLayout.JAVA_FLOAT, 12);
+            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 12);
 
             // Get color
             MemorySegment r = arena.allocate(ValueLayout.JAVA_INT);
@@ -447,10 +461,11 @@ public final class PdfAnnotationExchange {
                 if (ok == 0) return;
             } catch (Throwable t) { return; }
 
+            // FS_RECTF layout is {left, top, right, bottom}.
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
-            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
+            float top = rect.get(ValueLayout.JAVA_FLOAT, 4);
             float right = rect.get(ValueLayout.JAVA_FLOAT, 8);
-            float top = rect.get(ValueLayout.JAVA_FLOAT, 12);
+            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 12);
 
             sb.append("  << /Type /Annot /Subtype /").append(subtypeName);
             sb.append(" /Page ").append(pageIndex);
@@ -565,7 +580,8 @@ public final class PdfAnnotationExchange {
                 "<polyline ", "<polyline>", "<stamp ", "<stamp>",
                 "<caret ", "<caret>", "<ink ", "<ink>",
                 "<link ", "<link>", "<fileattachment ", "<fileattachment>",
-                "<sound ", "<sound>", "<redact ", "<redact>"};
+                "<sound ", "<sound>", "<movie ", "<movie>",
+                "<richmedia ", "<richmedia>", "<redact ", "<redact>"};
 
         int earliest = -1;
         for (String tag : tags) {

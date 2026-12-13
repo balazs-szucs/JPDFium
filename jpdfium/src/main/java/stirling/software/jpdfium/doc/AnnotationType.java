@@ -25,15 +25,15 @@ public enum AnnotationType {
     INK(15, "ink", "Ink"),
     POPUP(16, null, null),
     FILE_ATTACHMENT(17, "fileattachment", null),
-    SOUND(18, "sound", null),
-    MOVIE(19, null, null),
+    SOUND(18, "sound", "Sound"),
+    MOVIE(19, "movie", "Movie"),
     WIDGET(20, null, null),
     SCREEN(21, null, null),
     PRINTER_MARK(22, null, null),
     TRAP_NET(23, null, null),
     WATERMARK(24, null, null),
     THREE_D(25, null, null),
-    RICH_MEDIA(26, null, null),
+    RICH_MEDIA(26, "richmedia", "RichMedia"),
     XFA_WIDGET(27, null, null),
     REDACT(28, "redact", "Redact");
 
@@ -54,6 +54,16 @@ public enum AnnotationType {
 
     /** FDF /Subtype name (mixed case), or {@code null} if not supported. */
     public String fdfName() { return fdfName; }
+
+    /**
+     * True for Sound, Movie and RichMedia annotations. JPDFium enumerates these and renders
+     * their appearance (poster) streams, but never plays them, extracts their media payloads,
+     * or creates them: {@code FPDFPage_CreateAnnot} returns null for these subtypes, and the
+     * creation APIs throw instead of pretending an empty media annotation was made.
+     */
+    public boolean isMedia() {
+        return this == SOUND || this == MOVIE || this == RICH_MEDIA;
+    }
 
     /**
      * Cached {@link #values()}: the implicit call clones the constant array, and the lookups below

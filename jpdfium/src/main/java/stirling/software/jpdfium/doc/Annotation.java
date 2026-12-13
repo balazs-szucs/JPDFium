@@ -34,4 +34,13 @@ public record Annotation(
     public boolean isRedaction() {
         return type == AnnotationType.REDACT;
     }
+
+    /**
+     * Returns true if this is a Sound, Movie or RichMedia annotation. Such annotations are
+     * enumerated and their poster appearance is rendered, but their media is never played,
+     * extracted or created by JPDFium; see {@link AnnotationType#isMedia()}.
+     */
+    public boolean isMedia() {
+        return type != null && type.isMedia();
+    }
 }

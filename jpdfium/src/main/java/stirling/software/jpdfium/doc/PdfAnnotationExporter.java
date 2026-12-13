@@ -4,6 +4,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.panama.AnnotationBindings;
+import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
 import java.lang.foreign.Arena;
@@ -113,7 +114,13 @@ public final class PdfAnnotationExporter {
 
             try (PdfPage page = doc.page(d.pageIndex())) {
                 MemorySegment rawPage = page.rawHandle();
-                AnnotationType type = AnnotationType.valueOf(d.type());
+                AnnotationType type;
+                try {
+                    type = AnnotationType.valueOf(d.type());
+                } catch (IllegalArgumentException | NullPointerException e) {
+                    // Unknown type names are skipped, not fatal to the whole import.
+                    continue;
+                }
 
                 MemorySegment annot;
                 try {
@@ -126,10 +133,11 @@ public final class PdfAnnotationExporter {
                     // Set rect
                     try (Arena arena = Arena.ofConfined()) {
                         MemorySegment rect = arena.allocate(AnnotationBindings.FS_RECTF_LAYOUT);
+                        // FS_RECTF layout is {left, top, right, bottom}.
                         rect.set(ValueLayout.JAVA_FLOAT, 0, d.left());
-                        rect.set(ValueLayout.JAVA_FLOAT, 4, d.bottom());
+                        rect.set(ValueLayout.JAVA_FLOAT, 4, d.top());
                         rect.set(ValueLayout.JAVA_FLOAT, 8, d.right());
-                        rect.set(ValueLayout.JAVA_FLOAT, 12, d.top());
+                        rect.set(ValueLayout.JAVA_FLOAT, 12, d.bottom());
                         try {
                             int ok = (int) AnnotationBindings.FPDFAnnot_SetRect.invokeExact(annot, rect);
             if (ok == 0) {
@@ -146,6 +154,21 @@ public final class PdfAnnotationExporter {
                 throw new JPDFiumException("FPDFAnnot_SetColor failed");
             }
                     } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+
+                    // Set contents (the exported contents must survive the round trip).
+                    if (d.contents() != null && !d.contents().isEmpty()) {
+                        try (Arena arena = Arena.ofConfined()) {
+                            MemorySegment key = arena.allocateFrom(AnnotationKeys.CONTENTS);
+                            MemorySegment value = FfmHelper.toWideString(arena, d.contents());
+                            try {
+                                int ok = (int) AnnotationBindings.FPDFAnnot_SetStringValue.invokeExact(
+                                        annot, key, value);
+                                if (ok == 0) {
+                                    throw new JPDFiumException("FPDFAnnot_SetStringValue failed");
+                                }
+                            } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+                        }
+                    }
 
                     created++;
                 } finally {
@@ -174,10 +197,11 @@ public final class PdfAnnotationExporter {
                 if (ok == 0) return null;
             } catch (Throwable t) { return null; }
 
+            // FS_RECTF layout is {left, top, right, bottom}.
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
-            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
+            float top = rect.get(ValueLayout.JAVA_FLOAT, 4);
             float right = rect.get(ValueLayout.JAVA_FLOAT, 8);
-            float top = rect.get(ValueLayout.JAVA_FLOAT, 12);
+            float bottom = rect.get(ValueLayout.JAVA_FLOAT, 12);
 
             // Get color
             MemorySegment r = arena.allocate(ValueLayout.JAVA_INT);
@@ -199,8 +223,11 @@ public final class PdfAnnotationExporter {
                 }
             } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
 
+            String contents = PdfAnnotations.getAnnotStringValue(annot, AnnotationKeys.CONTENTS)
+                    .orElse(null);
+
             return new AnnotationData(pageIndex, typeName, left, bottom, right, top,
-                    null, ri, gi, bi, ai);
+                    contents, ri, gi, bi, ai);
         }
     }
 

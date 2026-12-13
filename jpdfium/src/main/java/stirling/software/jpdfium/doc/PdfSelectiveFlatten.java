@@ -59,7 +59,11 @@ public final class PdfSelectiveFlatten {
                 } catch (Throwable t) { continue; }
 
                 AnnotationType annType = AnnotationType.fromCode(subtype);
-                if (annType != null && types.contains(annType)) {
+                // Media annotations (Sound/Movie/RichMedia) are never flattened here: removing
+                // the annotation and regenerating page content does not bake their poster
+                // appearance into the page, so counting them as flattened would silently
+                // delete the poster while claiming it was baked in.
+                if (annType != null && types.contains(annType) && !annType.isMedia()) {
                     // Remove annotation (it gets baked into the page content stream)
                     try {
                         int ok = (int) AnnotationBindings.FPDFPage_RemoveAnnot.invokeExact(rawPage, i);
@@ -87,6 +91,8 @@ public final class PdfSelectiveFlatten {
 
     /**
      * Flatten all annotations EXCEPT the given types (keep those interactive).
+     * Sound/Movie/RichMedia annotations are always kept, even if not listed in
+     * {@code keep}; see {@link #flatten(MemorySegment, Set)}.
      *
      * @param rawPage raw FPDF_PAGE handle
      * @param keep    annotation types to keep interactive

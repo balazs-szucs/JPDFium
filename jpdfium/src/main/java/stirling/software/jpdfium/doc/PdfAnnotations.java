@@ -99,6 +99,12 @@ public final class PdfAnnotations {
     /**
      * Create a new annotation of the given type.
      *
+     * <p>Sound, Movie and RichMedia annotations cannot be created this way:
+     * {@code FPDFPage_CreateAnnot} returns null for those subtypes (a media payload
+     * cannot be synthesised), so this method throws {@link JPDFiumException} instead
+     * of pretending an empty media annotation exists. Existing media annotations can
+     * still be enumerated, rendered (poster appearance) and removed.
+     *
      * @param page    raw FPDF_PAGE segment
      * @param type    the annotation subtype
      * @param rect    the bounding rectangle (PDF page coordinates)
