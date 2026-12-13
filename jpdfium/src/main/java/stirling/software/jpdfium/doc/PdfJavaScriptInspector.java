@@ -41,6 +41,10 @@ public final class PdfJavaScriptInspector {
 
     /**
      * Get document-level JavaScript actions.
+     *
+     * <p>This is an always-fresh native read of the name tree on every call.
+     * Callers holding a {@code PdfDocument} should prefer its generation-stamped
+     * cached equivalent, which skips the native re-read between edits.
      */
     public static List<JsAction> documentScripts(MemorySegment rawDoc) {
         int count;
@@ -146,8 +150,8 @@ public final class PdfJavaScriptInspector {
             long needed = (long) mh.invokeExact(jsAction, MemorySegment.NULL, 0L);
             if (needed <= 2) return "";
             MemorySegment buf = arena.allocate(needed);
-            mh.invokeExact(jsAction, buf, needed);
-            return FfmHelper.fromWideString(buf, needed);
+            long written = (long) mh.invokeExact(jsAction, buf, needed);
+            return FfmHelper.fromWideString(buf, written > 2 && written <= needed ? written : needed);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return "";

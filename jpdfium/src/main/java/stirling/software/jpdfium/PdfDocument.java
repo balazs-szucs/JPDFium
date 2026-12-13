@@ -3,11 +3,13 @@ package stirling.software.jpdfium;
 import java.io.BufferedOutputStream;
 import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.Bookmark;
+import stirling.software.jpdfium.doc.JsAction;
 import stirling.software.jpdfium.doc.MetadataTag;
 import stirling.software.jpdfium.doc.PageBoxes;
 import stirling.software.jpdfium.doc.PdfAnnotations;
 import stirling.software.jpdfium.doc.PdfAttachments;
 import stirling.software.jpdfium.doc.PdfBookmarks;
+import stirling.software.jpdfium.doc.PdfJavaScriptInspector;
 import stirling.software.jpdfium.doc.PdfMerger;
 import stirling.software.jpdfium.doc.PdfMetadata;
 import stirling.software.jpdfium.doc.PdfNamedPages;
@@ -57,6 +59,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -97,6 +100,17 @@ public final class PdfDocument implements AutoCloseable {
 
     /** Set once on the first content edit; survives handle reloads, unlike {@link #contentGeneration}. */
     private volatile boolean contentModified;
+
+    /**
+     * Generation-stamped snapshot of document-level JavaScript actions served by
+     * {@link #documentJavaScripts()}. Stamped with the content generation, the
+     * structural epoch and the raw segment identity at fetch time; any edit that
+     * bumps the generation or reloads the raw handle invalidates it.
+     */
+    private volatile CachedDocumentJavaScripts cachedDocumentJavaScripts;
+
+    private record CachedDocumentJavaScripts(int contentGeneration, int structureEpoch,
+            MemorySegment rawDoc, List<JsAction> scripts) {}
 
     /**
      * Temporary file this document owns, deleted on {@link #close()}.
@@ -154,6 +168,7 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+        cachedDocumentJavaScripts = null;
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */
@@ -179,6 +194,7 @@ public final class PdfDocument implements AutoCloseable {
     public void markContentModified() {
         contentGeneration.incrementAndGet();
         contentModified = true;
+        cachedDocumentJavaScripts = null;
     }
 
     /**
@@ -1723,6 +1739,46 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     /**
+     * Get the document-level JavaScript actions (the {@code /Names/JavaScript}
+     * name tree entries) in document order.
+     *
+     * <p>Repeated calls at the same document generation serve a cached snapshot
+     * instead of re-reading the native name tree on every call: the snapshot is
+     * stamped with the content generation, structural epoch and raw segment
+     * identity, and any content edit, handle reload or raw-handle escape (all of
+     * which bump the generation) invalidates it. The snapshot is a defensive
+     * unmodifiable copy of the native read (the records themselves are
+     * immutable), so caller mutation attempts throw and cannot poison the
+     * cache. Reading this list does not mark the document as modified. Writing
+     * through a retained raw handle remains outside the edit tracking contract,
+     * as documented on {@link #rawHandleForRead()}.
+     *
+     * <p>{@link PdfJavaScriptInspector#documentScripts(MemorySegment)} remains an
+     * always-fresh native read for callers holding a raw segment directly.
+     *
+     * @return unmodifiable snapshot of the document-level scripts
+     */
+    public List<JsAction> documentJavaScripts() {
+        MemorySegment raw = rawHandleForRead();
+        int generation = contentGeneration.get();
+        int epoch = structureEpoch.get();
+        CachedDocumentJavaScripts cached = cachedDocumentJavaScripts;
+        if (cached != null && cached.contentGeneration() == generation
+                && cached.structureEpoch() == epoch && cached.rawDoc() == raw) {
+            return cached.scripts();
+        }
+        List<JsAction> snapshot = Collections.unmodifiableList(
+                new ArrayList<>(PdfJavaScriptInspector.documentScripts(raw)));
+        // Publish only if no mutation raced the native rebuild.
+        if (contentGeneration.get() == generation && structureEpoch.get() == epoch
+                && rawDocSegment == raw) {
+            cachedDocumentJavaScripts =
+                    new CachedDocumentJavaScripts(generation, epoch, raw, snapshot);
+        }
+        return snapshot;
+    }
+
+    /**
      * Add an embedded file attachment.
      *
      * @param name     filename for the attachment
@@ -1821,6 +1877,7 @@ public final class PdfDocument implements AutoCloseable {
         // compareAndSet, not check-then-set: a lost race here frees the same
         // native document twice and corrupts the heap.
         if (!closed.compareAndSet(false, true)) return;
+        cachedDocumentJavaScripts = null;
         try {
             JpdfiumLib.docClose(handle);
         } finally {
