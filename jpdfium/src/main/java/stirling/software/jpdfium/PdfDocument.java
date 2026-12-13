@@ -1,5 +1,6 @@
 package stirling.software.jpdfium;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import stirling.software.jpdfium.doc.Attachment;
 import stirling.software.jpdfium.doc.Bookmark;
@@ -53,6 +54,7 @@ import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -116,6 +118,14 @@ public final class PdfDocument implements AutoCloseable {
      */
     private volatile Path sourcePath;
     private volatile byte[] sourceBytes;
+
+    /**
+     * Cached open-time signature detection: PDFium's signature count plus a raw
+     * {@code /ByteRange} array scan of the retained source (PDFium misses
+     * signature dictionaries that no AcroForm field references). Null until the
+     * first save asks, so read-only users never pay for the scan.
+     */
+    private volatile Boolean signedAtOpen;
 
     PdfDocument(long handle) {
         this(handle, null);
@@ -1205,7 +1215,19 @@ public final class PdfDocument implements AutoCloseable {
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
         // Staging, reopen validation, and publish all live in docSaveToFile
         // (via OutputTransaction.publish); duplicating the probe here would
-        // let the two paths drift.
+        // let the two paths drift. A signed document is published from an
+        // append-only incremental save instead, so its signed revision and
+        // signature dictionary stay byte-identical; if the native incremental
+        // save refuses (e.g. after redaction) the full save below is the
+        // documented fallback and no destination is touched by the attempt.
+        if (isSigned()) {
+            try {
+                JpdfiumLib.docSaveIncrementalToFile(handle, destination, opts);
+                return;
+            } catch (JPDFiumException _) {
+                // Fall through to the full save.
+            }
+        }
         JpdfiumLib.docSaveToFile(handle, destination, opts);
     }
 
@@ -1245,7 +1267,16 @@ public final class PdfDocument implements AutoCloseable {
      */
     public void saveTo(WritableByteChannel channel, SaveOptions options) throws IOException {
         ensureOpen();
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        if (isSigned()) {
+            try {
+                JpdfiumLib.docSaveIncrementalTo(handle, channel, opts);
+                return;
+            } catch (JPDFiumException _) {
+                // Fall through to the full save.
+            }
+        }
+        JpdfiumLib.docSaveTo(handle, channel, opts);
     }
 
     /**
@@ -1281,7 +1312,7 @@ public final class PdfDocument implements AutoCloseable {
         ensureOpen();
         if (out == null) throw new IllegalArgumentException("out must not be null");
         WritableByteChannel channel = Channels.newChannel(out);
-        JpdfiumLib.docSaveTo(handle, channel, options == null ? SaveOptions.fast() : options);
+        saveTo(channel, options);
     }
 
     /**
@@ -1290,7 +1321,7 @@ public final class PdfDocument implements AutoCloseable {
      */
     public Path saveToTempFile() {
         ensureOpen();
-        return JpdfiumLib.docSaveToTempFile(handle, SaveOptions.fast());
+        return saveToTempFile(SaveOptions.fast());
     }
 
     /**
@@ -1302,15 +1333,41 @@ public final class PdfDocument implements AutoCloseable {
      */
     public Path saveToTempFile(SaveOptions options) {
         ensureOpen();
-        return JpdfiumLib.docSaveToTempFile(handle, options == null ? SaveOptions.fast() : options);
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        if (isSigned()) {
+            try {
+                return JpdfiumLib.docSaveIncrementalToTempFile(handle, opts);
+            } catch (JPDFiumException _) {
+                // Fall through to the full save.
+            }
+        }
+        return JpdfiumLib.docSaveToTempFile(handle, opts);
     }
 
     /**
      * Serialise the document to a byte array.
      *
+     * <p>A signed document is serialised incrementally (append-only) so its
+     * signed revision stays byte-identical - a full rewrite would move or drop
+     * the signature dictionary and invalidate its {@code /ByteRange}. Use
+     * {@link #saveBytesFull()} when a compact full rewrite is explicitly wanted.
+     *
      * @return PDF bytes
      */
     public byte[] saveBytes() {
+        ensureOpen();
+        return isSigned() ? saveBytesPreservingSignature() : JpdfiumLib.docSaveBytes(handle);
+    }
+
+    /**
+     * Serialise the document with a full rewrite, even when it is signed.
+     * This invalidates any existing digital signature (the signed bytes are
+     * rewritten and old revisions dropped); it exists for callers that need a
+     * compact snapshot and will handle the signature themselves.
+     *
+     * @return PDF bytes from a full rewrite
+     */
+    public byte[] saveBytesFull() {
         ensureOpen();
         return JpdfiumLib.docSaveBytes(handle);
     }
@@ -1676,6 +1733,144 @@ public final class PdfDocument implements AutoCloseable {
      */
     public List<Signature> signatures() {
         return PdfSignatures.list(rawHandleForRead());
+    }
+
+    /**
+     * True when the document as opened carries a digital signature: a signature
+     * PDFium enumerates through the AcroForm, or a raw {@code /ByteRange} array
+     * in the open-time bytes (PDFium misses signature dictionaries that no
+     * AcroForm field references). Detected once, on first use, and cached.
+     * Saves of a signed document are routed through an incremental (append-only)
+     * save so the signed revision - its bytes and signature dictionary - stays
+     * byte-identical instead of being rewritten away by a full save.
+     */
+    public boolean isSigned() {
+        Boolean cached = signedAtOpen;
+        if (cached != null) return cached;
+        ensureOpen();
+        boolean signed = false;
+        try {
+            signed = signatureCount() > 0;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+        }
+        if (!signed) {
+            byte[] retained = sourceBytes;
+            if (retained != null) {
+                signed = containsByteRangeArray(retained);
+            } else {
+                Path source = sourcePath != null ? sourcePath : ownedTempFile;
+                if (source != null) {
+                    signed = fileContainsByteRangeArray(source);
+                }
+            }
+        }
+        signedAtOpen = signed;
+        return signed;
+    }
+
+    /** ISO 32000 signature dictionaries announce themselves with /ByteRange. */
+    private static final byte[] BYTE_RANGE_KEY = "/ByteRange".getBytes(StandardCharsets.US_ASCII);
+
+    /** True when the bytes carry a {@code /ByteRange [int int int int]} array. */
+    private static boolean containsByteRangeArray(byte[] pdf) {
+        outer:
+        for (int i = 0; i + BYTE_RANGE_KEY.length <= pdf.length; i++) {
+            if (pdf[i] != '/') continue;
+            for (int j = 1; j < BYTE_RANGE_KEY.length; j++) {
+                if (pdf[i + j] != BYTE_RANGE_KEY[j]) continue outer;
+            }
+            if (byteRangeArrayAt(pdf, i + BYTE_RANGE_KEY.length)) return true;
+        }
+        return false;
+    }
+
+    /** A signature /ByteRange is a direct array of four non-negative integers. */
+    private static boolean byteRangeArrayAt(byte[] pdf, int pos) {
+        pos = skipPdfSpace(pdf, pos);
+        if (pos >= pdf.length || pdf[pos] != '[') return false;
+        pos++;
+        for (int i = 0; i < 4; i++) {
+            pos = skipPdfSpace(pdf, pos);
+            if (pos >= pdf.length || pdf[pos] < '0' || pdf[pos] > '9') return false;
+            long value = 0;
+            while (pos < pdf.length && pdf[pos] >= '0' && pdf[pos] <= '9') {
+                value = value * 10 + (pdf[pos++] - '0');
+                if (value > Integer.MAX_VALUE) return false;
+            }
+        }
+        pos = skipPdfSpace(pdf, pos);
+        return pos < pdf.length && pdf[pos] == ']';
+    }
+
+    private static int skipPdfSpace(byte[] pdf, int pos) {
+        for (;;) {
+            while (pos < pdf.length
+                    && (pdf[pos] == ' ' || pdf[pos] == '\t' || pdf[pos] == '\r'
+                            || pdf[pos] == '\n' || pdf[pos] == '\f')) {
+                pos++;
+            }
+            if (pos >= pdf.length || pdf[pos] != '%') return pos;
+            while (pos < pdf.length && pdf[pos] != '\n' && pdf[pos] != '\r') pos++;
+        }
+    }
+
+    /**
+     * Streaming scan for the /ByteRange key (bounded memory). Only when the key
+     * occurs at all is the file materialised to validate the array shape, so
+     * unsigned documents pay one streaming pass, once, instead of a heap copy.
+     */
+    private static boolean fileContainsByteRangeArray(Path file) {
+        boolean found = false;
+        try (InputStream in = new BufferedInputStream(Files.newInputStream(file))) {
+            byte[] chunk = new byte[64 * 1024];
+            byte[] tail = new byte[0];
+            int n;
+            while (!found && (n = in.read(chunk)) >= 0) {
+                byte[] window = new byte[tail.length + n];
+                System.arraycopy(tail, 0, window, 0, tail.length);
+                System.arraycopy(chunk, 0, window, tail.length, n);
+                found = containsKey(window, BYTE_RANGE_KEY);
+                int keep = Math.min(window.length, BYTE_RANGE_KEY.length - 1);
+                tail = new byte[keep];
+                System.arraycopy(window, window.length - keep, tail, 0, keep);
+            }
+        } catch (IOException | RuntimeException _) {
+            return false;
+        }
+        if (!found) return false;
+        try {
+            return containsByteRangeArray(Files.readAllBytes(file));
+        } catch (IOException | RuntimeException _) {
+            return false;
+        }
+    }
+
+    private static boolean containsKey(byte[] haystack, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= haystack.length; i++) {
+            if (haystack[i] != needle[0]) continue;
+            for (int j = 1; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Incremental bytes for a signed document, falling back to a full rewrite
+     * when the native incremental save refuses (after redaction, whose full
+     * save must drop the original content, or on a rebased document whose
+     * current base is not appendable). A failed incremental attempt leaves the
+     * document live, so the fallback cannot lose edits made before it.
+     */
+    private byte[] saveBytesPreservingSignature() {
+        try {
+            return JpdfiumLib.docSaveIncremental(handle);
+        } catch (JPDFiumException _) {
+            return JpdfiumLib.docSaveBytes(handle);
+        }
     }
 
     /** Number of digital signatures PDFium finds, without reading their details. */

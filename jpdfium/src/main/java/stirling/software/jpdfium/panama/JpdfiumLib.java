@@ -713,6 +713,86 @@ public final class JpdfiumLib {
         if (channel == null) throw new IllegalArgumentException("channel must not be null");
         SaveOptions opts = options == null ? SaveOptions.fast() : options;
         Path tmp = docSaveToTempFile(doc, opts);
+        transferStagedToChannel(tmp, channel);
+    }
+
+    /**
+     * Append-only counterpart of {@link #docSaveToFile}: the incremental bytes
+     * are staged beside the destination and published through the same
+     * transaction, so a signed document keeps its signed revision
+     * byte-identical. Refusals from the native incremental save (e.g. after
+     * redaction) propagate and leave the destination untouched.
+     */
+    public static void docSaveIncrementalToFile(long doc, Path destination, SaveOptions options) {
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        try (OutputTransaction tx = OutputTransaction.begin(destination, opts.durable())) {
+            byte[] incremental;
+            Lock saveLock = QpdfLib.acquireSaveReadLock();
+            try {
+                incremental = docSaveIncremental(doc);
+            } finally {
+                QpdfLib.releaseSaveLock(saveLock);
+            }
+            Files.write(tx.staging(), incremental);
+            tx.publish(opts);
+        } catch (IOException e) {
+            throw new JPDFiumException("docSaveIncrementalToFile failed", e);
+        }
+    }
+
+    /**
+     * Append-only counterpart of {@link #docSaveToTempFile}: an owned temp file
+     * holding the incremental save, validated against the same output policy.
+     */
+    public static Path docSaveIncrementalToTempFile(long doc, SaveOptions options) {
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        Path tmp;
+        try {
+            try {
+                tmp = Files.createTempFile("jpdfium-save-", ".pdf",
+                        PosixFilePermissions.asFileAttribute(
+                                PosixFilePermissions.fromString("rw-------")));
+            } catch (UnsupportedOperationException e) {
+                tmp = Files.createTempFile("jpdfium-save-", ".pdf");
+            }
+        } catch (IOException e) {
+            throw new JPDFiumException("save temp creation failed", e);
+        }
+        try {
+            byte[] incremental;
+            Lock saveLock = QpdfLib.acquireSaveReadLock();
+            try {
+                incremental = docSaveIncremental(doc);
+            } finally {
+                QpdfLib.releaseSaveLock(saveLock);
+            }
+            Files.write(tmp, incremental);
+            OutputTransaction.validateStaged(tmp, opts);
+            return tmp;
+        } catch (Throwable t) {
+            OutputTransaction.deleteQuietly(tmp);
+            if (t instanceof JPDFiumException jex) throw jex;
+            if (t instanceof IOException ioe) throw new JPDFiumException("save failed", ioe);
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("save failed", t);
+        }
+    }
+
+    /**
+     * Append-only counterpart of {@link #docSaveTo(long, WritableByteChannel, SaveOptions)}:
+     * spools the incremental save to an owned temp file, then transfers it with
+     * the same bounded chunks, so signed documents reach channels unchanged.
+     */
+    public static void docSaveIncrementalTo(long doc, WritableByteChannel channel, SaveOptions options)
+            throws IOException {
+        if (channel == null) throw new IllegalArgumentException("channel must not be null");
+        SaveOptions opts = options == null ? SaveOptions.fast() : options;
+        Path tmp = docSaveIncrementalToTempFile(doc, opts);
+        transferStagedToChannel(tmp, channel);
+    }
+
+    private static void transferStagedToChannel(Path tmp, WritableByteChannel channel)
+            throws IOException {
         try (FileChannel in = FileChannel.open(tmp, StandardOpenOption.READ)) {
             ByteBuffer buf = ByteBuffer.allocate(SAVE_TRANSFER_BYTES);
             int zeroSpins = 0;

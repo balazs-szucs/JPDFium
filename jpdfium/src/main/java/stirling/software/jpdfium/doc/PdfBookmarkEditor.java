@@ -217,7 +217,8 @@ public final class PdfBookmarkEditor {
 
     private record HeadingCandidate(String text, int pageIndex, float fontSize) {}
 
-    private record OutlineMetadata(long prevXrefStart, int trailerSize, int rootObjNum, String rootDict) {}
+    private record OutlineMetadata(long prevXrefStart, int trailerSize, int rootObjNum, String rootDict,
+            String trailerEntries) {}
 
     /**
      * Reads the trailer and catalog the appendix must extend. Only a classic xref
@@ -243,7 +244,8 @@ public final class PdfBookmarkEditor {
         if (rootDict == null) {
             throw new JPDFiumException("Catalog object " + rootObjNum + " is not a readable dictionary");
         }
-        return new OutlineMetadata(prevXrefStart, trailerSize, rootObjNum, rootDict);
+        return new OutlineMetadata(prevXrefStart, trailerSize, rootObjNum, rootDict,
+                trailerEntries(tail));
     }
 
     private static String readWindow(Path file, long offset, int len) throws IOException {
@@ -498,7 +500,8 @@ public final class PdfBookmarkEditor {
         appendix.append("trailer\n");
         appendix.append("<< /Size ").append(newSize)
                 .append(" /Prev ").append(metadata.prevXrefStart())
-                .append(" /Root ").append(metadata.rootObjNum()).append(" 0 R >>\n");
+                .append(" /Root ").append(metadata.rootObjNum()).append(" 0 R")
+                .append(metadata.trailerEntries()).append(" >>\n");
         appendix.append("startxref\n").append(xrefOffset).append('\n');
         appendix.append("%%EOF\n");
     }
@@ -643,6 +646,31 @@ public final class PdfBookmarkEditor {
         } catch (NumberFormatException _) {
             return 1;
         }
+    }
+
+    private static final Pattern TRAILER_ID_PATTERN = Pattern.compile("/ID\\s*\\[[^\\]]*\\]");
+    private static final Pattern TRAILER_INFO_PATTERN = Pattern.compile("/Info\\s+\\d+\\s+\\d+\\s+R");
+    private static final Pattern TRAILER_ENCRYPT_PATTERN = Pattern.compile("/Encrypt\\s+\\d+\\s+\\d+\\s+R");
+
+    /**
+     * Entries of the base file's last trailer that an incremental trailer must
+     * carry over ({@code /ID}, {@code /Info}, {@code /Encrypt}). Dropping them
+     * breaks the revision chain: readers lose the document identity and Info
+     * reference the earlier revision published, and an encrypted base would
+     * lose its encryption dictionary entirely. {@code /Size} and {@code /Prev}
+     * are recomputed by the writer, and {@code /Root} is written explicitly.
+     */
+    private static String trailerEntries(String tail) {
+        int trailerAt = tail.lastIndexOf("trailer");
+        String trailer = trailerAt >= 0 ? tail.substring(trailerAt) : tail;
+        StringBuilder entries = new StringBuilder();
+        var id = TRAILER_ID_PATTERN.matcher(trailer);
+        if (id.find()) entries.append(' ').append(id.group());
+        var info = TRAILER_INFO_PATTERN.matcher(trailer);
+        if (info.find()) entries.append(' ').append(info.group());
+        var encrypt = TRAILER_ENCRYPT_PATTERN.matcher(trailer);
+        if (encrypt.find()) entries.append(' ').append(encrypt.group());
+        return entries.toString();
     }
 
     private static String injectOutlinesKey(String catalogDict, int outlinesObjNum) {

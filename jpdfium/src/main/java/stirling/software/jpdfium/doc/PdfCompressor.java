@@ -2,6 +2,7 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
+import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
 
@@ -25,7 +26,9 @@ import java.util.zip.Inflater;
  * <p>Combines compression strategies in an optimal pipeline:
  * <ol>
  *   <li><strong>Signed PDFs</strong>: documents containing digital signatures are
- *       returned byte-for-byte unchanged - any rewrite invalidates the signature.</li>
+ *       never rewritten - an untouched signed document is returned byte-for-byte,
+ *       and edits to one are appended as an incremental revision so the signed
+ *       revision stays byte-identical (any full rewrite invalidates it).</li>
  *   <li><strong>Images</strong> (in-process): downsampling by effective DPI or longest
  *       pixel edge, and JPEG re-encoding via {@link PdfImageOptimizer} (skipped for
  *       PDF/A documents)</li>
@@ -195,8 +198,11 @@ public final class PdfCompressor {
         }
 
         // Snapshot of the live document carrying any in-memory edits, so the size
-        // guarantee can fall back to it without discarding them.
-        byte[] openStateBytes = originalBytesKnown ? doc.saveBytes() : sourceBytes;
+        // guarantee can fall back to it without discarding them. Always a full
+        // rewrite here: it is the comparison baseline for the signed fast path
+        // below, and the signed-modified path swaps in an incremental snapshot
+        // (see baseBytes) instead of returning this one.
+        byte[] openStateBytes = originalBytesKnown ? doc.saveBytesFull() : sourceBytes;
 
         // 0. Signed documents are never rewritten: recompression would
         //    invalidate the signature's /ByteRange coverage.
@@ -222,11 +228,12 @@ public final class PdfCompressor {
             if (originalBytesKnown) {
                 // The caller modified a signed document after opening it, so the
                 // open-time bytes no longer match the live document. Serialize the
-                // edits rather than silently discarding them; the signature is
-                // likely already invalid by then.
+                // edits rather than silently discarding them, but append them as
+                // a new incremental revision (see baseBytes below) so the bytes
+                // the signature seals stay byte-identical.
                 warnings.add("Document contains a digital signature and was modified after it "
-                        + "was opened; the live document is serialized and the signature may "
-                        + "already be invalid.");
+                        + "was opened; the edits are appended as a new incremental revision "
+                        + "so the signature still seals its original revision.");
             } else {
                 // Signed but the original bytes are unavailable (e.g. a stream/owned
                 // document opened before byte retention). Warn and skip every
@@ -280,7 +287,19 @@ public final class PdfCompressor {
 
         // Bytes carrying every pass so far. Passes run on copies opened from these,
         // never on the caller's live document, so its open pages stay valid.
+        // A signed document continues from an incremental snapshot: every
+        // byte-changing pass is skipped for it below, and the full-rewrite
+        // snapshot would rewrite the signed revision (moving/dropping the
+        // signature dictionary) even with no passes applied.
         byte[] baseBytes = openStateBytes;
+        if (signed) {
+            try {
+                baseBytes = doc.saveBytesIncremental();
+            } catch (JPDFiumException _) {
+                // Incremental refused (e.g. after redaction): keep the full
+                // snapshot rather than discarding the live edits.
+            }
+        }
 
         // 2. Remove metadata if requested, before serializing.
         if (removeMetadata) {
@@ -461,7 +480,7 @@ public final class PdfCompressor {
         // 7. Monotonic guarantee: never return more than the live document. Fall back
         //    to the in-memory snapshot, never the open-time bytes, so an edit survives.
         if (resultBytes.length > originalSize) {
-            if (resultBytes.length > openStateBytes.length) {
+            if (!signed && resultBytes.length > openStateBytes.length) {
                 resultBytes = openStateBytes;
                 streamsOptimized = false;
                 imagesOptimized = 0;
@@ -498,7 +517,7 @@ public final class PdfCompressor {
             return true;
         }
         try (PdfDocument pristine = PdfDocument.open(sourceBytes)) {
-            return equalIgnoringInstanceId(pristine.saveBytes(), liveBytes);
+            return equalIgnoringInstanceId(pristine.saveBytesFull(), liveBytes);
         } catch (Throwable t) {
             NativeRuntime.rethrowFatal(t);
             return false;
