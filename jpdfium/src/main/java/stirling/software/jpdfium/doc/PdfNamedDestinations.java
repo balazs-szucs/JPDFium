@@ -100,9 +100,25 @@ public final class PdfNamedDestinations {
      */
     public static NamedDestination find(MemorySegment rawDoc, String name) {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment nameSeg = arena.allocateFrom(name);
+            // FPDF_GetNamedDestByName takes a PDF byte string: PDFDocEncoding
+            // bytes for the name, not UTF-8. allocateFrom(name) encoded UTF-8,
+            // so any non-ASCII name that list() returns (decoded from the
+            // PDFDocEncoding or UTF-16BE key) missed here ("café" -> "cafÃ©").
+            // ISO-8859-1 matches PDFDocEncoding across the Latin ranges where
+            // named destinations usually live and is identical for ASCII.
+            byte[] nameBytes = name.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+            MemorySegment nameSeg = arena.allocate(nameBytes.length + 1L);
+            nameSeg.copyFrom(MemorySegment.ofArray(nameBytes));
             MemorySegment dest = (MemorySegment) DocBindings.FPDF_GetNamedDestByName.invokeExact(rawDoc, nameSeg);
-            if (dest.equals(MemorySegment.NULL)) return null;
+            if (dest.equals(MemorySegment.NULL)) {
+                // Names stored as UTF-16BE keys, or PDFDocEncoding characters
+                // outside Latin-1, cannot be queried byte-for-byte; fall back
+                // to the decoded enumeration so find() agrees with list().
+                for (NamedDestination candidate : list(rawDoc)) {
+                    if (candidate.name().equals(name)) return candidate;
+                }
+                return null;
+            }
 
             int pageIndex;
             try {

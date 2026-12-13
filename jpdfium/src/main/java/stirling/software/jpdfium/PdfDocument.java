@@ -82,7 +82,7 @@ import java.util.function.ObjIntConsumer;
  */
 public final class PdfDocument implements AutoCloseable {
 
-    private final long handle;
+    private volatile long handle;
     private volatile MemorySegment rawDocSegment;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicInteger structureEpoch = new AtomicInteger(0);
@@ -154,6 +154,44 @@ public final class PdfDocument implements AutoCloseable {
         this.rawDocSegment = JpdfiumLib.docRawHandle(handle);
         structureEpoch.incrementAndGet();
         contentGeneration.incrementAndGet();
+    }
+
+    /**
+     * Replace the underlying native document with one opened from {@code bytes}.
+     *
+     * <p><strong>Internal use only.</strong> Library operations that rebuild a
+     * document from serialized bytes (page reordering, which must rewrite named
+     * destinations and outline targets onto the new page objects) reload the
+     * live document so the caller's {@code PdfDocument} keeps its identity.
+     * Previously opened pages become stale, exactly as after
+     * {@link #refreshRawHandle()}. The new bytes are retained by reference,
+     * mirroring {@link #open(byte[])}; the caller must not mutate them while
+     * the document is open. Must not be called concurrently with other use.
+     */
+    public void reloadFromBytes(byte[] bytes) {
+        ensureOpen();
+        if (bytes == null || bytes.length == 0) {
+            throw new IllegalArgumentException("bytes must not be null or empty");
+        }
+        // Open first: a failure here leaves the current document untouched.
+        long newHandle = JpdfiumLib.docOpenBytes(bytes);
+        long oldHandle = this.handle;
+        this.handle = newHandle;
+        this.rawDocSegment = JpdfiumLib.docRawHandle(newHandle);
+        this.sourceBytes = bytes;
+        this.sourcePath = null;
+        Path oldTemp = this.ownedTempFile;
+        this.ownedTempFile = null;
+        JpdfiumLib.docClose(oldHandle);
+        if (oldTemp != null) {
+            try {
+                Files.deleteIfExists(oldTemp);
+            } catch (IOException | RuntimeException ignored) {
+                oldTemp.toFile().deleteOnExit();
+            }
+        }
+        invalidateOpenPages();
+        markContentModified();
     }
 
     /** Returns the current structural epoch, bumped by every reload/raster operation. */

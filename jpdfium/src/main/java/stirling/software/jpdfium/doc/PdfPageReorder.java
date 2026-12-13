@@ -143,6 +143,16 @@ public final class PdfPageReorder {
      *
      * <p>Uses PDFium's FPDF_ImportPagesByIndex to copy pages in the desired order
      * into a fresh document, then replaces all pages in the original.
+     *
+     * <p>The imported pages are new objects, so outline items and named
+     * destinations - which reference the original page objects - would be
+     * left dangling (page index -1) by the import/delete alone. When the
+     * document has either, the reordered document is serialized, its
+     * bookmarks are re-applied at the remapped indices, its named
+     * destinations are rewritten onto the new page order, and the live
+     * document is reloaded from the result. Documents with neither keep the
+     * plain in-place path. Previously opened pages are invalidated either
+     * way, as before.
      */
     private static void applyOrder(PdfDocument doc, List<Integer> order) {
         int pageCount = doc.pageCount();
@@ -157,12 +167,42 @@ public final class PdfPageReorder {
         }
         if (isIdentity) return;
 
+        List<NamedDestination> dests = PdfNamedDestinations.list(doc.rawHandleForRead());
+        List<Bookmark> bookmarks = doc.bookmarks();
+
         int[] indices = order.stream().mapToInt(Integer::intValue).toArray();
         PdfPageImporter.importPagesByIndex(rawDocSegment, rawDocSegment, indices, pageCount);
 
         for (int i = pageCount - 1; i >= 0; i--) {
             PdfPageEditor.deletePage(rawDocSegment, i);
         }
+
+        if (dests.isEmpty() && bookmarks.isEmpty()) return;
+
+        byte[] bytes = doc.saveBytes();
+        if (!bookmarks.isEmpty()) {
+            bytes = PdfBookmarkEditor.setBookmarks(bytes, remapBookmarks(bookmarks, order));
+        }
+        List<NamedDestination> remappedDests = remapDestinations(dests, order);
+        if (!remappedDests.isEmpty()) {
+            bytes = PdfNamedDestinationEditor.rewrite(bytes, remappedDests);
+        }
+        doc.reloadFromBytes(bytes);
+    }
+
+    /**
+     * Remap named destinations onto a new page ordering. Destinations whose
+     * target page index is out of range (already dangling before the
+     * reorder) are dropped: they cannot be retargeted.
+     */
+    static List<NamedDestination> remapDestinations(List<NamedDestination> dests, List<Integer> order) {
+        List<NamedDestination> result = new ArrayList<>(dests.size());
+        for (NamedDestination dest : dests) {
+            int newIndex = order.indexOf(dest.pageIndex());
+            if (newIndex < 0) continue;
+            result.add(new NamedDestination(dest.name(), newIndex, dest.x(), dest.y(), dest.zoom(), dest.viewType()));
+        }
+        return result;
     }
 
     /**
