@@ -1,0 +1,74 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 4315 >>
+stream
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 750 Tm /Span << /ActualText (Hello) >> BDC (XXXXX) Tj EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 730 Tm /Span << /ActualText (Hello) >> BDC [(X)-200(X)-200(X)-200(X)-200(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 710 Tm /Span << /ActualText (SPACED) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 690 Tm /Span << /ActualText (Hello world) >> BDC (XXXXXXXXXXX) Tj EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 670 Tm /Span << /ActualText (Hello world) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 650 Tm /Span << /ActualText (one two three) >> BDC [(XXX)-300(XXXXX)-300(XXXXX)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 630 Tm /Span << /ActualText (HelloWorld) >> BDC [(XXXXX)-300(XXXXX)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 610 Tm (pro) Tj /Span << /ActualText (file) >> BDC (XXXX) Tj EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 590 Tm /Span << /ActualText (Hello) >> BDC (XXXXX) Tj EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 134.58 590 Tm (world) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 570 Tm /Span << /ActualText (Hello) >> BDC (XXXXX) Tj EMC (world) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 550 Tm /Span << /ActualText (Hello world) >> BDC (XX) Tj [(XX)-400(XX)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 530 Tm /Span << /ActualText (AVance) >> BDC [(X)150(X)80(X)60(X)40(X)50(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 510 Tm /Span << /ActualText (Tracked) >> BDC 6 Tc (XXXXXXX) Tj EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 490 Tm /Span << /ActualText (Hello  world) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 470 Tm /Span << /ActualText (Hi) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 450 Tm /Span << /ActualText (HelloWorldAgain) >> BDC [(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 430 Tm /Span << /ActualText (Hello) >> BDC (XXXXX) Tj EMC /Span << /ActualText (world) >> BDC (XXXXX) Tj EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 410 Tm /Span << /ActualText (Hello) >> BDC (XXXXX) Tj EMC [-300(world)] TJ ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 390 Tm (pro) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 89.34 390 Tm /Span << /ActualText (file) >> BDC [(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 370 Tm (pro) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 92.7 370 Tm /Span << /ActualText (file) >> BDC [(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 350 Tm /Span << /ActualText (Hello) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 131.22 350 Tm (world) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 330 Tm /Span << /ActualText (Hello) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 134.58 330 Tm (world) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 310 Tm /Span << /ActualText (Hello ) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 131.22 310 Tm (world) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 290 Tm (Hello) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 99.34 290 Tm /Span << /ActualText ( world) >> BDC [(X)-400(X)-400(X)-400(X)-400(X)] TJ EMC ET
+/Span << /ActualText (HelloWorld) >> BDC
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 270 Tm (XX) Tj ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 300 270 Tm [(X)-400(X)] TJ ET
+EMC
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 250 Tm /Span << /ActualText (Hello\tWorld) >> BDC [(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 230 Tm /Span << /ActualText (Hello\nWorld) >> BDC [(X)-400(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 210 Tm /Span << /ActualText (Hello) >> BDC [<58>-400<58>-400<58>-400<58>-400<58>] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 190 Tm /Span << /ActualText (Hello) >> BDC [(X)-400.0(X)-400.5(X)-399.5(X)-400(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 170 Tm /Span << /ActualText (HelloWorld) >> BDC [(XXXXX)-400( )-400(XXXXX)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 150 Tm /Span << /ActualText (Hello world) >> BDC [(X)-150(X)-150(X)-150(X)-150(X)] TJ EMC ET
+BT /F1 12 Tf 0 Tc 0 Tw 1 0 0 1 72 130 Tm /Span << /ActualText (HelloWorld) >> BDC [(X)-100(X)-100(X)-100(X)-100(X)] TJ EMC ET
+
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000004608 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+4705
+%%EOF
