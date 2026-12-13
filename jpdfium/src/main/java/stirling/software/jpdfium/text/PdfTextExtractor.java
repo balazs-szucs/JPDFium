@@ -53,9 +53,48 @@ public final class PdfTextExtractor {
             List<TextChar> chars = packed != null
                     ? parseCharsPacked(packed)
                     : parseCharsJson(page.extractTextJson());
+            chars = repairDegenerateHeights(chars);
             List<TextLine> lines = buildLines(chars);
             return new PageText(pageIndex, lines, chars);
         }
+    }
+
+    /** PDFium's epsilon box height (pt) for glyphs with no base-font outline. */
+    private static final float DEGENERATE_HEIGHT_PT = 0.11f;
+
+    /** Degenerate boxes are at most this fraction of the font size (em). */
+    private static final float DEGENERATE_HEIGHT_EM = 0.002f;
+
+    /**
+     * Repairs epsilon-height boxes that PDFium reports for glyphs with no
+     * outline in the base font program. Colour glyphs commonly look like
+     * this: a COLR/CPAL base glyph (or an sbix glyph) has an empty {@code glyf}
+     * while its colour layers/bitmap carry the painting, so PDFium falls
+     * back to the advance width but only a 0.1pt-tall box on the baseline.
+     * Left alone, such chars give ~0pt-tall words/lines and make line
+     * grouping depend on a ~0pt threshold, splitting runs around descenders
+     * (e.g. "AgA" extracts as "A" / "gA"). The em (font size) is substituted
+     * as the height, keeping x/y/width untouched; MuPDF likewise reports a
+     * full-em char cell for these glyphs. Fully degenerate synthetic chars
+     * (width == height == 0: PDFium-generated spaces/line breaks) and
+     * ordinary ink boxes are left unchanged.
+     */
+    static List<TextChar> repairDegenerateHeights(List<TextChar> chars) {
+        List<TextChar> repaired = null;
+        for (int i = 0; i < chars.size(); i++) {
+            TextChar c = chars.get(i);
+            float size = c.fontSize();
+            boolean degenerate = c.width() > 0
+                    && size > 0
+                    && c.height() < size
+                    && c.height() <= Math.max(DEGENERATE_HEIGHT_PT, size * DEGENERATE_HEIGHT_EM);
+            if (degenerate) {
+                if (repaired == null) repaired = new ArrayList<>(chars);
+                repaired.set(i, new TextChar(c.index(), c.unicode(), c.x(), c.y(),
+                        c.width(), size, c.fontName(), size));
+            }
+        }
+        return repaired != null ? repaired : chars;
     }
 
     /**
