@@ -366,6 +366,11 @@ public final class PdfImageOptimizer {
         // their colour space. Only 8-bit DeviceGray/DeviceRGB are re-embedded.
         if (!roundTrippable(meta)) return false;
 
+        // JBIG2Decode images are left untouched: reading them back would make
+        // PDFium parse the JBIG2 segment headers (including /JBIG2Globals)
+        // for a rewrite this optimizer cannot round-trip anyway.
+        if (isJbig2Encoded(imgObj)) return false;
+
         ImageSource src = readSource(imgObj, meta);
         if (src == null || src.width() <= 0 || src.height() <= 0) return false;
 
@@ -1071,6 +1076,15 @@ public final class PdfImageOptimizer {
 
     // True when the image object's stream is JPEG (DCTDecode), so it can be re-encoded as JPEG.
     private static boolean isJpegOriginal(MemorySegment imgObj) {
+        return hasFilter(imgObj, "DCTDecode");
+    }
+
+    // True when the image object's stream is JBIG2Decode, which is always skipped.
+    private static boolean isJbig2Encoded(MemorySegment imgObj) {
+        return hasFilter(imgObj, "JBIG2Decode");
+    }
+
+    private static boolean hasFilter(MemorySegment imgObj, String filter) {
         if (ImageObjBindings.FPDFImageObj_GetImageFilterCount == null
                 || ImageObjBindings.FPDFImageObj_GetImageFilter == null) {
             return false;
@@ -1082,7 +1096,7 @@ public final class PdfImageOptimizer {
                 MemorySegment buf = arena.allocate(16);
                 long n = (long) ImageObjBindings.FPDFImageObj_GetImageFilter.invokeExact(
                         imgObj, i, buf, 16L);
-                if (n > 0 && "DCTDecode".equals(buf.getString(0))) return true;
+                if (n > 0 && filter.equals(buf.getString(0))) return true;
             }
             return false;
         } catch (Throwable t) {

@@ -1,5 +1,6 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.internal.Jbig2GlobalsGuard;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.model.ColorSpaceType;
 import stirling.software.jpdfium.model.Rect;
@@ -20,6 +21,12 @@ import java.util.Map;
  * Extract images from PDF pages via page object enumeration.
  */
 public final class PdfImageExtractor {
+
+    // JBIG2 images are screened before any native decode (see below): the
+    // pixel cap matches PdfImageOptimizer's, and raw streams above this
+    // size are refused without handing them to the decoder.
+    private static final long MAX_JBIG2_PIXELS = 100_000_000L;
+    private static final long MAX_JBIG2_RAW_BYTES = 256L * 1024 * 1024;
 
     private PdfImageExtractor() {}
 
@@ -117,6 +124,53 @@ public final class PdfImageExtractor {
             ColorSpaceType colorSpace = ColorSpaceType.UNKNOWN;
             byte[] decodedBytes = null;
             byte[] rawBytes = null;
+            String filter = getFirstFilter(obj);
+            boolean metaRead = false;
+
+            // JBIG2Decode: screen the stream before any native JBIG2 decode.
+            // GetRenderedBitmap / GetImageDataDecoded below both make PDFium
+            // parse the segment headers (including /JBIG2Globals), which
+            // allocate per-segment native objects from counts and lengths
+            // declared in the stream itself. Dictionary dimensions and the
+            // raw segment headers are readable without decoding, so refuse
+            // oversize / count-bomb streams here and skip just this image.
+            if ("JBIG2Decode".equals(filter)) {
+                MemorySegment metaSeg = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
+                int metaOk;
+                try {
+                    metaOk = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, metaSeg);
+                } catch (Throwable t) { metaOk = 0; }
+                if (metaOk != 0) {
+                    metaRead = true;
+                    width = metaSeg.get(ValueLayout.JAVA_INT, 0);
+                    height = metaSeg.get(ValueLayout.JAVA_INT, 4);
+                    bpp = metaSeg.get(ValueLayout.JAVA_INT, 16);
+                    int cs = metaSeg.get(ValueLayout.JAVA_INT, 20);
+                    colorSpace = ColorSpaceType.fromCode(cs);
+                    long pixels = (width & 0xFFFF_FFFFL) * (height & 0xFFFF_FFFFL);
+                    if (pixels > MAX_JBIG2_PIXELS) return null;
+                }
+                long rawSize;
+                try {
+                    rawSize = (long) ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(
+                            obj, MemorySegment.NULL, 0L);
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    rawSize = -1;
+                }
+                if (rawSize < 0 || rawSize > MAX_JBIG2_RAW_BYTES) return null;
+                if (rawSize > 0) {
+                    MemorySegment rawBuf = arena.allocate(rawSize);
+                    long written = (long) ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(obj, rawBuf, rawSize);
+                    if (written > 0) {
+                        rawBytes = rawBuf.asSlice(0, written).toArray(ValueLayout.JAVA_BYTE);
+                    }
+                }
+                // Fail-open only when no segment header could be walked at
+                // all (the bytes may still be filtered); a counted walk that
+                // breaks a cap or overruns its declared lengths is refused.
+                if (rawBytes != null && Jbig2GlobalsGuard.exceedsCaps(rawBytes)) return null;
+            }
 
             // Primary method: use FPDFImageObj_GetRenderedBitmap for reliable pixel extraction
             try {
@@ -144,30 +198,34 @@ public final class PdfImageExtractor {
 
             // If rendered bitmap failed, try metadata + raw data
             if (width == 0 || decodedBytes == null) {
-                MemorySegment metaSeg = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
-                int metaOk;
-                try {
-                    metaOk = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, metaSeg);
-                } catch (Throwable t) { metaOk = 0; }
+                if (!metaRead) {
+                    MemorySegment metaSeg = arena.allocate(ImageObjBindings.IMAGE_METADATA_LAYOUT);
+                    int metaOk;
+                    try {
+                        metaOk = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, metaSeg);
+                    } catch (Throwable t) { metaOk = 0; }
 
-                if (metaOk != 0) {
-                    width = metaSeg.get(ValueLayout.JAVA_INT, 0);
-                    height = metaSeg.get(ValueLayout.JAVA_INT, 4);
-                    bpp = metaSeg.get(ValueLayout.JAVA_INT, 16);
-                    int cs = metaSeg.get(ValueLayout.JAVA_INT, 20);
-                    colorSpace = ColorSpaceType.fromCode(cs);
+                    if (metaOk != 0) {
+                        width = metaSeg.get(ValueLayout.JAVA_INT, 0);
+                        height = metaSeg.get(ValueLayout.JAVA_INT, 4);
+                        bpp = metaSeg.get(ValueLayout.JAVA_INT, 16);
+                        int cs = metaSeg.get(ValueLayout.JAVA_INT, 20);
+                        colorSpace = ColorSpaceType.fromCode(cs);
+                    }
                 }
 
-                // Raw data
-                try {
-                    long rawSize = (long) ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(
-                            obj, MemorySegment.NULL, 0L);
-                    if (rawSize > 0) {
-                        MemorySegment rawBuf = arena.allocate(rawSize);
-                        long written = (long) ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(obj, rawBuf, rawSize);
-                        rawBytes = rawBuf.asSlice(0, written).toArray(ValueLayout.JAVA_BYTE);
-                    }
-                } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+                // Raw data (already fetched and screened for JBIG2Decode above)
+                if (rawBytes == null) {
+                    try {
+                        long rawSize = (long) ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(
+                                obj, MemorySegment.NULL, 0L);
+                        if (rawSize > 0) {
+                            MemorySegment rawBuf = arena.allocate(rawSize);
+                            long written = (long) ImageObjBindings.FPDFImageObj_GetImageDataRaw.invokeExact(obj, rawBuf, rawSize);
+                            rawBytes = rawBuf.asSlice(0, written).toArray(ValueLayout.JAVA_BYTE);
+                        }
+                    } catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+                }
 
                 // Decoded data (pixels)
                 try {
@@ -183,9 +241,6 @@ public final class PdfImageExtractor {
 
             // Bounds (if not already retrieved)
             Rect bounds = getObjBounds(obj);
-
-            // Filter name (if not already retrieved)
-            String filter = getFirstFilter(obj);
 
             // Skip images with no valid dimensions
             if (width <= 0 || height <= 0) {
