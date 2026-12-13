@@ -325,22 +325,46 @@ public final class PdfTextExtractor {
 
         List<TextLine> lines = new ArrayList<>();
         List<TextChar> currentLineChars = new ArrayList<>();
-        float currentLineY = characters.getFirst().y();
-        float lineThreshold = characters.getFirst().height() * 0.5f;
+        TextChar previous = characters.getFirst();
+        float lineThreshold = referenceHeight(previous) * 0.5f;
 
         for (TextChar textChar : characters) {
-            if (!currentLineChars.isEmpty() && Math.abs(textChar.y() - currentLineY) > lineThreshold) {
+            if (!currentLineChars.isEmpty() && !sameLine(textChar, previous, lineThreshold)) {
                 lines.add(buildLine(currentLineChars));
                 currentLineChars.clear();
-                lineThreshold = textChar.height() * 0.5f;
+                lineThreshold = referenceHeight(textChar) * 0.5f;
             }
             currentLineChars.add(textChar);
-            currentLineY = textChar.y();
+            previous = textChar;
         }
 
         lines.add(buildLine(currentLineChars));
 
         return lines;
+    }
+
+    /**
+     * Line membership for tight ink boxes. A glyph's box bottom sits at
+     * baseline-minus-descender, not on the baseline, so bottom proximity
+     * alone shreds lines whose glyphs have extreme boxes: Type3 CharProcs
+     * freely use negative lower-left corners and overshoot (a descender
+     * glyph 12pt below its neighbour at 20pt). Such glyphs still overlap
+     * the previous glyph's box vertically, so strict range overlap joins
+     * the line; bottom proximity is kept for disjoint boxes on one line
+     * (a period next to an accent).
+     */
+    private static boolean sameLine(TextChar textChar, TextChar previous, float lineThreshold) {
+        float bottom = textChar.y();
+        float top = bottom + textChar.height();
+        float prevBottom = previous.y();
+        float prevTop = prevBottom + previous.height();
+        boolean overlaps = bottom < prevTop && top > prevBottom;
+        return overlaps || Math.abs(bottom - prevBottom) <= lineThreshold;
+    }
+
+    /** Zero-height glyphs (spaces, synthetic separators) carry no ink extent; fall back to font size so they cannot zero out the threshold. */
+    private static float referenceHeight(TextChar textChar) {
+        return textChar.height() > 0 ? textChar.height() : Math.max(textChar.fontSize(), 0f);
     }
 
     private static TextLine buildLine(List<TextChar> lineChars) {

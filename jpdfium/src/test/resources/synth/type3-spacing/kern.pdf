@@ -1,0 +1,120 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /T3 5 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 613 >>
+stream
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 700 Td (ABAB) Tj ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 650 Td [(A)-200(B)-200(A)-200(B)] TJ ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 600 Td [(A)300(B)300(A)300(B)] TJ ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 550 Td (CAB) Tj ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 500 Td 10 Tw (A B) Tj ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 450 Td 5 Tc (ABAB) Tj ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 400 Td 50 Tz (ABAB) Tj ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 350 Td 200 Tz (ABAB) Tj ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 300 Td [(AB)-250(C)] TJ ET
+BT /T3 20 Tf 0 Tc 0 Tw 100 Tz 100 250 Td [(AB)-450(C)] TJ ET
+
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type3 /Name /T3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 7 0 R /B 8 0 R /C 9 0 R /D 10 0 R /space 11 0 R >> /Encoding << /Type /Encoding /Differences [32 /space 65 /A 66 /B 67 /C 68 /D] >> /FirstChar 32 /LastChar 68 /Widths [1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000] /ToUnicode 12 0 R /Resources <<>> >>
+endobj
+6 0 obj
+<< >>
+endobj
+7 0 obj
+<< /Length 38 >>
+stream
+600 0 0 0 500 700 d0
+0 0 500 700 re f
+
+endstream
+endobj
+8 0 obj
+<< /Length 47 >>
+stream
+400 0 0 0 300 700 d1
+1 0 0 rg
+0 0 300 700 re f
+
+endstream
+endobj
+9 0 obj
+<< /Length 38 >>
+stream
+800 0 0 0 700 700 d0
+0 0 700 700 re f
+
+endstream
+endobj
+10 0 obj
+<< /Length 38 >>
+stream
+500 0 0 0 400 700 d0
+0 0 400 700 re f
+
+endstream
+endobj
+11 0 obj
+<< /Length 17 >>
+stream
+250 0 0 0 0 0 d0
+
+endstream
+endobj
+12 0 obj
+<< /Length 416 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def /CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+8 beginbfchar
+<20> <0020>
+<41> <0041>
+<42> <0042>
+<43> <0043>
+<44> <0044>
+<47> <0047>
+<51> <0051>
+<54> <0054>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end end
+
+endstream
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000911 00000 n 
+0000001435 00000 n 
+0000001456 00000 n 
+0000001544 00000 n 
+0000001641 00000 n 
+0000001729 00000 n 
+0000001818 00000 n 
+0000001886 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R >>
+startxref
+2354
+%%EOF

@@ -1,0 +1,113 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /T3 5 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 149 >>
+stream
+BT /T3 20 Tf 100 700 Td (AGQAT) Tj ET
+BT /T3 20 Tf 100 650 Td (GAGA) Tj ET
+BT /T3 20 Tf 100 600 Td ( A G) Tj ET
+BT /T3 20 Tf 100 550 Td (TATA) Tj ET
+
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type3 /Name /T3 /FontBBox [-100 -600 600 1400] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 7 0 R /G 8 0 R /Q 9 0 R /T 10 0 R /space 11 0 R >> /Encoding << /Type /Encoding /Differences [32 /space 65 /A 71 /G 81 /Q 84 /T] >> /FirstChar 32 /LastChar 84 /Widths [250 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 600 1000 1000 1000 1000 1000 600 1000 1000 1000 1000 1000 1000 1000 1000 1000 700 1000 1000 600] /ToUnicode 12 0 R /Resources <<>> >>
+endobj
+6 0 obj
+<< >>
+endobj
+7 0 obj
+<< /Length 38 >>
+stream
+600 0 0 0 500 700 d0
+0 0 500 700 re f
+
+endstream
+endobj
+8 0 obj
+<< /Length 44 >>
+stream
+600 0 0 -600 500 700 d0
+0 -600 500 700 re f
+
+endstream
+endobj
+9 0 obj
+<< /Length 51 >>
+stream
+700 0 -100 -200 600 900 d0
+-100 -200 700 1100 re f
+
+endstream
+endobj
+10 0 obj
+<< /Length 40 >>
+stream
+600 0 0 0 500 1400 d0
+0 0 500 1400 re f
+
+endstream
+endobj
+11 0 obj
+<< /Length 17 >>
+stream
+250 0 0 0 0 0 d0
+
+endstream
+endobj
+12 0 obj
+<< /Length 416 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identity-UCS def /CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+8 beginbfchar
+<20> <0020>
+<41> <0041>
+<42> <0042>
+<43> <0043>
+<44> <0044>
+<47> <0047>
+<51> <0051>
+<54> <0054>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end end
+
+endstream
+endobj
+xref
+0 13
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000447 00000 n 
+0000001051 00000 n 
+0000001072 00000 n 
+0000001160 00000 n 
+0000001254 00000 n 
+0000001355 00000 n 
+0000001446 00000 n 
+0000001514 00000 n 
+trailer
+<< /Size 13 /Root 1 0 R >>
+startxref
+1982
+%%EOF
