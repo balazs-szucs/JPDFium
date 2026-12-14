@@ -1,41 +1,43 @@
 package stirling.software.jpdfium.doc;
 
-import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.PageSize;
+import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
+import java.lang.foreign.ValueLayout;
+import java.util.Objects;
 
 /**
- * Print preparation utilities: booklet imposition and page tiling.
+ * Print preparation utilities: saddle-stitch booklet imposition.
  *
- * <p>Booklet imposition rearranges pages for saddle-stitch printing on
- * folded sheets. Two source pages are placed side-by-side on each half
- * of the output sheet in the correct order for folding.
+ * <p>Each output side is one landscape sheet with two scaled source pages side by
+ * side, ordered so that folding and trimming the sheets yields the source pages
+ * in reading order. A document with an odd page count is padded with blank pages
+ * up to a multiple of four.
  *
  * <pre>{@code
- * try (PdfDocument doc = PdfDocument.open(Path.of("document.pdf"))) {
- *     // Create a booklet for A4 content on A3 sheets
- *     PdfDocument booklet = PdfPrint.booklet(doc, BookletOptions.builder()
- *         .sheetSize(PageSize.A3)
- *         .build());
+ * try (PdfDocument doc = PdfDocument.open(Path.of("document.pdf"));
+ *      PdfDocument booklet = PdfPrint.booklet(doc, BookletOptions.builder()
+ *          .sheetSize(PageSize.A3)
+ *          .build())) {
  *     booklet.save(Path.of("booklet.pdf"));
- *     booklet.close();
  * }
  * }</pre>
  */
 public final class PdfPrint {
 
+    private static final float CREEP_POINTS_PER_SHEET = 0.25f;
+
     private PdfPrint() {}
 
     /**
-     * Create a booklet impositioned document using default A3 sheets.
+     * Create a saddle-stitch booklet using default A3 sheets and left binding.
      *
      * @param doc the source document
      * @return new document with pages arranged for booklet printing
@@ -45,156 +47,166 @@ public final class PdfPrint {
     }
 
     /**
-     * Create a booklet impositioned document with custom options.
-     *
-     * <p>For an N-page document (padded to a multiple of 4), the pages are
-     * rearranged so that when printed double-sided and folded, they form a
-     * booklet. Each output sheet contains 4 source pages (2 per side).
+     * Create a saddle-stitch booklet with custom sheet size, binding and creep.
      *
      * @param doc     the source document
-     * @param options booklet options (sheet size, binding direction)
+     * @param options booklet options
      * @return new document with pages arranged for booklet printing
      */
     public static PdfDocument booklet(PdfDocument doc, BookletOptions options) {
+        Objects.requireNonNull(doc, "doc");
+        Objects.requireNonNull(options, "options");
         int srcPages = doc.pageCount();
         if (srcPages == 0) {
             throw new IllegalArgumentException("Document has no pages");
         }
 
-        // Pad to multiple of 4
         int padded = ((srcPages + 3) / 4) * 4;
         int sheets = padded / 4;
-
         float sheetW = options.sheetSize().width();
         float sheetH = options.sheetSize().height();
-        // Ensure landscape orientation for booklet
         if (sheetW < sheetH) {
-            float tmp = sheetW;
+            float swap = sheetW;
             sheetW = sheetH;
-            sheetH = tmp;
+            sheetH = swap;
         }
 
-        // Compute page order for saddle-stitch booklet
-        // For each sheet, front has [last, first] and back has [first+1, last-1]
-        List<int[]> sheetPages = new ArrayList<>();
-        for (int s = 0; s < sheets; s++) {
-            int frontLeft = padded - 1 - (2 * s);
-            int frontRight = 2 * s;
-            int backLeft = 2 * s + 1;
-            int backRight = padded - 2 - (2 * s);
-
-            if (options.binding() == Binding.RIGHT) {
-                // Swap left/right for right-to-left binding
-                sheetPages.add(new int[]{frontRight, frontLeft}); // front
-                sheetPages.add(new int[]{backRight, backLeft});   // back
-            } else {
-                sheetPages.add(new int[]{frontLeft, frontRight}); // front
-                sheetPages.add(new int[]{backLeft, backRight});   // back
+        PdfDocument result = PdfDocument.createEmpty();
+        try {
+            for (int sheet = 0; sheet < sheets; sheet++) {
+                float creep = options.creepCompensation()
+                        ? CREEP_POINTS_PER_SHEET * sheet : 0f;
+                int[] front = sideOrder(padded, sheet, true, options.binding());
+                int[] back = sideOrder(padded, sheet, false, options.binding());
+                appendSide(result, doc, front[0], front[1], srcPages, sheetW, sheetH, creep);
+                appendSide(result, doc, back[0], back[1], srcPages, sheetW, sheetH, creep);
             }
+            return result;
+        } catch (RuntimeException | Error e) {
+            result.close();
+            throw e;
         }
-
-        // Create a new document with the impositioned pages
-        PdfDocument result = createEmptyDoc();
-        MemorySegment rawResult = result.rawHandle();
-        MemorySegment rawSrc = doc.rawHandleForRead();
-
-        for (int[] pair : sheetPages) {
-            // Create a new blank page at sheet size
-            MemorySegment newPage;
-            try {
-                newPage = (MemorySegment) PageEditBindings.FPDFPage_New.invokeExact(
-                        rawResult, result.pageCount(), (double) sheetW, (double) sheetH);
-            } catch (Throwable t) {
-                throw new JPDFiumException("Failed to create booklet page", t);
-            }
-
-            int leftIdx = pair[0];
-            int rightIdx = pair[1];
-
-            // Place left page (scaled to half width)
-            if (leftIdx < srcPages) {
-                placePageContent(rawResult, rawSrc, leftIdx);
-            }
-
-            // Place right page (scaled to half width, offset to right half)
-            if (rightIdx < srcPages) {
-                placePageContent(rawResult, rawSrc, rightIdx);
-            }
-
-            try {
-                int ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(newPage);
-                if (ok == 0) throw new JPDFiumException("FPDFPage_GenerateContent failed");
-            } catch (Throwable t) { throw new JPDFiumException("FPDFPage_GenerateContent failed", t); }
-
-            try { PageEditBindings.FPDF_ClosePage.invokeExact(newPage); }
-            catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
-        }
-
-        return result;
     }
 
-    /**
-     * Place a source page's content at a given position on a destination page.
-     * Uses FPDF_ImportPages to copy the page, then relies on the N-up approach.
-     */
-    private static void placePageContent(MemorySegment rawDest, MemorySegment rawSrc,
-                                          int srcPageIndex) {
-        // Use page import: import the source page, then it becomes the content
-        // Booklet mode uses the N-up approach via importNPagesToOne for each pair
-        // Because importNPagesToOne creates a whole document, use direct import and transform
+    private static int[] sideOrder(int padded, int sheet, boolean front, Binding binding) {
+        int left;
+        int right;
+        if (front) {
+            left = padded - 1 - 2 * sheet;
+            right = 2 * sheet;
+        } else {
+            left = 2 * sheet + 1;
+            right = padded - 2 - 2 * sheet;
+        }
+        return binding == Binding.RIGHT ? new int[] {right, left} : new int[] {left, right};
+    }
 
-        // Import the source page as a new page at the end
-        int beforeCount;
-        try {
-            beforeCount = (int) DocBindings.FPDF_GetPageCount.invokeExact(rawDest);
-        } catch (Throwable t) {
-            NativeRuntime.rethrowFatal(t);
+    private static void appendSide(PdfDocument out, PdfDocument source, int leftIndex, int rightIndex,
+            int sourcePages, float sheetW, float sheetH, float creep) {
+        byte[] sidePdf = renderSide(source, leftIndex, rightIndex, sourcePages, sheetW, sheetH, creep);
+        try (PdfDocument side = PdfDocument.open(sidePdf)) {
+            if (side.pageCount() != 1) {
+                throw new JPDFiumException("Booklet side has " + side.pageCount() + " pages, expected 1");
+            }
+            int insertAt = pageCount(out.rawHandle());
+            boolean imported = PdfPageImporter.importPagesByIndex(
+                    out.rawHandle(), side.rawHandleForRead(), new int[] {0}, insertAt);
+            if (!imported) {
+                throw new JPDFiumException("Failed to append booklet side " + insertAt);
+            }
+        }
+    }
+
+    private static byte[] renderSide(PdfDocument source, int leftIndex, int rightIndex,
+            int sourcePages, float sheetW, float sheetH, float creep) {
+        try (PdfDocument pair = PdfDocument.createEmpty()) {
+            MemorySegment rawPair = pair.rawHandle();
+            addHalf(rawPair, source, leftIndex, sourcePages, sheetW / 2f, sheetH);
+            addHalf(rawPair, source, rightIndex, sourcePages, sheetW / 2f, sheetH);
+            if (creep > 0f) {
+                applyCreep(pair, 0, true, creep);
+                applyCreep(pair, 1, false, creep);
+            }
+            return PdfPageImporter.importNPagesToOne(rawPair, sheetW, sheetH, 2, 1);
+        }
+    }
+
+    private static void addHalf(MemorySegment rawPair, PdfDocument source, int sourceIndex,
+            int sourcePages, float blankWidth, float blankHeight) {
+        int insertAt = pageCount(rawPair);
+        if (sourceIndex >= 0 && sourceIndex < sourcePages) {
+            boolean ok = PdfPageImporter.importPagesByIndex(
+                    rawPair, source.rawHandleForRead(), new int[] {sourceIndex}, insertAt);
+            if (!ok) {
+                throw new JPDFiumException("Failed to import source page " + sourceIndex);
+            }
             return;
         }
-
-        PdfPageImporter.importPagesByIndex(rawDest, rawSrc, new int[]{srcPageIndex}, beforeCount);
-    }
-
-    private static PdfDocument createEmptyDoc() {
-        // Use the same minimal PDF approach as PdfSplit
-        byte[] minPdf = buildMinimalPdf();
-        PdfDocument doc = PdfDocument.open(minPdf);
-        byte[] bytes = doc.saveBytes();
-        doc.close();
-        doc = PdfDocument.open(bytes);
-        PdfPageEditor.deletePage(doc.rawHandle(), 0);
-        return doc;
-    }
-
-    private static byte[] buildMinimalPdf() {
-        StringBuilder sb = new StringBuilder(512);
-        sb.append("%PDF-1.4\n");
-        int obj1 = sb.length();
-        sb.append("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n");
-        int obj2 = sb.length();
-        sb.append("2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n");
-        int obj3 = sb.length();
-        sb.append("3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\n");
-        int xrefPos = sb.length();
-        sb.append("xref\n0 4\n0000000000 65535 f \n");
-        sb.append(String.format("%010d 00000 n \n", obj1));
-        sb.append(String.format("%010d 00000 n \n", obj2));
-        sb.append(String.format("%010d 00000 n \n", obj3));
-        sb.append("trailer<</Root 1 0 R/Size 4>>\nstartxref\n").append(xrefPos).append("\n%%EOF");
-        return sb.toString().getBytes(StandardCharsets.US_ASCII);
+        MemorySegment blank = PdfPageEditor.newPage(rawPair, insertAt, blankWidth, blankHeight);
+        try {
+            PageEditBindings.FPDF_ClosePage.invokeExact(blank);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to close blank booklet page", t);
+        }
     }
 
     /**
-     * Binding side for booklet printing.
+     * Shrink a half slightly toward the spine for inner sheets. The page box grows
+     * by {@code creep} on the spine side and left-hand content shifts with it, so
+     * nothing is clipped and NUp scales the page down by that small amount.
      */
+    private static void applyCreep(PdfDocument pair, int pageIndex, boolean leftHalf, float creep) {
+        try (var page = pair.page(pageIndex)) {
+            float width = page.size().width();
+            float height = page.size().height();
+            page.setMediaBox(new Rect(0f, 0f, width + creep, height));
+            if (!leftHalf) {
+                return;
+            }
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment matrix = arena.allocate(PageEditBindings.FS_MATRIX_LAYOUT);
+                matrix.set(ValueLayout.JAVA_FLOAT, 0, 1f);
+                matrix.set(ValueLayout.JAVA_FLOAT, 4, 0f);
+                matrix.set(ValueLayout.JAVA_FLOAT, 8, 0f);
+                matrix.set(ValueLayout.JAVA_FLOAT, 12, 1f);
+                matrix.set(ValueLayout.JAVA_FLOAT, 16, creep);
+                matrix.set(ValueLayout.JAVA_FLOAT, 20, 0f);
+                MemorySegment clip = arena.allocate(PageEditBindings.FS_RECTF_LAYOUT);
+                clip.set(ValueLayout.JAVA_FLOAT, 0, 0f);
+                clip.set(ValueLayout.JAVA_FLOAT, 4, 0f);
+                clip.set(ValueLayout.JAVA_FLOAT, 8, width + creep);
+                clip.set(ValueLayout.JAVA_FLOAT, 12, height);
+                int ok = (int) PageEditBindings.FPDFPage_TransFormWithClip.invokeExact(
+                        page.rawHandle(), matrix, clip);
+                if (ok == 0) {
+                    throw new JPDFiumException("Failed to apply booklet creep transform");
+                }
+            } catch (JPDFiumException e) {
+                throw e;
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("Failed to apply booklet creep transform", t);
+            }
+        }
+    }
+
+    private static int pageCount(MemorySegment rawDoc) {
+        try {
+            return (int) DocBindings.FPDF_GetPageCount.invokeExact(rawDoc);
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to read page count", t);
+        }
+    }
+
+    /** Binding side for booklet printing. */
     public enum Binding {
         LEFT,
         RIGHT
     }
 
-    /**
-     * Options for booklet creation.
-     */
+    /** Options for booklet creation. */
     public static final class BookletOptions {
         private final PageSize sheetSizeValue;
         private final Binding bindingMode;
@@ -206,8 +218,13 @@ public final class PdfPrint {
             this.isCreepCompensated = b.isCreepCompensated;
         }
 
+        /** Landscape sheet size; portrait values are rotated. */
         public PageSize sheetSize() { return sheetSizeValue; }
+
+        /** Binding edge; RIGHT swaps the two halves on every side. */
         public Binding binding() { return bindingMode; }
+
+        /** Whether inner sheets are shifted slightly toward the spine. */
         public boolean creepCompensation() { return isCreepCompensated; }
 
         public static Builder builder() { return new Builder(); }
@@ -220,13 +237,15 @@ public final class PdfPrint {
             private Builder() {}
 
             public Builder sheetSize(PageSize size) {
-                this.sheetSizeValue = size;
+                this.sheetSizeValue = Objects.requireNonNull(size, "sheetSize");
                 return this;
             }
+
             public Builder binding(Binding binding) {
-                this.bindingMode = binding;
+                this.bindingMode = Objects.requireNonNull(binding, "binding");
                 return this;
             }
+
             public Builder creepCompensation(boolean v) {
                 this.isCreepCompensated = v;
                 return this;
