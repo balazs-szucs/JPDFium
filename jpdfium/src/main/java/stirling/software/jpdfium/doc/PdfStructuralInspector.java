@@ -37,4 +37,30 @@ public final class PdfStructuralInspector {
     public static String inspect(Path path, String password) throws IOException {
         return QpdfLib.inspect(path, password);
     }
+
+    /**
+     * Inspect PDF bytes and parse the qpdf report into a typed
+     * {@link PdfConformancePreflight.StructuralReport}. Native {@code -1}
+     * counts become empty optionals; a null report (inspection unsupported)
+     * becomes an {@code unsupported} stub instead of null.
+     */
+    public static PdfConformancePreflight.StructuralReport inspectTyped(byte[] input) {
+        return PdfConformancePreflight.parseStructural(inspect(input));
+    }
+
+    /** Inspect PDF bytes with a password and parse the typed structural report. */
+    public static PdfConformancePreflight.StructuralReport inspectTyped(byte[] input, String password) {
+        return PdfConformancePreflight.parseStructural(inspect(input, password));
+    }
+
+    /** Inspect a PDF file and parse the typed structural report. */
+    public static PdfConformancePreflight.StructuralReport inspectTyped(Path path) throws IOException {
+        return PdfConformancePreflight.parseStructural(inspect(path));
+    }
+
+    /** Inspect an encrypted PDF file with a password and parse the typed structural report. */
+    public static PdfConformancePreflight.StructuralReport inspectTyped(Path path, String password)
+            throws IOException {
+        return PdfConformancePreflight.parseStructural(inspect(path, password));
+    }
 }

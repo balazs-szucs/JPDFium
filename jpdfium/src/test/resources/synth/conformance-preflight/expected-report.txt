@@ -1,0 +1,7 @@
+Target PDF_A_2B on input.pdf (PDF 1.7, uncompressed pdfaid claim part=2 conformance=B):
+
+CLAIM_MATCHES PASS_STRUCTURAL
+PDF_A_FULL_VALIDATION NOT_EVALUATED_EXTERNAL
+overall NOT_EVALUATED_EXTERNAL (never a conformance claim)
+
+No FAIL_STRUCTURAL findings. Full PDF/A validation stays external (veraPDF).
