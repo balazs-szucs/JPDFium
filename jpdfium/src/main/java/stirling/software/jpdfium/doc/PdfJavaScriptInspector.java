@@ -4,6 +4,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.AnnotationBindings;
 import stirling.software.jpdfium.panama.DocBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
+import stirling.software.jpdfium.panama.FormFillBindings;
 import stirling.software.jpdfium.panama.JavaScriptBindings;
 
 import java.lang.foreign.Arena;
@@ -21,6 +22,20 @@ import java.util.List;
  * (form field actions like keystroke, format, validate, calculate).
  */
 public final class PdfJavaScriptInspector {
+
+    // Native AA event codes; other values return no script.
+    private static final int EVENT_KEY_STROKE = 12;
+    private static final int EVENT_FORMAT = 13;
+    private static final int EVENT_VALIDATE = 14;
+    private static final int EVENT_CALCULATE = 15;
+
+    private record Trigger(int event, String label) {}
+
+    private static final List<Trigger> TRIGGERS = List.of(
+            new Trigger(EVENT_KEY_STROKE, "KeyStroke"),
+            new Trigger(EVENT_FORMAT, "Format"),
+            new Trigger(EVENT_VALIDATE, "Validate"),
+            new Trigger(EVENT_CALCULATE, "Calculate"));
 
     private PdfJavaScriptInspector() {}
 
@@ -97,40 +112,49 @@ public final class PdfJavaScriptInspector {
 
         try {  // NOPMD - form environment needs ordered native teardown
             List<JsAction> scripts = new ArrayList<>();
-            // Action event types: 0=KeyStroke, 1=Format, 2=Validate, 3=Calculate
-            String[] triggers = {"KeyStroke", "Format", "Validate", "Calculate"};
 
             for (int p = 0; p < pages.size(); p++) {
-                int annotCount;
+                MemorySegment rawPage = pages.get(p);
                 try {
-                    annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(pages.get(p));
+                    FormFillBindings.FORM_OnAfterLoadPage.invokeExact(rawPage, formHandle);
                 } catch (Throwable t) {
                     NativeRuntime.rethrowFatal(t);
-                    continue;
                 }
-
-                for (int ai = 0; ai < annotCount; ai++) {
-                    MemorySegment annot;
+                try {
+                    int annotCount;
                     try {
-                        annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(pages.get(p), ai);
+                        annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
                     } catch (Throwable t) {
                         NativeRuntime.rethrowFatal(t);
                         continue;
                     }
-                    if (annot.equals(MemorySegment.NULL)) continue;
 
-                    try {
-                        for (int event = 0; event < triggers.length; event++) {
-                            String js = getAnnotActionJs(formHandle, annot, event);
-                            if (!js.isEmpty()) {
-                                scripts.add(new JsAction("annot-" + p + "-" + ai, js,
-                                        JsAction.JsLocation.ANNOTATION, p, ai, triggers[event]));
-                            }
+                    for (int ai = 0; ai < annotCount; ai++) {
+                        MemorySegment annot;
+                        try {
+                            annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, ai);
+                        } catch (Throwable t) {
+                            NativeRuntime.rethrowFatal(t);
+                            continue;
                         }
-                    } finally {
-                        try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
-                        catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+                        if (annot.equals(MemorySegment.NULL)) continue;
+
+                        try {
+                            for (Trigger trigger : TRIGGERS) {
+                                String js = getAnnotActionJs(formHandle, annot, trigger.event());
+                                if (!js.isEmpty()) {
+                                    scripts.add(new JsAction("annot-" + p + "-" + ai, js,
+                                            JsAction.JsLocation.ANNOTATION, p, ai, trigger.label()));
+                                }
+                            }
+                        } finally {
+                            try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }
+                            catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
+                        }
                     }
+                } finally {
+                    try { FormFillBindings.FORM_OnBeforeClosePage.invokeExact(rawPage, formHandle); }
+                    catch (Throwable t) { NativeRuntime.rethrowFatal(t); }
                 }
             }
             return scripts;
