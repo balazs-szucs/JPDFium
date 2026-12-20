@@ -292,6 +292,17 @@ if(JPDFIUM_USE_PDFIUM)
         target_compile_options(jpdfium PRIVATE -fno-gnu-unique)
     endif()
 
+    # The third-party static archives are already compiled, so this shrinks
+    # the bridge + embedded ICU blob without touching upstream optimization.
+    # Measured ~1.6% smaller darwin-arm64 dylib with clang -Oz vs -O3.
+    if(MSVC)
+        target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:/O1>")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-Oz>")
+    else()
+        target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-Os>")
+    endif()
+
     # Size/perf: only JPDFIUM_EXPORT symbols leave the bridge, and the linker
     # may drop bridge and static-dependency code the JVM never calls. PDFium's
     # FPDF_* exports keep default visibility so the FFM bindings resolve them.
