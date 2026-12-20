@@ -1,0 +1,13 @@
+Synthetic fixture: a 4x4 RGB thumbnail stored as /Thumb 5 0 R on the single page.
+
+Row-major ARGB pixels after decode (all alpha bytes are FF):
+row 0: FFFF0000 FF00FF00 FF0000FF FFFFFFFF
+row 1: FF000000 FF808080 FFFFFF00 FF00FFFF
+row 2: FFFF00FF FFFF8000 FF8000FF FF008080
+row 3: FF400000 FF004000 FF000040 FFF0F0F0
+
+Checks a human can repeat:
+- input.pdf starts with %PDF-1.4 and ends with %%EOF.
+- The startxref byte offset points at the xref table.
+- Every xref entry of type n points at the matching "<id> 0 obj" byte offset.
+- Opening input.pdf in a PDF viewer shows one 72x72 pt page with the embedded thumbnail image.

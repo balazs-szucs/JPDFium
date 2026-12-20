@@ -6,6 +6,8 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.awt.image.SinglePixelPackedSampleModel;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -975,7 +977,7 @@ public final class PdfCompressor {
 
     // Worst per-tile mean absolute difference over a page; a size mismatch fails
     // outright (falling back to the pre-image), never a merely large value.
-    private static double worstTileMeanAbsDiff(BufferedImage a, BufferedImage b) {
+    static double worstTileMeanAbsDiff(BufferedImage a, BufferedImage b) {
         if (a == null || b == null) {
             return Double.POSITIVE_INFINITY;
         }
@@ -999,10 +1001,47 @@ public final class PdfCompressor {
         return worst;
     }
 
-    private static double meanAbsDiff(
+    static double meanAbsDiff(
             BufferedImage a, BufferedImage b, int x0, int y0, int tw, int th) {
+        if (tw <= 0 || th <= 0) {
+            return 0.0;
+        }
+        long count = 3L * tw * th;
+        if (isPackedIntImage(a) && isPackedIntImage(b)) {
+            var ar = a.getRaster();
+            var br = b.getRaster();
+            var asm = (SinglePixelPackedSampleModel) ar.getSampleModel();
+            var bsm = (SinglePixelPackedSampleModel) br.getSampleModel();
+            var adb = (DataBufferInt) ar.getDataBuffer();
+            var bdb = (DataBufferInt) br.getDataBuffer();
+            int[] ad = adb.getData();
+            int[] bd = bdb.getData();
+            int aRow = adb.getOffset() + asm.getOffset(
+                    x0 - ar.getSampleModelTranslateX(),
+                    y0 - ar.getSampleModelTranslateY());
+            int bRow = bdb.getOffset() + bsm.getOffset(
+                    x0 - br.getSampleModelTranslateX(),
+                    y0 - br.getSampleModelTranslateY());
+            int aStride = asm.getScanlineStride();
+            int bStride = bsm.getScanlineStride();
+            long sum = 0;
+            for (int y = 0; y < th; y++) {
+                for (int x = 0; x < tw; x++) {
+                    int pa = ad[aRow + x];
+                    int pb = bd[bRow + x];
+                    if (((pa ^ pb) & 0x00FFFFFF) == 0) {
+                        continue;
+                    }
+                    sum += Math.abs(((pa >> 16) & 0xFF) - ((pb >> 16) & 0xFF));
+                    sum += Math.abs(((pa >> 8) & 0xFF) - ((pb >> 8) & 0xFF));
+                    sum += Math.abs((pa & 0xFF) - (pb & 0xFF));
+                }
+                aRow += aStride;
+                bRow += bStride;
+            }
+            return (double) sum / count;
+        }
         long sum = 0;
-        long count = 0;
         for (int y = y0; y < y0 + th; y++) {
             for (int x = x0; x < x0 + tw; x++) {
                 int pa = a.getRGB(x, y);
@@ -1010,10 +1049,16 @@ public final class PdfCompressor {
                 sum += Math.abs(((pa >> 16) & 0xFF) - ((pb >> 16) & 0xFF));
                 sum += Math.abs(((pa >> 8) & 0xFF) - ((pb >> 8) & 0xFF));
                 sum += Math.abs((pa & 0xFF) - (pb & 0xFF));
-                count += 3;
             }
         }
-        return count == 0 ? 0.0 : (double) sum / count;
+        return (double) sum / count;
+    }
+
+    private static boolean isPackedIntImage(BufferedImage img) {
+        int type = img.getType();
+        return (type == BufferedImage.TYPE_INT_ARGB || type == BufferedImage.TYPE_INT_RGB)
+                && img.getRaster().getDataBuffer() instanceof DataBufferInt
+                && img.getRaster().getSampleModel() instanceof SinglePixelPackedSampleModel;
     }
 
     // Reopens the candidate and checks it still parses with the expected page count.
