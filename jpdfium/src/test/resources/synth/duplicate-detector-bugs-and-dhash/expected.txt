@@ -1,0 +1,7 @@
+fixture=duplicate-detector-bugs-and-dhash
+totalPages=3
+uniquePages=2
+groups=1
+group0.pages=0,2
+group0.distance=0
+threshold=0
