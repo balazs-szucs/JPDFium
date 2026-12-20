@@ -324,6 +324,12 @@ if(JPDFIUM_USE_PDFIUM)
     check_ipo_supported(RESULT _jpdfium_ipo_ok OUTPUT _jpdfium_ipo_msg)
     if(_jpdfium_ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT _jpdfium_san_flags)
         set_property(TARGET jpdfium PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+        # CMake selects thin LTO on Clang; full LTO let the linker drop
+        # another ~50 KB from the bridge-only bitcode (measured locally).
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-flto=full>")
+            target_link_options(jpdfium PRIVATE "$<$<CONFIG:Release>:-flto=full>")
+        endif()
     endif()
 
     if(PDFIUM_LINK_MODE STREQUAL "static")
