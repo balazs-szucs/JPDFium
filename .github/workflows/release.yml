@@ -667,8 +667,9 @@ jobs:
   # + the Rust static lib) via -H:IncludeResources, and NativeLoader extracts
   # and loads them at first run. Result: one executable, everything included.
   #
-  # windows-arm64 is intentionally absent: no GraalVM Native Image distribution
-  # exists for Windows ARM64 (Oracle GraalVM ships Windows x64 only).
+  # windows-arm64 is intentionally absent: neither GraalVM CE (latest or
+  # 25.0.1) nor Oracle GraalVM publishes a Windows ARM64 JDK/native-image
+  # distribution.
   cli-binaries:
     name: Build CLI binary (${{ matrix.platform }})
     needs: build-natives
@@ -755,14 +756,30 @@ jobs:
           "$jdkHome\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & "$jdkHome\bin\java.exe" -version
 
-      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
-        # GraalVM CE no longer publishes a macOS x64 build; the upstream
-        # release still needs an Intel macOS CLI, so keep Oracle GraalVM there.
+      - name: Set up size-optimized GraalVM CE (macOS x86_64)
         if: matrix.platform == 'darwin-x64'
-        with:
-          java-version: '25'
-          distribution: 'graalvm'
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The latest GraalVM CE release dropped macOS x64, but 25.0.1 still
+          # ships an Intel JDK that advertises `-Os`; pin its archive + hash.
+          REF="jdk-25.0.1"
+          BASE="https://github.com/graalvm/graalvm-ce-builds/releases/download/${REF}"
+          ASSET="graalvm-community-jdk-25.0.1_macos-x64_bin.tar.gz"
+          DEST="$RUNNER_TEMP/graalvm-ce"
+          rm -rf "$DEST" && mkdir -p "$DEST"
+          ARCHIVE="$RUNNER_TEMP/$ASSET"
+          curl -fsSL --max-time 600 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$ASSET" -o "$ARCHIVE"
+          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$ASSET.sha256" -o "$ARCHIVE.sha256"
+          EXPECTED="$(awk '{print $1}' "$ARCHIVE.sha256")"
+          ACTUAL="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+          [ "$EXPECTED" = "$ACTUAL" ] || { echo "GraalVM CE checksum mismatch" >&2; exit 1; }
+          tar -xzf "$ARCHIVE" -C "$DEST" --strip-components=1
+          if [ -d "$DEST/Contents/Home" ]; then DEST="$DEST/Contents/Home"; fi
+          echo "JAVA_HOME=$DEST" >> "$GITHUB_ENV"
+          echo "$DEST/bin" >> "$GITHUB_PATH"
+          "$DEST/bin/java" -version
+          "$DEST/bin/native-image" --version
 
       - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
         with:
