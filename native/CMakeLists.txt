@@ -250,14 +250,18 @@ if(JPDFIUM_USE_PDFIUM)
             message(FATAL_ERROR "Trimmed ICU ${PDFIUM_ICU_MAJOR} data not found at ${JPDFIUM_ICU_DATA}")
         endif()
         if(MSVC)
-            # pdfium.lib is compiled against the static CRT (libcmt), so the
-            # bridge and every static vcpkg archive must match it (/MT).
-            set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
             set(CMAKE_FIND_LIBRARY_SUFFIXES .lib)
         else()
             set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
         endif()
         message(STATUS "Single library: PDFium ICU ${PDFIUM_ICU_MAJOR}, data ${JPDFIUM_ICU_DATA}")
+    endif()
+
+    if(MSVC)
+        # Both the static PDFium archive and the vcpkg jpdfium triplet build
+        # static vcpkg archives against the static CRT (/MT). Match it in the
+        # bridge for component builds too so snapshot/publish jobs link cleanly.
+        set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
     endif()
 
     add_library(jpdfium SHARED
