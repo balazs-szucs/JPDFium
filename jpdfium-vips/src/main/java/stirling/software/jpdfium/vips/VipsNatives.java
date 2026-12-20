@@ -60,15 +60,7 @@ public final class VipsNatives {
             String vips = null;
             String glib = null;
             String gobject = null;
-            List<Path> extracted = extractSolidBundle(base, dir);
-            if (extracted.isEmpty()) {
-                for (String lib : libs) {
-                    Path out = extract(base + lib, dir);
-                    if (out != null) {
-                        extracted.add(out);
-                    }
-                }
-            }
+            List<Path> extracted = extractAll(base, libs, dir);
             for (Path out : extracted) {
                 String n = Objects.requireNonNull(out.getFileName(), "extracted library has no name")
                         .toString();
@@ -254,6 +246,19 @@ public final class VipsNatives {
      * Extracts a solid 16-byte-aligned BCJ+LZMA2 bundle ({@code bundle.xz} +
      * {@code bundle.sizes}) when present, returning an empty list otherwise.
      */
+    static List<Path> extractAll(String base, List<String> libs, Path dir) throws IOException {
+        List<Path> extracted = new ArrayList<>(extractSolidBundle(base, dir));
+        if (extracted.isEmpty()) {
+            for (String lib : libs) {
+                Path out = extract(base + lib, dir);
+                if (out != null) {
+                    extracted.add(out);
+                }
+            }
+        }
+        return extracted;
+    }
+
     static List<Path> extractSolidBundle(String base, Path dir) throws IOException {
         List<String> sizeLines = readIndex(base + "bundle.sizes");
         if (sizeLines.isEmpty()) {

@@ -294,9 +294,14 @@ tasks.matching {
         (it.name.endsWith("Repository") || it.name.contains("MavenLocal"))
 }.configureEach {
     onlyIf("natives bundle present, skipped otherwise (see release.yml matrix NOTE)") {
+        val dir = stagedPlatformDir.get().asFile
         val nativePattern = Regex(""".*\.(so|dylib|dll)(\..*)?(\.xz)?$""")
-        val ok = stagedPlatformDir.get().asFile.listFiles()
+        val hasRawOrXz = dir.listFiles()
             ?.any { it.isFile && nativePattern.matches(it.name) } == true
+        val hasSolidBundle = platform.startsWith("vips-")
+            && File(dir, "bundle.xz").let { it.isFile && it.length() > 0L }
+            && File(dir, "bundle.sizes").let { it.isFile && it.length() > 0L }
+        val ok = hasRawOrXz || hasSolidBundle
         if (!ok) logger.warn("Skipping ${it.name}: no staged natives for $platform")
         ok
     }

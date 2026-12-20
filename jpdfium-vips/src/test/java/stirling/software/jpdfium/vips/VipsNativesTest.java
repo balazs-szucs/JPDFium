@@ -104,4 +104,24 @@ class VipsNativesTest {
                 () -> VipsNatives.extractSolidBundleStream(
                         List.of("liba.dll\t-1"), new ByteArrayInputStream(raw.toByteArray()), dir));
     }
+
+    @Test
+    void fallsBackToIndividualResourcesWithoutSolidBundle(@TempDir Path dir) throws IOException {
+        Path resDir = Path.of("jpdfium-vips/build/resources/test/natives/vips-fallback-test");
+        if (!Files.exists(resDir)) {
+            resDir = Path.of("build/resources/test/natives/vips-fallback-test");
+        }
+        Files.createDirectories(resDir);
+        Path resFile = resDir.resolve("libsolo.so");
+        byte[] payload = "solo-vips-payload".getBytes(StandardCharsets.UTF_8);
+        try {
+            Files.write(resFile, payload);
+            List<Path> out = VipsNatives.extractAll(
+                    "/natives/vips-fallback-test/", List.of("libsolo.so"), dir);
+            assertEquals(1, out.size());
+            assertArrayEquals(payload, Files.readAllBytes(out.getFirst()));
+        } finally {
+            Files.deleteIfExists(resFile);
+        }
+    }
 }
