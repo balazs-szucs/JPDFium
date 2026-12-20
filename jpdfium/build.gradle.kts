@@ -69,7 +69,13 @@ graalvmNative {
             // older GraalVM toolchains without -O can pass sizeOpt=false.
             val cliSizeOpt = (findProperty("jpdfium.native.cli.sizeOpt")?.toString() ?: "true")
                 .toBoolean()
-            if (cliSizeOpt) buildArgs.add("-Os")
+            if (cliSizeOpt) {
+                buildArgs.add("-Os")
+                // Coarser code-info index granularity trims ~66 KB from the
+                // CLI with no functional change (only IP->metadata lookup cost).
+                buildArgs.add("-H:+UnlockExperimentalVMOptions")
+                buildArgs.add("-H:CodeInfoIndexGranularity=512")
+            }
             // The CLI embeds the native payload, not the test PDF fixtures.
             resources {
                 excludedPatterns.add(".*pdfs/.*")
