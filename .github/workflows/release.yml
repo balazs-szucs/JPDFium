@@ -799,43 +799,15 @@ jobs:
               strip -x "native/dist/cli/jpdfium-$PLATFORM"
               codesign --force --sign - "native/dist/cli/jpdfium-$PLATFORM"
               echo "after strip:  $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
+            elif [[ "$PLATFORM" == linux-* ]]; then
+              echo "before strip: $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
+              strip --strip-unneeded "native/dist/cli/jpdfium-$PLATFORM"
+              echo "after strip:  $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
             fi
           else
             echo "ERROR: CLI binary missing for $PLATFORM: $SRC" >&2
             exit 1
           fi
-
-      - name: Install UPX (Linux)
-        if: startsWith(matrix.platform, 'linux-')
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ runner.arch }}" = "ARM64" ]; then
-            ASSET="upx-5.3.1-arm64_linux.tar.xz"
-            EXPECTED_SHA256="e227cff8f0458b9754c9fa8747d094237b34be0ad5466d6fc89d7cee542963a8"
-          else
-            ASSET="upx-5.3.1-amd64_linux.tar.xz"
-            EXPECTED_SHA256="a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad"
-          fi
-          mkdir -p "$RUNNER_TEMP/upx"
-          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 \
-            "https://github.com/upx/upx/releases/download/v5.3.1/$ASSET" -o "$RUNNER_TEMP/upx/$ASSET"
-          echo "${EXPECTED_SHA256}  $RUNNER_TEMP/upx/$ASSET" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/upx/$ASSET" -C "$RUNNER_TEMP/upx" --strip-components=1
-          UPX_BIN="$(find "$RUNNER_TEMP/upx" -type f -name upx | head -n1)"
-          chmod +x "$UPX_BIN"
-          sudo install -m 0755 "$UPX_BIN" /usr/local/bin/upx
-          upx --version | head -n2
-
-      - name: Pack CLI binary with UPX (Linux)
-        if: startsWith(matrix.platform, 'linux-')
-        shell: bash
-        run: |
-          BIN="native/dist/cli/jpdfium-${{ matrix.platform }}"
-          echo "before: $(wc -c < "$BIN") bytes"
-          upx --best --lzma "$BIN"
-          upx -t "$BIN"
-          echo "after:  $(wc -c < "$BIN") bytes"
 
       - name: Smoke test packaged CLI binary
         shell: bash
@@ -1661,7 +1633,7 @@ jobs:
               --draft \
               --title "JPDFium ${TAG#v} (fork size-slim preview)" \
               --prerelease \
-              --notes "Fork test release for \`experiment/size-slim-v2\` at ${GITHUB_SHA}. Artifacts: UPX-packed Linux CLI and unpacked GraalVM \`-Os\` CLI on macOS/Windows, lean native-image resources (no JDK javadoc fonts or extra charsets), trimmed javadoc/sources jars, static single-library natives where supported, and a complete local Maven repository zip. Not an upstream Maven Central release."
+              --notes "Fork test release for \`experiment/size-slim-v2\` at ${GITHUB_SHA}. Artifacts: unpacked GraalVM \`-Os\` CLI (stripped on Linux/macOS), lean native-image resources (no JDK javadoc fonts or extra charsets), solid-packed fonts and libvips bundles, trimmed javadoc/sources jars, static single-library natives where supported, and a complete local Maven repository zip. Not an upstream Maven Central release."
           fi
           gh release upload "$TAG" dist/release/* --clobber
           REMOTE_ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"

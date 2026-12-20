@@ -123,28 +123,12 @@ jobs:
       - name: Build CLI native image
         run: ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=linux-x64 --no-daemon
 
-      - name: Install UPX
-        shell: bash
-        run: |
-          set -euo pipefail
-          ASSET="upx-5.3.1-amd64_linux.tar.xz"
-          EXPECTED_SHA256="a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad"
-          mkdir -p "$RUNNER_TEMP/upx"
-          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 \
-            "https://github.com/upx/upx/releases/download/v5.3.1/$ASSET" -o "$RUNNER_TEMP/upx/$ASSET"
-          echo "${EXPECTED_SHA256}  $RUNNER_TEMP/upx/$ASSET" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/upx/$ASSET" -C "$RUNNER_TEMP/upx" --strip-components=1
-          UPX_BIN="$(find "$RUNNER_TEMP/upx" -type f -name upx | head -n1)"
-          sudo install -m 0755 "$UPX_BIN" /usr/local/bin/upx
-          upx --version | head -n2
-
-      - name: Pack CLI native binary with UPX
+      - name: Strip CLI native binary
         shell: bash
         run: |
           BIN="jpdfium/build/native/nativeCliCompile/jpdfium"
           echo "before: $(wc -c < "$BIN") bytes"
-          upx --best --lzma "$BIN"
-          upx -t "$BIN"
+          strip --strip-unneeded "$BIN"
           echo "after:  $(wc -c < "$BIN") bytes"
 
       - name: CLI native image smoke + no-corruption checks
