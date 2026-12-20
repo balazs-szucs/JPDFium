@@ -880,7 +880,12 @@ public final class PdfFontEmbedder {
                         throw new IOException("malformed " + FONT_PACK_INDEX + " row: " + line);
                     }
                     String entryName = line.substring(0, tab).trim();
-                    int size = Integer.parseInt(line.substring(tab + 1).trim());
+                    int size;
+                    try {
+                        size = Integer.parseInt(line.substring(tab + 1).trim());
+                    } catch (NumberFormatException e) {
+                        throw new IOException("invalid bundled font size for " + entryName, e);
+                    }
                     if (size < 0 || size > 32 * 1024 * 1024) {
                         throw new IOException("invalid bundled font size for " + entryName + ": " + size);
                     }

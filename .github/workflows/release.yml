@@ -764,7 +764,12 @@ jobs:
       - name: Build CLI native image (bundles everything)
         run: |
           SIZE_OPT=""
-          if "$JAVA_HOME/bin/native-image" --help 2>&1 | grep -qE '^[[:space:]]+-O([[:space:]<]|$)'; then
+          if [ "${{ matrix.platform }}" = "windows-x64" ] && [ -f "$JAVA_HOME/bin/native-image.cmd" ]; then
+            HELP_OUT="$(cmd //c "$(cygpath -w "$JAVA_HOME/bin/native-image.cmd")" --help 2>&1 || true)"
+          else
+            HELP_OUT="$("$JAVA_HOME/bin/native-image" --help 2>&1 || true)"
+          fi
+          if printf '%s\n' "$HELP_OUT" | grep -qE '^[[:space:]]+-O([[:space:]<]|$)'; then
             SIZE_OPT="-Pjpdfium.native.cli.sizeOpt=true"
           else
             echo "native-image does not advertise -O; building CLI without -Os" >&2
@@ -795,10 +800,20 @@ jobs:
             mkdir -p native/dist/cli
             cp -v "$SRC" "native/dist/cli/jpdfium-$PLATFORM"
             if [[ "$PLATFORM" == darwin-* ]]; then
-              echo "before strip: $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
-              strip -x "native/dist/cli/jpdfium-$PLATFORM"
-              codesign --force --sign - "native/dist/cli/jpdfium-$PLATFORM"
-              echo "after strip:  $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
+              OUT="native/dist/cli/jpdfium-$PLATFORM"
+              BEFORE="$(wc -c < "$OUT")"
+              echo "before strip: $BEFORE bytes"
+              cp "$OUT" "${OUT}.stripped"
+              strip -x "${OUT}.stripped"
+              codesign --force --sign - "${OUT}.stripped"
+              AFTER="$(wc -c < "${OUT}.stripped")"
+              if [ "$AFTER" -lt "$BEFORE" ]; then
+                mv "${OUT}.stripped" "$OUT"
+                echo "after strip:  $AFTER bytes"
+              else
+                rm -f "${OUT}.stripped"
+                echo "strip+codesign grew binary ($AFTER >= $BEFORE bytes); keeping unstripped"
+              fi
             elif [[ "$PLATFORM" == linux-* ]]; then
               echo "before strip: $(wc -c < "native/dist/cli/jpdfium-$PLATFORM") bytes"
               strip --strip-unneeded "native/dist/cli/jpdfium-$PLATFORM"
@@ -1580,6 +1595,7 @@ jobs:
       - name: Collect release assets
         env:
           VERSION: ${{ steps.v.outputs.version }}
+          DRY_RUN: ${{ inputs.dryRun }}
         run: |
           set -euo pipefail
           mkdir -p dist/cli dist/jars
@@ -1588,7 +1604,14 @@ jobs:
             cp -v "$d"/jpdfium-* dist/cli/
           done
           for p in linux-x64 linux-arm64 darwin-arm64 darwin-x64 windows-x64; do
-            test -f "dist/cli/jpdfium-$p" || { echo "ERROR: missing CLI binary for $p" >&2; exit 1; }
+            if [ ! -f "dist/cli/jpdfium-$p" ]; then
+              if [ "$DRY_RUN" = "true" ]; then
+                echo "::warning::missing CLI binary for $p in dryRun mode; continuing with Maven artifacts"
+              else
+                echo "ERROR: missing CLI binary for $p" >&2
+                exit 1
+              fi
+            fi
           done
           find "$HOME/.m2/repository/com/stirling" -type f \( \
               -name "*-$VERSION.jar" -o -name "*-$VERSION-sources.jar" \
@@ -1597,7 +1620,10 @@ jobs:
             -exec cp -v {} dist/jars/ \;
           (cd "$HOME/.m2/repository" && zip -9qr "$GITHUB_WORKSPACE/dist/jpdfium-$VERSION-maven-repo.zip" com/stirling)
           mkdir -p dist/release
-          cp dist/cli/* dist/jars/* "dist/jpdfium-$VERSION-maven-repo.zip" dist/release/
+          if compgen -G "dist/cli/*" >/dev/null; then
+            cp dist/cli/* dist/release/
+          fi
+          cp dist/jars/* "dist/jpdfium-$VERSION-maven-repo.zip" dist/release/
           (
             cd dist/release
             for f in ./*; do

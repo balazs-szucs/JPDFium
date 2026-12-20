@@ -67,37 +67,44 @@ tasks.named<Jar>("jar") {
     doLast {
         val jarFile = archiveFile.get().asFile
         val tmp = File(jarFile.parentFile, jarFile.name + ".repack")
-        ZipFile(jarFile).use { zip ->
-            ZipOutputStream(tmp.outputStream().buffered()).use { out ->
-                out.setLevel(Deflater.BEST_COMPRESSION)
-                zip.entries().asSequence().sortedBy { it.name }.forEach { entry ->
-                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                    val copy = ZipEntry(entry.name)
-                    copy.time = entry.time
-                    if (entry.name.endsWith(".xz")) {
-                        val crc = CRC32().apply { update(bytes) }
-                        copy.method = ZipEntry.STORED
-                        copy.size = bytes.size.toLong()
-                        copy.compressedSize = bytes.size.toLong()
-                        copy.crc = crc.value
-                    } else {
-                        copy.method = ZipEntry.DEFLATED
+        try {
+            ZipFile(jarFile).use { zip ->
+                ZipOutputStream(tmp.outputStream().buffered()).use { out ->
+                    out.setLevel(Deflater.BEST_COMPRESSION)
+                    zip.entries().asSequence().sortedBy { it.name }.forEach { entry ->
+                        val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                        val copy = ZipEntry(entry.name)
+                        copy.time = entry.time
+                        if (entry.name.endsWith(".xz")) {
+                            val crc = CRC32().apply { update(bytes) }
+                            copy.method = ZipEntry.STORED
+                            copy.size = bytes.size.toLong()
+                            copy.compressedSize = bytes.size.toLong()
+                            copy.crc = crc.value
+                        } else {
+                            copy.method = ZipEntry.DEFLATED
+                        }
+                        out.putNextEntry(copy)
+                        out.write(bytes)
+                        out.closeEntry()
                     }
-                    out.putNextEntry(copy)
-                    out.write(bytes)
-                    out.closeEntry()
                 }
             }
+            tmp.copyTo(jarFile, overwrite = true)
+        } finally {
+            tmp.delete()
         }
-        tmp.copyTo(jarFile, overwrite = true)
-        tmp.delete()
-        try {
-            val proc = ProcessBuilder("advzip", "-z", "-4", "-q", jarFile.absolutePath)
-                .redirectErrorStream(true)
+        val advzip = listOf("/usr/bin/advzip", "/opt/homebrew/bin/advzip", "/usr/local/bin/advzip")
+            .firstOrNull { File(it).isFile && File(it).canExecute() }
+        if (advzip != null) {
+            val exit = ProcessBuilder(advzip, "-z", "-4", "-q", jarFile.absolutePath)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
-            proc.waitFor()
-        } catch (_: java.io.IOException) {
-            // Optional Zopfli pass when advancecomp is installed.
+                .waitFor()
+            if (exit != 0) {
+                logger.warn("advzip exited with code $exit for ${jarFile.name}")
+            }
         }
     }
 }
