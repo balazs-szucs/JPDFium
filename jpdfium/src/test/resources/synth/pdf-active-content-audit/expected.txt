@@ -1,0 +1,8 @@
+# Expected result of PdfActiveContentAudit.scan(input.pdf)
+overallRisk=HIGH
+revisionCount=1
+hasActiveContent=true
+encrypted=false
+finding=JAVASCRIPT:HIGH
+finding=NAME_OBFUSCATION:MEDIUM
+finding=OPEN_ACTION:MEDIUM
