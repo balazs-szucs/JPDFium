@@ -112,6 +112,14 @@ tasks.withType<Javadoc> {
         // are not validated separately.
         addBooleanOption("Xdoclint:all,-missing", true)
         addBooleanOption("Werror", true)
+        // Trim the documentation artifact: web fonts, the monolithic index and
+        // redundant navigation pages are static boilerplate, not API reference.
+        addBooleanOption("-no-fonts", true)
+        addBooleanOption("noindex", true)
+        addBooleanOption("notree", true)
+        addBooleanOption("nonavbar", true)
+        addBooleanOption("nohelp", true)
+        addBooleanOption("notimestamp", true)
         encoding = "UTF-8"
         charSet = "UTF-8"
     }
