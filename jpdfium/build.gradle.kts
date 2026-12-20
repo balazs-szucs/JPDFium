@@ -75,6 +75,11 @@ graalvmNative {
                 // CLI with no functional change (only IP->metadata lookup cost).
                 buildArgs.add("-H:+UnlockExperimentalVMOptions")
                 buildArgs.add("-H:CodeInfoIndexGranularity=512")
+                // Windows NIO loads Cp1252 while initializing sun.nio.fs.Util,
+                // so keep the library's AddAllCharsets there. Other CLI target
+                // platforms opt out and shed ~6 MB of charset tables.
+                val cliTarget = (findProperty("jpdfium.testNatives") ?: HostPlatform.detect()).toString()
+                if (!cliTarget.startsWith("windows-")) buildArgs.add("-H:-AddAllCharsets")
             }
             // The CLI embeds the native payload, not the test PDF fixtures.
             resources {
