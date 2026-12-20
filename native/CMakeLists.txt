@@ -250,8 +250,10 @@ if(JPDFIUM_USE_PDFIUM)
             message(FATAL_ERROR "Trimmed ICU ${PDFIUM_ICU_MAJOR} data not found at ${JPDFIUM_ICU_DATA}")
         endif()
         if(MSVC)
-            set(CMAKE_FIND_LIBRARY_SUFFIXES .lib)
+            # pdfium.lib is compiled against the static CRT (libcmt), so the
+            # bridge and every static vcpkg archive must match it (/MT).
             set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+            set(CMAKE_FIND_LIBRARY_SUFFIXES .lib)
         else()
             set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
         endif()
@@ -609,7 +611,13 @@ if(JPDFIUM_USE_PDFIUM)
         if(APPLE)
             set(_jpdfium_system_libs c c++ m z iconv pthread)
         elseif(WIN32)
-            set(_jpdfium_system_libs advapi32 bcrypt crypt32 kernel32 user32 ws2_32)
+            # PDFium's static archive imports these Windows system DLLs
+            # directly (winmm for timeGetTime, fontsub for
+            # CreateFontPackage, etc.); component pdfium.dll hid them.
+            set(_jpdfium_system_libs
+                advapi32 bcrypt crypt32 fontsub gdi32 kernel32 ole32
+                oleaut32 psapi secur32 shell32 shlwapi user32 userenv
+                uuid version winmm winspool ws2_32)
         else()
             set(_jpdfium_system_libs c m dl rt pthread stdc++ gcc_s)
         endif()
