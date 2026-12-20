@@ -1627,7 +1627,7 @@ jobs:
             gh release create "$TAG" \
               --title "JPDFium ${TAG#v} (fork size-slim preview)" \
               --prerelease \
-              --notes "Fork test release for \`fix/artifact-size-slimming\` at ${GITHUB_SHA}. Artifacts: UPX-packed Linux/Windows CLI, GraalVM \`-Os\` + lean-resource CLI on all platforms, trimmed javadoc/sources jars, slim native jars, and a complete local Maven repository zip. Not an upstream Maven Central release."
+              --notes "Fork test release for \`experiment/size-slim-v2\` at ${GITHUB_SHA}. Artifacts: UPX-packed Linux CLI and unpacked GraalVM \`-Os\` CLI on macOS/Windows, lean native-image resources (no JDK javadoc fonts or extra charsets), trimmed javadoc/sources jars, static single-library natives where supported, and a complete local Maven repository zip. Not an upstream Maven Central release."
           fi
           gh release upload "$TAG" dist/release/* --clobber
 
