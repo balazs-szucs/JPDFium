@@ -344,7 +344,9 @@ if(JPDFIUM_USE_PDFIUM)
             set_property(TARGET jpdfium APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bridge/jpdfium.exports")
         elseif(MSVC)
             target_link_options(jpdfium PRIVATE "/WHOLEARCHIVE:${PDFIUM_LIB}")
-            target_link_libraries(jpdfium PRIVATE "${PDFIUM_LIB}")
+            # The static archive carries PE imports from Chromium's Windows SDK
+            # link line that pdfium.dll used to resolve itself.
+            target_link_libraries(jpdfium PRIVATE "${PDFIUM_LIB}" winmm fontsub)
         else()
             # On Linux, force the LLVM linker (lld) when consuming a PDFium
             # static archive built by Chromium's bundled clang. GNU binutils
