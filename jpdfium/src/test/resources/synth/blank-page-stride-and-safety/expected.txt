@@ -1,0 +1,5 @@
+input.pdf: 2 pages
+page 0: blank white page (empty drawing stream q Q)
+page 1: not blank (solid black square drawn by the content stream)
+BlankPageDetector.isBlankText: true for page 0, true for page 1 (no text on either page)
+BlankPageDetector.isBlank: true for page 0, false for page 1 with default threshold 0.01
