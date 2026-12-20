@@ -1,0 +1,21 @@
+Fixture: redaction-leak-auditor
+Forbidden terms: secret@example.com, Confidential, Redwood Project
+
+input.pdf expected audit result:
+  clean = false
+  high severity leak = true
+  expected vectors:
+    CONTENT_STREAM
+    ACTUAL_TEXT
+    LINK_URI
+    ANNOTATION
+    INFO_DICT
+    XMP_METADATA
+    OUTLINE_TITLE
+    FORM_FIELD
+    STRUCT_TREE
+
+output.pdf expected audit result:
+  clean = true
+  findings = 0
+  uninspected vectors = 0

@@ -1,0 +1,79 @@
+%PDF-1.7
+% synthetic redaction leak auditor fixture
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /AcroForm 8 0 R /StructTreeRoot 10 0 R /Metadata 12 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [9 0 R 13 0 R] >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 65 >>
+stream
+BT /F1 12 Tf 20 100 Td (Confidential Redwood Project draft) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>
+endobj
+7 0 obj
+<< /Title <FEFF0043006F006E0066006900640065006E007400690061006C00200052006F00610064006D0061007000> /Parent 6 0 R >>
+endobj
+8 0 obj
+<< /Fields [9 0 R] >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (project) /V (Redwood Project) /Rect [180 120 280 140] /P 3 0 R >>
+endobj
+10 0 obj
+<< /Type /StructTreeRoot /K 11 0 R >>
+endobj
+11 0 obj
+<< /Type /StructElem /S /P /P 10 0 R /T (Redwood Project) /ActualText (Confidential) /Pg 3 0 R >>
+endobj
+12 0 obj
+<< /Type /Metadata /Subtype /XML /Length 294 >>
+stream
+<?xpacket begin=""?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+   dc:title="Confidential XMP Redwood Project"/>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>
+endstream
+endobj
+13 0 obj
+<< /Type /Annot /Subtype /Link /Rect [20 20 160 40] /A << /S /URI /URI (mailto:secret@example.com) >> /Contents (Contact secret@example.com) /Subj (Confidential contact) /P 3 0 R >>
+endobj
+14 0 obj
+<< /Title (Confidential Redwood Project) /Author (Example Author) >>
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000052 00000 n 
+0000000173 00000 n 
+0000000230 00000 n 
+0000000379 00000 n 
+0000000449 00000 n 
+0000000564 00000 n 
+0000000635 00000 n 
+0000000766 00000 n 
+0000000803 00000 n 
+0000000929 00000 n 
+0000000983 00000 n 
+0000001097 00000 n 
+0000001473 00000 n 
+0000001671 00000 n 
+trailer
+<< /Size 15 /Root 1 0 R /Info 14 0 R >>
+startxref
+1756
+%%EOF
