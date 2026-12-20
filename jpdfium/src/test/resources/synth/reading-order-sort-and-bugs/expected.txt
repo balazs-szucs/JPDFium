@@ -1,0 +1,4 @@
+HEADER | Quarterly Field Report
+BODY | Section One
+BODY | This paragraph carries the main body text for the reading order fixture.
+FOOTNOTE | Footnote: synthetic reading order fixture.
