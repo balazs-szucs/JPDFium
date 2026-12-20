@@ -20,6 +20,13 @@ tasks.named<Jar>("jar") {
     exclude("pdfs/**")
 }
 
+tasks.named<Jar>("sourcesJar") {
+    // Fixtures and the binary ICC profile are not source code; the main jar
+    // already excludes pdfs, so keep the published sources artifact lean too.
+    exclude("pdfs/**")
+    exclude("icc/**")
+}
+
 graalvmNative {
     metadataRepository {
         enabled.set(false)
@@ -58,6 +65,15 @@ graalvmNative {
             buildArgs.add("--no-fallback")
             buildArgs.add("-H:+ReportExceptionStackTraces")
             buildArgs.add("--future-defaults=all")
+            // Optimize generated code for size for distributable CLI binaries;
+            // older GraalVM toolchains without -O can pass sizeOpt=false.
+            val cliSizeOpt = (findProperty("jpdfium.native.cli.sizeOpt")?.toString() ?: "true")
+                .toBoolean()
+            if (cliSizeOpt) buildArgs.add("-Os")
+            // The CLI embeds the native payload, not the test PDF fixtures.
+            resources {
+                excludedPatterns.add(".*pdfs/.*")
+            }
             buildArgs.add("-R:MaxHeapSize=$maxHeap")
             // Default to compatibility for distributed CLI binaries to ensure portability
             val march = project.findProperty("jpdfium.native.march")?.toString() ?: "compatibility"

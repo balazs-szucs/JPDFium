@@ -227,10 +227,13 @@ jobs:
           # /usr/local/share/man pre-exists root-owned on macos-15 runners;
           # brew needs it writable regardless of which path above installed it.
           sudo chown -R "$(whoami):admin" /usr/local/share/man 2>/dev/null || true
-          # Build tools only generate files; native bottles are fine.
-          brew install cmake meson ninja
-          # qpdf and harfbuzz are rebuilt from source below, so brew only
-          # needs the bridge deps plus qpdf's zlib/libjpeg inputs.
+          # Build tools only generate files; native bottles are fine. Release
+          # uses the static single-library PDFium layout, so the component-only
+          # meson/harfbuzz path is skipped; omitting meson also avoids pulling
+          # Homebrew python@3.15 into the runner's framework symlink conflict.
+          brew install cmake ninja
+          # qpdf is rebuilt from source below; brew supplies its zlib/libjpeg
+          # inputs plus the bridge dependencies.
           if arch -x86_64 /usr/local/bin/brew list --versions \
               pcre2 freetype icu4c@78 pugixml libunibreak pkg-config zlib jpeg-turbo \
               >/dev/null 2>&1; then
@@ -696,7 +699,66 @@ jobs:
         if: matrix.platform == 'darwin-x64'
         run: sudo softwareupdate --install-rosetta --agree-to-license || true
 
+      - name: Set up size-optimized GraalVM CE
+        if: matrix.platform != 'darwin-x64' && matrix.platform != 'windows-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          REF="graal-25.6.5.1"
+          BASE="https://github.com/graalvm/graalvm-ce-builds/releases/download/${REF}"
+          case "${{ matrix.platform }}" in
+            linux-x64)    ASSET="graalvm-community-jdk-25i6-25.0.5.1_linux-x64_bin.tar.gz" ;;
+            linux-arm64)  ASSET="graalvm-community-jdk-25i6-25.0.5.1_linux-aarch64_bin.tar.gz" ;;
+            darwin-arm64) ASSET="graalvm-community-jdk-25i6-25.0.5.1_macos-aarch64_bin.tar.gz" ;;
+            *) echo "unsupported platform ${{ matrix.platform }}" >&2; exit 1 ;;
+          esac
+          DEST="$RUNNER_TEMP/graalvm-ce"
+          rm -rf "$DEST" && mkdir -p "$DEST"
+          ARCHIVE="$RUNNER_TEMP/$ASSET"
+          curl -fsSL --max-time 600 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$ASSET" -o "$ARCHIVE"
+          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$BASE/$ASSET.sha256" -o "$ARCHIVE.sha256"
+          EXPECTED="$(awk '{print $1}' "$ARCHIVE.sha256")"
+          if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          else
+            ACTUAL="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+          fi
+          [ "$EXPECTED" = "$ACTUAL" ] || { echo "GraalVM CE checksum mismatch" >&2; exit 1; }
+          tar -xzf "$ARCHIVE" -C "$DEST" --strip-components=1
+          if [ -d "$DEST/Contents/Home" ]; then DEST="$DEST/Contents/Home"; fi
+          echo "JAVA_HOME=$DEST" >> "$GITHUB_ENV"
+          echo "$DEST/bin" >> "$GITHUB_PATH"
+          "$DEST/bin/java" -version
+          "$DEST/bin/native-image" --version
+
+      - name: Set up size-optimized GraalVM CE (Windows)
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $base = 'https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.6.5.1'
+          $asset = 'graalvm-community-jdk-25i6-25.0.5.1_windows-x64_bin.zip'
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          & curl.exe -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 600 -o $archive "$base/$asset"
+          if ($LASTEXITCODE -ne 0) { throw 'GraalVM CE download failed' }
+          & curl.exe -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 120 -o "$archive.sha256" "$base/$asset.sha256"
+          if ($LASTEXITCODE -ne 0) { throw 'GraalVM CE checksum download failed' }
+          $expected = (Get-Content "$archive.sha256" -Raw).Split()[0]
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($actual.ToLowerInvariant() -ne $expected.ToLowerInvariant()) { throw 'GraalVM CE checksum mismatch' }
+          $dest = Join-Path $env:RUNNER_TEMP 'graalvm-ce'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          Expand-Archive -Path $archive -DestinationPath $dest
+          $jdkHome = (Get-ChildItem $dest -Directory | Select-Object -First 1).FullName
+          "JAVA_HOME=$jdkHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$jdkHome\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$jdkHome\bin\java.exe" -version
+
       - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        # GraalVM CE no longer publishes a macOS x64 build; the upstream
+        # release still needs an Intel macOS CLI, so keep Oracle GraalVM there.
+        if: matrix.platform == 'darwin-x64'
         with:
           java-version: '25'
           distribution: 'graalvm'
@@ -714,10 +776,18 @@ jobs:
 
       - name: Build CLI native image (bundles everything)
         run: |
-          if [ "${{ matrix.platform }}" = "darwin-x64" ]; then
-            arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 --no-daemon || true
+          SIZE_OPT=""
+          if "$JAVA_HOME/bin/native-image" --help 2>&1 | grep -qE '^[[:space:]]+-O([[:space:]<]|$)'; then
+            SIZE_OPT="-Pjpdfium.native.cli.sizeOpt=true"
           else
-            ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=${{ matrix.platform }} --no-daemon
+            echo "native-image does not advertise -O; building CLI without -Os" >&2
+            SIZE_OPT="-Pjpdfium.native.cli.sizeOpt=false"
+          fi
+          if [ "${{ matrix.platform }}" = "darwin-x64" ]; then
+            arch -x86_64 ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 $SIZE_OPT --no-daemon || \
+              ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=darwin-x64 $SIZE_OPT --no-daemon
+          else
+            ./gradlew :jpdfium:nativeCliCompile -Pjpdfium.testNatives=${{ matrix.platform }} $SIZE_OPT --no-daemon
           fi
 
       - name: Package binary
@@ -729,8 +799,50 @@ jobs:
             mkdir -p native/dist/cli
             cp -v "$SRC" "native/dist/cli/jpdfium-${{ matrix.platform }}"
           else
-            echo "WARN: CLI binary missing for ${{ matrix.platform }}: $SRC"
+            echo "ERROR: CLI binary missing for ${{ matrix.platform }}: $SRC" >&2
+            exit 1
           fi
+
+      - name: Install UPX (Linux)
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ runner.arch }}" = "ARM64" ]; then
+            ASSET="upx-5.3.1-arm64_linux.tar.xz"
+          else
+            ASSET="upx-5.3.1-amd64_linux.tar.xz"
+          fi
+          mkdir -p "$RUNNER_TEMP/upx"
+          curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 \
+            "https://github.com/upx/upx/releases/download/v5.3.1/$ASSET" -o "$RUNNER_TEMP/upx/$ASSET"
+          tar -xJf "$RUNNER_TEMP/upx/$ASSET" -C "$RUNNER_TEMP/upx" --strip-components=1
+          UPX_BIN="$(find "$RUNNER_TEMP/upx" -type f -name upx | head -n1)"
+          chmod +x "$UPX_BIN"
+          sudo install -m 0755 "$UPX_BIN" /usr/local/bin/upx
+          upx --version | head -n2
+
+      - name: Pack CLI binary with UPX (Linux)
+        if: startsWith(matrix.platform, 'linux-')
+        shell: bash
+        run: |
+          BIN="native/dist/cli/jpdfium-${{ matrix.platform }}"
+          echo "before: $(wc -c < "$BIN") bytes"
+          upx --best --lzma "$BIN"
+          upx -t "$BIN"
+          echo "after:  $(wc -c < "$BIN") bytes"
+
+      - name: Smoke test packaged CLI binary
+        shell: bash
+        run: |
+          BIN="$PWD/native/dist/cli/jpdfium-${{ matrix.platform }}"
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then
+            # Windows CreateProcess requires the .exe suffix even though the
+            # published release asset keeps the upstream extensionless name.
+            cp "$BIN" "$BIN.exe"
+            BIN="$BIN.exe"
+          fi
+          bash native/cli-native-smoke.sh "$BIN" "$RUNNER_TEMP/cli-native-smoke"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -1042,6 +1154,9 @@ jobs:
   # ── Fan in: assemble, sign, publish everything from one runner ────────────
   publish:
     needs: [build-natives, build-vips-natives, cli-binaries]
+    # Maven/R2 staging is upstream-only: forks have no maven environment or
+    # credentials. Fork runs use fork-release below to build and attach jars.
+    if: github.repository == 'Stirling-Tools/JPDFium'
     runs-on: ubuntu-latest
     environment: maven
     outputs:
@@ -1151,7 +1266,7 @@ jobs:
   verify-staging:
     name: Verify staged artifacts (${{ matrix.platform }})
     needs: publish
-    if: startsWith(github.ref, 'refs/tags/') || inputs.version != ''
+    if: ${{ github.repository == 'Stirling-Tools/JPDFium' && (startsWith(github.ref, 'refs/tags/') || inputs.version != '') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1186,7 +1301,7 @@ jobs:
   promote:
     name: Release to maven.stirlingpdf.com
     needs: [publish, verify-staging]
-    if: ${{ !inputs.dryRun }}
+    if: ${{ github.repository == 'Stirling-Tools/JPDFium' && !inputs.dryRun }}
     runs-on: ubuntu-latest
     environment: maven
     concurrency:
@@ -1205,7 +1320,7 @@ jobs:
   attach-cli:
     name: Attach CLI binaries to the GitHub release
     needs: [publish, promote]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ github.repository == 'Stirling-Tools/JPDFium' && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1267,6 +1382,7 @@ jobs:
   publish-central:
     name: Publish to Maven Central
     needs: [publish, promote]
+    if: github.repository == 'Stirling-Tools/JPDFium'
     runs-on: ubuntu-latest
     continue-on-error: true
     concurrency:
@@ -1335,6 +1451,7 @@ jobs:
   verify-central:
     name: Verify Maven Central (${{ matrix.platform }})
     needs: [publish, publish-central]
+    if: github.repository == 'Stirling-Tools/JPDFium'
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -1368,7 +1485,7 @@ jobs:
   cleanup-staging:
     name: Delete the staging copy
     needs: [publish, verify-staging, promote]
-    if: ${{ always() && needs.publish.result == 'success' && needs.verify-staging.result != 'failure' && needs.promote.result != 'failure' }}
+    if: ${{ github.repository == 'Stirling-Tools/JPDFium' && always() && needs.publish.result == 'success' && needs.verify-staging.result != 'failure' && needs.promote.result != 'failure' }}
     runs-on: ubuntu-latest
     environment: maven
     steps:
@@ -1380,3 +1497,140 @@ jobs:
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           bucket: ${{ vars.R2_BUCKET || 'stirling-maven' }}
+
+  # ── Fork fan-in: build jars and attach all artifacts to a GitHub Release ──
+  # Forks cannot stage on the upstream R2/Maven environment. Keep the full
+  # native/CLI matrix above, build the Maven artifacts locally, and publish
+  # them as a GitHub pre-release when the run is triggered by a v* tag.
+  fork-release:
+    name: Build and attach fork release artifacts
+    needs: [build-natives, build-vips-natives, cli-binaries]
+    if: ${{ github.repository != 'Stirling-Tools/JPDFium' && always() && needs.build-natives.result == 'success' && needs.build-vips-natives.result == 'success' && needs.cli-binaries.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@cc667e16d279e1453ded6c616b2cdca8e2c9bd41 # v6.3.0
+        with:
+          cache-disabled: true
+
+      - name: Install jextract
+        run: |
+          JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/openjdk-25-jextract+2-4_linux-x64_bin.tar.gz"
+          mkdir -p "$HOME/jextract-install"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --max-time 120 "$JEXTRACT_URL" -o /tmp/jextract.tar.gz
+          tar -xzf /tmp/jextract.tar.gz -C "$HOME/jextract-install" --strip-components=1
+          echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"
+
+      - name: Download native artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          path: .native-artifacts
+          pattern: natives-*
+
+      - name: Flatten natives into native/dist/<platform>/
+        run: |
+          mkdir -p native/dist
+          for d in .native-artifacts/natives-*; do
+            plat="${d##*natives-}"
+            mkdir -p "native/dist/$plat"
+            cp -v "$d"/* "native/dist/$plat/"
+          done
+          echo "--- final layout ---"
+          find native/dist -type f | sort
+
+      - name: Download CLI binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          path: .cli-artifacts
+          pattern: cli-*
+
+      - name: Resolve version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            REF="${GITHUB_REF_NAME}"
+            VERSION="${REF#v}"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "ERROR: '$VERSION' is not a valid release version"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Fork release version: $VERSION"
+
+      - name: Build Maven artifacts locally
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: ./gradlew publishToMavenLocal "-Pjpdfium.version=$VERSION" --no-daemon --stacktrace
+
+      - name: Collect release assets
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/cli dist/jars
+          for d in .cli-artifacts/cli-*; do
+            [ -d "$d" ] || continue
+            cp -v "$d"/jpdfium-* dist/cli/
+          done
+          for p in linux-x64 linux-arm64 darwin-arm64 darwin-x64 windows-x64; do
+            test -f "dist/cli/jpdfium-$p" || { echo "ERROR: missing CLI binary for $p" >&2; exit 1; }
+          done
+          find "$HOME/.m2/repository/com/stirling" -type f \( \
+              -name "*-$VERSION.jar" -o -name "*-$VERSION-sources.jar" \
+              -o -name "*-$VERSION-javadoc.jar" -o -name "*-$VERSION.pom" \
+              -o -name "*-$VERSION.module" \) \
+            -exec cp -v {} dist/jars/ \;
+          (cd "$HOME/.m2/repository" && zip -qr "$GITHUB_WORKSPACE/dist/jpdfium-$VERSION-maven-repo.zip" com/stirling)
+          mkdir -p dist/release
+          cp dist/cli/* dist/jars/* "dist/jpdfium-$VERSION-maven-repo.zip" dist/release/
+          (
+            cd dist/release
+            for f in ./*; do
+              [ -f "$f" ] || continue
+              [ "$f" = "./SHA256SUMS" ] && continue
+              sha256sum "${f#./}"
+            done > SHA256SUMS
+          )
+          echo "--- release asset sizes ---"
+          find dist/release -type f -exec ls -lh {} \; | awk '{print $5, $9}' | sort -k2
+          echo "--- checksums ---"
+          cat dist/release/SHA256SUMS
+
+      - name: Publish fork GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "JPDFium ${TAG#v} (fork size-slim preview)" \
+              --prerelease \
+              --notes "Fork test release for \`fix/artifact-size-slimming\` at ${GITHUB_SHA}. Artifacts: UPX-packed Linux/Windows CLI, GraalVM \`-Os\` + lean-resource CLI on all platforms, trimmed javadoc/sources jars, slim native jars, and a complete local Maven repository zip. Not an upstream Maven Central release."
+          fi
+          gh release upload "$TAG" dist/release/* --clobber
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fork-release-assets
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
