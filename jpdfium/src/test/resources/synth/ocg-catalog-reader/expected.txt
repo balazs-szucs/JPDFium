@@ -1,0 +1,21 @@
+status=OK
+baseState=OFF
+listMode=AllPages
+note=<empty>
+groups:
+  group 10:0 name="Background" intents=[View] defaultVisible=true locked=false usage=creator="Acme Layout Tool", language="en-US", exportState="OFF", printState="OFF", viewState="ON", zoomMin=50.0, zoomMax=400.0
+  group 11:0 name="Layer — 日本語" intents=[View] defaultVisible=false locked=false usage=creator=<empty>, language=<empty>, exportState=<empty>, printState=<empty>, viewState="ON", zoomMin=<empty>, zoomMax=<empty>
+  group 12:0 name="Foreground (Layer)" intents=[View, Design] defaultVisible=false locked=false usage=creator=<empty>, language=<empty>, exportState="ON", printState="ON", viewState=<empty>, zoomMin=<empty>, zoomMax=<empty>
+  group 13:0 name="Locked Annotation" intents=[View] defaultVisible=false locked=true usage=creator=<empty>, language="ja-JP", exportState=<empty>, printState=<empty>, viewState=<empty>, zoomMin=<empty>, zoomMax=<empty>
+order:
+  [ocg=10:0]
+  [label="Group (One)"]
+    [ocg=11:0]
+    [label="Nested"]
+      [ocg=12:0]
+  [ocg=13:0]
+rbGroups:
+  [10:0, 12:0]
+usageEvents:
+  event=Print ocgs=[10:0, 12:0] categories=[Print]
+  event=View ocgs=[11:0] categories=[View]
