@@ -168,10 +168,19 @@ val compressStagedNatives = tasks.register("compressStagedNatives") {
                 // BCJ converts relative branch targets before LZMA2. It is
                 // lossless and transparent to XZInputStream, and saves another
                 // 3-6% on these shared libraries versus plain LZMA2.
+                // The literal/position context bits are tuned per arch: ARM64
+                // code aligns pointers/instructions to 4 bytes so lp=2 pays
+                // off (~1.3%), while x86-64 prefers lc=4/pb=1 (~0.1%).
+                val lzma = LZMA2Options(9).apply {
+                    when {
+                        platform.endsWith("-arm64") -> { setLcLp(2, 2); setPb(2) }
+                        platform.endsWith("-x64") -> { setLcLp(4, 0); setPb(1) }
+                    }
+                }
                 val filters = when {
-                    platform.endsWith("-x64") -> arrayOf(X86Options(), LZMA2Options(9))
-                    platform.endsWith("-arm64") -> arrayOf(ARM64Options(), LZMA2Options(9))
-                    else -> arrayOf(LZMA2Options(9))
+                    platform.endsWith("-x64") -> arrayOf(X86Options(), lzma)
+                    platform.endsWith("-arm64") -> arrayOf(ARM64Options(), lzma)
+                    else -> arrayOf(lzma)
                 }
                 XZOutputStream(packed.outputStream().buffered(), filters).use { out ->
                     raw.inputStream().use { it.copyTo(out) }
