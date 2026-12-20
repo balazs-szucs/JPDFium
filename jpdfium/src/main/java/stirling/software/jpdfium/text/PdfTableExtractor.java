@@ -4,10 +4,10 @@ import stirling.software.jpdfium.PdfDocument;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Extracts tables from PDF pages using geometric clustering of text positions.
@@ -15,7 +15,7 @@ import java.util.Map;
  * <p>The algorithm works by:
  * <ol>
  *   <li>Extracting all words with bounding boxes from a page</li>
- *   <li>Detecting vertical column boundaries by clustering X positions</li>
+ *   <li>Detecting vertical column boundaries by clustering X intervals</li>
  *   <li>Detecting horizontal row boundaries by clustering Y positions</li>
  *   <li>Assigning words to grid cells based on their position</li>
  * </ol>
@@ -38,8 +38,8 @@ public final class PdfTableExtractor {
     private static final int MIN_ROWS = 2;
     /** Tolerance for grouping words into the same row (fraction of typical line height). */
     private static final float ROW_TOLERANCE = 0.4f;
-    /** Tolerance for grouping words into the same column (fraction of typical char width). */
-    private static final float COL_GAP_FACTOR = 2.5f;
+    /** Tolerance for merging word intervals into a cell (fraction of typical char width). */
+    private static final float COL_TOLERANCE_FACTOR = 1.5f;
 
     private PdfTableExtractor() {}
 
@@ -51,6 +51,7 @@ public final class PdfTableExtractor {
      * @return list of detected tables (may be empty)
      */
     public static List<Table> extract(PdfDocument doc, int pageIndex) {
+        Objects.requireNonNull(doc, "doc");
         PageText pageText = PdfTextExtractor.extractPage(doc, pageIndex);
         return extractFromPageText(pageText);
     }
@@ -62,6 +63,7 @@ public final class PdfTableExtractor {
      * @return map of page index to list of tables on that page
      */
     public static Map<Integer, List<Table>> extractAll(PdfDocument doc) {
+        Objects.requireNonNull(doc, "doc");
         Map<Integer, List<Table>> results = new LinkedHashMap<>();
         for (int i = 0; i < doc.pageCount(); i++) {
             List<Table> tables = extract(doc, i);
@@ -76,200 +78,369 @@ public final class PdfTableExtractor {
      * Extract tables from pre-extracted page text.
      */
     static List<Table> extractFromPageText(PageText pageText) {
-        List<TextWord> allWords = pageText.allWords();
+        Objects.requireNonNull(pageText, "pageText");
+        List<TextWord> allWords = new ArrayList<>(pageText.wordCount());
+        for (TextLine line : pageText.lines()) {
+            for (TextWord word : line.words()) {
+                if (isUsableWord(word)) {
+                    allWords.add(word);
+                }
+            }
+        }
         if (allWords.size() < MIN_COLUMNS * MIN_ROWS) {
             return List.of();
         }
 
-        // Find the typical line height for row clustering
         float typicalHeight = medianHeight(allWords);
-        if (typicalHeight <= 0) return List.of();
+        if (typicalHeight <= 0f) {
+            return List.of();
+        }
 
-        float rowTolerance = typicalHeight * ROW_TOLERANCE;
+        float typicalCharWidth = medianCharWidth(allWords);
+        if (typicalCharWidth <= 0f) {
+            return List.of();
+        }
 
-        // Group all words by Y-position into rows
-        List<WordRow> wordRows = groupIntoRows(allWords, rowTolerance);
-        if (wordRows.size() < MIN_ROWS) return List.of();
+        List<WordRow> wordRows = groupIntoRows(allWords, typicalHeight * ROW_TOLERANCE);
+        if (wordRows.size() < MIN_ROWS) {
+            return List.of();
+        }
 
-        // Find column boundaries by analyzing X-position gaps across all rows
-        List<float[]> columns = detectColumns(wordRows);
-        if (columns.size() < MIN_COLUMNS) return List.of();
+        float[] boundaries = detectColumnBoundaries(wordRows, typicalCharWidth);
+        if (boundaries.length + 1 < MIN_COLUMNS) {
+            return List.of();
+        }
 
-        // Build the table grid
+        return buildTables(wordRows, boundaries);
+    }
 
-        return buildTables(wordRows, columns);
+    private static boolean isUsableWord(TextWord word) {
+        float x = word.x();
+        float y = word.y();
+        float width = word.width();
+        float height = word.height();
+        if (!Float.isFinite(x) || !Float.isFinite(y)
+                || !Float.isFinite(width) || !Float.isFinite(height)) {
+            return false;
+        }
+        if (width <= 0f || height < 0f) {
+            return false;
+        }
+        for (TextChar c : word.chars()) {
+            if (!Character.isWhitespace(c.unicode())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static float medianHeight(List<TextWord> words) {
         float[] heights = new float[words.size()];
-        for (int i = 0; i < words.size(); i++) {
-            heights[i] = words.get(i).height();
+        int count = 0;
+        for (TextWord word : words) {
+            float height = word.height();
+            if (Float.isFinite(height) && height > 0f) {
+                heights[count++] = height;
+            }
         }
-        Arrays.sort(heights);
-        return heights[heights.length / 2];
+        if (count == 0) {
+            return 0f;
+        }
+        Arrays.sort(heights, 0, count);
+        return heights[count / 2];
+    }
+
+    private static float medianCharWidth(List<TextWord> words) {
+        float[] charWidths = new float[words.size()];
+        int charWidthCount = 0;
+        float[] wordWidths = new float[words.size()];
+        int wordWidthCount = 0;
+        for (TextWord word : words) {
+            float width = word.width();
+            if (!Float.isFinite(width) || width <= 0f) {
+                continue;
+            }
+            wordWidths[wordWidthCount++] = width;
+            int charCount = word.chars().size();
+            if (charCount > 0) {
+                charWidths[charWidthCount++] = width / charCount;
+            }
+        }
+        if (charWidthCount > 0) {
+            Arrays.sort(charWidths, 0, charWidthCount);
+            return charWidths[charWidthCount / 2];
+        }
+        if (wordWidthCount > 0) {
+            Arrays.sort(wordWidths, 0, wordWidthCount);
+            return wordWidths[wordWidthCount / 2];
+        }
+        return 0f;
     }
 
     /**
-     * Group words into rows by Y-position clustering.
-     * Returns rows sorted top-to-bottom (descending Y in PDF coords).
+     * Group words into rows by anchoring each row to its running mean Y position.
+     * Returns rows sorted top-to-bottom (descending Y in PDF coordinates).
      */
     private static List<WordRow> groupIntoRows(List<TextWord> words, float tolerance) {
-        // Sort by Y descending (top of page first in PDF coordinates)
         List<TextWord> sorted = new ArrayList<>(words);
-        sorted.sort((a, b) -> Float.compare(b.y(), a.y()));
+        sorted.sort((a, b) -> {
+            int byY = Float.compare(b.y(), a.y());
+            return byY != 0 ? byY : Float.compare(a.x(), b.x());
+        });
 
         List<WordRow> rows = new ArrayList<>();
         List<TextWord> currentRow = new ArrayList<>();
-        float currentY = sorted.getFirst().y();
+        double sumY = 0.0;
 
-        for (TextWord w : sorted) {
-            if (!currentRow.isEmpty() && Math.abs(w.y() - currentY) > tolerance) {
-                rows.add(new WordRow(currentRow, currentY));
-                currentRow = new ArrayList<>();
+        for (TextWord word : sorted) {
+            if (!currentRow.isEmpty()) {
+                float anchorY = (float) (sumY / currentRow.size());
+                if (Math.abs(word.y() - anchorY) > tolerance) {
+                    rows.add(toWordRow(currentRow, sumY));
+                    currentRow = new ArrayList<>();
+                    sumY = 0.0;
+                }
             }
-            currentRow.add(w);
-            currentY = w.y();
+            currentRow.add(word);
+            sumY += word.y();
         }
         if (!currentRow.isEmpty()) {
-            rows.add(new WordRow(currentRow, currentY));
+            rows.add(toWordRow(currentRow, sumY));
         }
-
         return rows;
     }
 
-    /**
-     * Detect column boundaries by finding consistent X-position gaps.
-     * Returns a list of [leftX, rightX] for each column.
-     */
-    private static List<float[]> detectColumns(List<WordRow> rows) {
-        // Collect all word X-positions (left edges and right edges)
-        List<Float> leftEdges = new ArrayList<>();
-        for (WordRow row : rows) {
-            for (TextWord w : row.words) {
-                leftEdges.add(w.x());
-            }
-        }
-        Collections.sort(leftEdges);
-
-        if (leftEdges.isEmpty()) return List.of();
-
-        // Cluster left edges to find column starts
-        float typicalWidth = 0;
-        int count = 0;
-        for (WordRow row : rows) {
-            for (TextWord w : row.words) {
-                typicalWidth += w.width();
-                count++;
-            }
-        }
-        typicalWidth = count > 0 ? typicalWidth / count : 10;
-        float colGap = typicalWidth * COL_GAP_FACTOR;
-
-        // Find clusters in the left-edge positions
-        List<Float> columnStarts = new ArrayList<>();
-        float prevX = leftEdges.getFirst();
-        columnStarts.add(prevX);
-
-        for (int i = 1; i < leftEdges.size(); i++) {
-            float x = leftEdges.get(i);
-            if (x - prevX > colGap) {
-                columnStarts.add(x);
-            }
-            prevX = x;
-        }
-
-        // Deduplicate close column starts
-        List<Float> dedupedStarts = new ArrayList<>();
-        dedupedStarts.add(columnStarts.getFirst());
-        for (int i = 1; i < columnStarts.size(); i++) {
-            float last = dedupedStarts.getLast();
-            if (columnStarts.get(i) - last > colGap * 0.5f) {
-                dedupedStarts.add(columnStarts.get(i));
-            }
-        }
-
-        // Convert to column ranges
-        List<float[]> columns = new ArrayList<>();
-        for (int i = 0; i < dedupedStarts.size(); i++) {
-            float start = dedupedStarts.get(i);
-            float end = (i + 1 < dedupedStarts.size()) ?
-                    dedupedStarts.get(i + 1) : Float.MAX_VALUE;
-            columns.add(new float[]{start, end});
-        }
-
-        return columns;
+    private static WordRow toWordRow(List<TextWord> words, double sumY) {
+        List<TextWord> ordered = new ArrayList<>(words);
+        ordered.sort((a, b) -> Float.compare(a.x(), b.x()));
+        return new WordRow(List.copyOf(ordered), (float) (sumY / words.size()));
     }
 
     /**
-     * Build tables from rows and column structures.
+     * Detect column boundaries from vertical gutters in word X intervals.
+     * Returns boundary X positions; column count is boundaries.length + 1.
      */
-    private static List<Table> buildTables(List<WordRow> wordRows, List<float[]> columns) {
-        int numCols = columns.size();
+    private static float[] detectColumnBoundaries(List<WordRow> rows, float typicalCharWidth) {
+        float tolerance = typicalCharWidth * COL_TOLERANCE_FACTOR;
+
+        int maxIntervals = 0;
+        for (WordRow row : rows) {
+            maxIntervals += row.words.size();
+        }
+        float[] intervalStarts = new float[maxIntervals];
+        float[] intervalEnds = new float[maxIntervals];
+        int intervalCount = 0;
+        for (WordRow row : rows) {
+            intervalCount = mergeRowIntervals(
+                    row.words, tolerance, intervalStarts, intervalEnds, intervalCount);
+        }
+        if (intervalCount == 0) {
+            return new float[0];
+        }
+
+        long[] events = new long[intervalCount * 2];
+        for (int i = 0; i < intervalCount; i++) {
+            events[2 * i] = encodeEvent(intervalStarts[i], true);
+            events[2 * i + 1] = encodeEvent(intervalEnds[i], false);
+        }
+        Arrays.sort(events);
+
+        CoreSegments strict = sweep(events, Math.min(2, rows.size()), tolerance, intervalCount);
+        CoreSegments loose = sweep(events, 1, tolerance, intervalCount);
+        CoreSegments segments = loose.count > strict.count ? loose : strict;
+        if (segments.count < MIN_COLUMNS) {
+            return new float[0];
+        }
+
+        float[] boundaries = new float[segments.count - 1];
+        for (int i = 0; i < boundaries.length; i++) {
+            boundaries[i] = findBoundary(
+                    rows, segments.starts[i], segments.ends[i],
+                    segments.starts[i + 1], segments.ends[i + 1]);
+        }
+        return boundaries;
+    }
+
+    private static int mergeRowIntervals(
+            List<TextWord> words, float tolerance,
+            float[] starts, float[] ends, int count) {
+        if (words.isEmpty()) {
+            return count;
+        }
+        float currentStart = words.getFirst().x();
+        float currentEnd = currentStart + words.getFirst().width();
+        for (int i = 1; i < words.size(); i++) {
+            TextWord word = words.get(i);
+            float start = word.x();
+            float end = start + word.width();
+            if (start - currentEnd <= tolerance) {
+                if (end > currentEnd) {
+                    currentEnd = end;
+                }
+            } else {
+                starts[count] = currentStart;
+                ends[count] = currentEnd;
+                count++;
+                currentStart = start;
+                currentEnd = end;
+            }
+        }
+        starts[count] = currentStart;
+        ends[count] = currentEnd;
+        return count + 1;
+    }
+
+    private static CoreSegments sweep(
+            long[] events, int threshold, float mergeTolerance, int maxSegments) {
+        float[] starts = new float[maxSegments];
+        float[] ends = new float[maxSegments];
+        int count = 0;
+        int coverage = 0;
+        int i = 0;
+        while (i < events.length) {
+            long key = events[i] & ~1L;
+            float x = eventX(key);
+            while (i < events.length && (events[i] & ~1L) == key) {
+                coverage += (events[i] & 1L) == 0L ? -1 : 1;
+                i++;
+            }
+            if (i < events.length) {
+                float nextX = eventX(events[i] & ~1L);
+                if (coverage >= threshold && nextX > x) {
+                    if (count > 0 && x - ends[count - 1] <= mergeTolerance) {
+                        ends[count - 1] = nextX;
+                    } else {
+                        starts[count] = x;
+                        ends[count] = nextX;
+                        count++;
+                    }
+                }
+            }
+        }
+        return new CoreSegments(starts, ends, count);
+    }
+
+    private static long encodeEvent(float x, boolean start) {
+        int bits = Float.floatToIntBits(x);
+        int sortable = bits ^ ((bits >> 31) & 0x7fffffff);
+        return ((sortable & 0xffffffffL) << 32) | (start ? 1L : 0L);
+    }
+
+    private static float eventX(long event) {
+        int sortable = (int) (event >>> 32);
+        int bits = sortable ^ ((sortable >> 31) & 0x7fffffff);
+        return Float.intBitsToFloat(bits);
+    }
+
+    private static float findBoundary(
+            List<WordRow> rows, float leftStart, float leftEnd,
+            float rightStart, float rightEnd) {
+        float leftExtent = leftEnd;
+        float rightExtent = rightStart;
+        for (WordRow row : rows) {
+            for (TextWord word : row.words) {
+                float x = word.x();
+                float end = x + word.width();
+                boolean overlapsLeft = x < leftEnd && end > leftStart;
+                boolean overlapsRight = x < rightEnd && end > rightStart;
+                if (overlapsLeft && !overlapsRight) {
+                    leftExtent = Math.max(leftExtent, end);
+                } else if (overlapsRight && !overlapsLeft) {
+                    rightExtent = Math.min(rightExtent, x);
+                }
+            }
+        }
+        if (leftExtent <= rightExtent) {
+            return (leftExtent + rightExtent) / 2f;
+        }
+        return (leftEnd + rightStart) / 2f;
+    }
+
+    /**
+     * Build tables from rows and column boundaries.
+     */
+    private static List<Table> buildTables(List<WordRow> wordRows, float[] boundaries) {
+        int numCols = boundaries.length + 1;
         List<List<String>> tableRows = new ArrayList<>();
 
         float minX = Float.MAX_VALUE;
         float minY = Float.MAX_VALUE;
-        float maxX = Float.MIN_VALUE;
-        float maxY = Float.MIN_VALUE;
+        float maxX = -Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        boolean hasAcceptedRows = false;
 
         for (WordRow row : wordRows) {
             String[] cells = new String[numCols];
             Arrays.fill(cells, "");
+            StringBuilder[] builders = null;
 
-            for (TextWord w : row.words) {
-                float wordCenter = w.x() + w.width() / 2f;
-                int col = findColumn(columns, wordCenter);
-                if (col >= 0 && col < numCols) {
-                    if (!cells[col].isEmpty()) cells[col] += " ";
-                    cells[col] += w.text();
+            // row.words are already ordered left-to-right by X position.
+            for (TextWord word : row.words) {
+                float centerX = word.x() + word.width() / 2f;
+                int col = findColumn(boundaries, centerX);
+                String text = word.text();
+                if (text.isEmpty()) {
+                    continue;
+                }
+                if (builders != null && builders[col] != null) {
+                    builders[col].append(' ').append(text);
+                } else if (cells[col].isEmpty()) {
+                    cells[col] = text;
+                } else {
+                    if (builders == null) {
+                        builders = new StringBuilder[numCols];
+                    }
+                    builders[col] = new StringBuilder(cells[col]).append(' ').append(text);
+                }
+            }
+            if (builders != null) {
+                for (int c = 0; c < numCols; c++) {
+                    if (builders[c] != null) {
+                        cells[c] = builders[c].toString();
+                    }
                 }
             }
 
-            // Only include rows that have content in multiple columns
             int filledCols = 0;
             for (String cell : cells) {
-                if (!cell.isEmpty()) filledCols++;
+                if (!cell.isEmpty()) {
+                    filledCols++;
+                }
+            }
+            if (filledCols < MIN_COLUMNS) {
+                continue;
             }
 
-            if (filledCols >= 2) {
-                tableRows.add(Arrays.asList(cells));
-
-                // Update bounds
-                for (TextWord w : row.words) {
-                    minX = Math.min(minX, w.x());
-                    minY = Math.min(minY, w.y());
-                    maxX = Math.max(maxX, w.x() + w.width());
-                    maxY = Math.max(maxY, w.y() + w.height());
-                }
+            tableRows.add(List.of(cells));
+            hasAcceptedRows = true;
+            for (TextWord word : row.words) {
+                minX = Math.min(minX, word.x());
+                minY = Math.min(minY, word.y());
+                maxX = Math.max(maxX, word.x() + word.width());
+                maxY = Math.max(maxY, word.y() + word.height());
             }
         }
 
         if (tableRows.size() < MIN_ROWS) {
             return List.of();
         }
-
-        return List.of(new Table(tableRows, minX, minY, maxX - minX, maxY - minY));
+        if (!hasAcceptedRows) {
+            return List.of();
+        }
+        float width = maxX - minX;
+        float height = maxY - minY;
+        if (!Float.isFinite(width) || !Float.isFinite(height)) {
+            return List.of();
+        }
+        return List.of(new Table(tableRows, minX, minY, width, height));
     }
 
-    private static int findColumn(List<float[]> columns, float x) {
-        for (int i = 0; i < columns.size(); i++) {
-            if (x >= columns.get(i)[0] && x < columns.get(i)[1]) {
-                return i;
-            }
-        }
-        // Default to nearest column
-        float minDist = Float.MAX_VALUE;
-        int best = 0;
-        for (int i = 0; i < columns.size(); i++) {
-            float mid = (columns.get(i)[0] + columns.get(i)[1]) / 2f;
-            float dist = Math.abs(x - mid);
-            if (dist < minDist) {
-                minDist = dist;
-                best = i;
-            }
-        }
-        return best;
+    private static int findColumn(float[] boundaries, float x) {
+        int position = Arrays.binarySearch(boundaries, x);
+        return position >= 0 ? position + 1 : -position - 1;
     }
 
     private record WordRow(List<TextWord> words, float y) {}
+
+    private record CoreSegments(float[] starts, float[] ends, int count) {}
 }
