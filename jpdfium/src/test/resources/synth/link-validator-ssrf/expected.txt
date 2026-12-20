@@ -1,0 +1,17 @@
+Synthetic link-validator-ssrf fixture
+Pages: 1
+Text URLs detected by PdfWebLinks (expected 3):
+  http://127.0.0.1/secret
+  https://example.com/safe
+  http://user:pass@example.com/private
+
+PdfLinkValidator.enumerate(doc):
+  3 LinkResult entries, all status UNCHECKED (no network access)
+
+PdfLinkValidator.validate(doc, ..., allowPrivateAddresses=false):
+  http://127.0.0.1/secret           -> INVALID_URL (loopback, zero connections)
+  http://user:pass@example.com/private -> INVALID_URL (user-info, zero connections)
+  https://example.com/safe          -> requires network; status depends on connectivity
+
+The javascript: line is intentionally not an HTTP(S) link; direct validation
+of javascript:alert(1) must return INVALID_URL.
