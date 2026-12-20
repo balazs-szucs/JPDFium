@@ -8,16 +8,17 @@ REQUESTED="${JPDFIUM_BUILD_MODE:-static}"
 
 single_library_platform() {
     case "$1" in
-        darwin-arm64|darwin-x64|linux-x64) return 0 ;;
-        linux-arm64) [ -f "${NATIVE_DIR}/pdfium/lib/pdfium-bundles-libcxx" ] ;;
-        *) return 1 ;;
+        darwin-*|linux-x64) return 0 ;;
+        # Other static prebuilds must opt in by shipping Chromium's libc++
+        # objects inside the archive (Windows and newer prebuilds do).
+        *) [ -f "${NATIVE_DIR}/pdfium/lib/pdfium-bundles-libcxx" ] ;;
     esac
 }
 
 MODE="${REQUESTED}"
 if [ "${REQUESTED}" = "static" ]; then
     case "${PLATFORM}" in
-        darwin-*|linux-x64|linux-arm64)
+        darwin-*|linux-x64|linux-arm64|windows-*|freebsd-*)
             rm -rf "${NATIVE_DIR}/pdfium"
             JPDFIUM_BUILD_MODE=static bash "${NATIVE_DIR}/fetch-prebuilt-pdfium.sh" "${PLATFORM}"
             if ! single_library_platform "${PLATFORM}"; then
