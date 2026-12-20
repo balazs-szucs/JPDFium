@@ -1,9 +1,15 @@
 // Resource-only JAR - ships the platform-specific native library.
 import java.security.MessageDigest
+import java.util.zip.CRC32
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.tukaani.xz.ARM64Options
 import org.tukaani.xz.LZMA2Options
 import org.tukaani.xz.X86Options
+import org.tukaani.xz.XZ
 import org.tukaani.xz.XZOutputStream
 
 plugins {
@@ -136,6 +142,42 @@ tasks.named<Jar>("jar") {
         attributes["Automatic-Module-Name"] =
             "stirling.software.jpdfium.natives." + platform.replace('-', '.')
     }
+    doLast {
+        val jarFile = archiveFile.get().asFile
+        val tmp = File(jarFile.parentFile, jarFile.name + ".repack")
+        ZipFile(jarFile).use { zip ->
+            ZipOutputStream(tmp.outputStream().buffered()).use { out ->
+                out.setLevel(Deflater.BEST_COMPRESSION)
+                zip.entries().asSequence().sortedBy { it.name }.forEach { entry ->
+                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                    val copy = ZipEntry(entry.name)
+                    copy.time = entry.time
+                    if (entry.name.endsWith(".xz")) {
+                        val crc = CRC32().apply { update(bytes) }
+                        copy.method = ZipEntry.STORED
+                        copy.size = bytes.size.toLong()
+                        copy.compressedSize = bytes.size.toLong()
+                        copy.crc = crc.value
+                    } else {
+                        copy.method = ZipEntry.DEFLATED
+                    }
+                    out.putNextEntry(copy)
+                    out.write(bytes)
+                    out.closeEntry()
+                }
+            }
+        }
+        tmp.copyTo(jarFile, overwrite = true)
+        tmp.delete()
+        try {
+            val proc = ProcessBuilder("advzip", "-z", "-4", "-q", jarFile.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            proc.waitFor()
+        } catch (_: java.io.IOException) {
+            // Optional Zopfli pass when advancecomp is installed.
+        }
+    }
 }
 
 tasks.withType<AbstractCopyTask>().configureEach {
@@ -161,20 +203,61 @@ val compressStagedNatives = tasks.register("compressStagedNatives") {
     doLast {
         val dir = stagedPlatformDir.get().asFile
         if (!dir.isDirectory) return@doLast
-        dir.listFiles()
+        val libs = dir.listFiles()
             ?.filter { it.isFile && nativePattern.matches(it.name) }
-            ?.forEach { raw ->
+            ?.sortedBy { it.name }
+            ?: emptyList()
+        if (libs.isEmpty()) return@doLast
+
+        if (platform.startsWith("vips-")) {
+            // Solid 16-byte-aligned BCJ+LZMA2 pack shares a 32 MiB dictionary
+            // across all libvips/codec libraries (saves ~1.49 MB across 6 jars).
+            val lzma = LZMA2Options(9).apply {
+                dictSize = 32 shl 20
+                niceLen = 273
+                depthLimit = 0
+                when {
+                    platform.endsWith("-arm64") -> { setLcLp(2, 2); setPb(2) }
+                    platform.endsWith("-x64") -> { setLcLp(4, 0); setPb(1) }
+                }
+            }
+            val filters = when {
+                platform.endsWith("-x64") -> arrayOf(X86Options(), lzma)
+                platform.endsWith("-arm64") -> arrayOf(ARM64Options(), lzma)
+                else -> arrayOf(lzma)
+            }
+            val bundleFile = File(dir, "bundle.xz")
+            val sizesFile = File(dir, "bundle.sizes")
+            val sizeLines = StringBuilder()
+            XZOutputStream(bundleFile.outputStream().buffered(), filters, XZ.CHECK_CRC32).use { out ->
+                val padBuf = ByteArray(16)
+                for (raw in libs) {
+                    val len = raw.length()
+                    sizeLines.append(raw.name).append('\t').append(len).append('\n')
+                    raw.inputStream().buffered().use { it.copyTo(out) }
+                    val pad = ((-len) and 15L).toInt()
+                    if (pad > 0) out.write(padBuf, 0, pad)
+                }
+            }
+            sizesFile.writeText(sizeLines.toString())
+            libs.forEach { it.delete() }
+        } else {
+            // BCJ + tuned LZMA2 per platform (measured against release binaries).
+            libs.forEach { raw ->
                 val packed = File(raw.parentFile, raw.name + ".xz")
-                // BCJ converts relative branch targets before LZMA2. It is
-                // lossless and transparent to XZInputStream, and saves another
-                // 3-6% on these shared libraries versus plain LZMA2.
-                // The literal/position context bits are tuned per arch: ARM64
-                // code aligns pointers/instructions to 4 bytes so lp=2 pays
-                // off (~1.3%), while x86-64 prefers lc=4/pb=1 (~0.1%).
                 val lzma = LZMA2Options(9).apply {
-                    when {
-                        platform.endsWith("-arm64") -> { setLcLp(2, 2); setPb(2) }
-                        platform.endsWith("-x64") -> { setLcLp(4, 0); setPb(1) }
+                    dictSize = 32 shl 20
+                    niceLen = 273
+                    depthLimit = 0
+                    when (platform) {
+                        "linux-x64", "windows-x64" -> { setLcLp(3, 0); setPb(2) }
+                        "darwin-x64" -> { setLcLp(3, 0); setPb(1) }
+                        "linux-arm64", "darwin-arm64" -> { setLcLp(1, 2); setPb(2) }
+                        "windows-arm64" -> { setLcLp(2, 2); setPb(2) }
+                        else -> when {
+                            platform.endsWith("-arm64") -> { setLcLp(2, 2); setPb(2) }
+                            platform.endsWith("-x64") -> { setLcLp(3, 0); setPb(2) }
+                        }
                     }
                 }
                 val filters = when {
@@ -182,11 +265,12 @@ val compressStagedNatives = tasks.register("compressStagedNatives") {
                     platform.endsWith("-arm64") -> arrayOf(ARM64Options(), lzma)
                     else -> arrayOf(lzma)
                 }
-                XZOutputStream(packed.outputStream().buffered(), filters).use { out ->
-                    raw.inputStream().use { it.copyTo(out) }
+                XZOutputStream(packed.outputStream().buffered(), filters, XZ.CHECK_CRC32).use { out ->
+                    raw.inputStream().buffered().use { it.copyTo(out) }
                 }
                 raw.delete()
             }
+        }
     }
 }
 
@@ -214,7 +298,12 @@ tasks.matching {
 tasks.named<Jar>("sourcesJar") {
     dependsOn(writeNativeManifest)
     eachFile {
-        if (relativePath.pathString.startsWith("natives/")) exclude()
+        val p = relativePath.pathString
+        // Binary jars carry all third-party license texts; empty source jars
+        // only keep NOTICE.txt so 12 modules do not duplicate ~2.25 MB.
+        if (p.startsWith("natives/") || (p.startsWith("licenses/") && p != "licenses/NOTICE.txt")) {
+            exclude()
+        }
     }
 }
 tasks.named("javadocJar") {

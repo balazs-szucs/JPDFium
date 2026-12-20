@@ -830,8 +830,10 @@ public final class PdfFontEmbedder {
         return names;
     }
 
-    /** XZ decoder cap in KiB: Droid Sans Fallback Full uses an 8 MiB dictionary, other faces 1 MiB. */
+    /** XZ decoder cap in KiB: solid fonts.pack.xz uses a 16 MiB dictionary. */
     private static final int XZ_DICT_LIMIT_KIB = 17 * 1024;
+    private static final String FONT_PACK_INDEX = "/fonts/fonts.pack.tsv";
+    private static final String FONT_PACK_ARCHIVE = "/fonts/fonts.pack.xz";
 
     /** Load one bundled face the way embedding does, so the manifest test pins that path. */
     static byte[] bundledProgram(String resource) throws IOException {
@@ -842,28 +844,80 @@ public final class PdfFontEmbedder {
         return program(face);
     }
 
+    private static byte[] readBundledFontBytes(String resource, ClassLoader preferred)
+            throws IOException {
+        try (InputStream raw = openBundledResource(resource, preferred)) {
+            if (raw != null) {
+                try (XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
+                    byte[] data = xz.readNBytes(32 * 1024 * 1024 + 1);
+                    if (data.length > 32 * 1024 * 1024) {
+                        throw new IOException("bundled font exceeds 32 MiB: " + resource);
+                    }
+                    return data;
+                }
+            }
+        }
+        String fileName = resource.startsWith(FONT_RESOURCE_ROOT)
+                ? resource.substring(FONT_RESOURCE_ROOT.length())
+                : resource;
+        OpenedResource indexRes = findBundledResource(FONT_PACK_INDEX, preferred);
+        if (indexRes == null) {
+            throw new IOException("bundled font resource is missing: " + resource);
+        }
+        List<String> lines;
+        try (InputStream in = indexRes.stream()) {
+            lines = new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().toList();
+        }
+        try (InputStream pack = openBundledResource(FONT_PACK_ARCHIVE, indexRes.loader())) {
+            if (pack == null) {
+                throw new IOException("bundled font pack is missing: " + FONT_PACK_ARCHIVE);
+            }
+            try (XZInputStream xz = new XZInputStream(pack, XZ_DICT_LIMIT_KIB)) {
+                for (String line : lines) {
+                    if (line.isBlank()) continue;
+                    int tab = line.indexOf('\t');
+                    if (tab <= 0) {
+                        throw new IOException("malformed " + FONT_PACK_INDEX + " row: " + line);
+                    }
+                    String entryName = line.substring(0, tab).trim();
+                    int size = Integer.parseInt(line.substring(tab + 1).trim());
+                    if (size < 0 || size > 32 * 1024 * 1024) {
+                        throw new IOException("invalid bundled font size for " + entryName + ": " + size);
+                    }
+                    if (entryName.equals(fileName)) {
+                        byte[] data = xz.readNBytes(size);
+                        if (data.length != size) {
+                            throw new IOException("truncated bundled font pack for " + entryName);
+                        }
+                        return data;
+                    }
+                    long remaining = size;
+                    while (remaining > 0) {
+                        long skipped = xz.skip(remaining);
+                        if (skipped <= 0) {
+                            if (xz.read() < 0) {
+                                throw new IOException("truncated bundled font pack before " + fileName);
+                            }
+                            remaining--;
+                        } else {
+                            remaining -= skipped;
+                        }
+                    }
+                }
+            }
+        }
+        throw new IOException("bundled font resource is missing from pack: " + resource);
+    }
+
     private static byte[] program(Face face) throws IOException {
         synchronized (PROGRAMS) {
             byte[] cached = PROGRAMS.get(face);
             if (cached != null) return cached;
         }
         if (face.resource() != null) {
-            byte[] data;
             ClassLoader preferred =
                     face.resourceLoader() == null ? null : face.resourceLoader().get();
-            try (InputStream raw = openBundledResource(face.resource(), preferred)) {
-                if (raw == null) {
-                    throw new IOException("bundled font resource is missing: " + face.resource());
-                }
-                // The cap is the decoder memory in KiB: Droid Sans Fallback Full
-                // uses an 8 MiB LZMA2 dictionary and other faces 1 MiB.
-                try (XZInputStream xz = new XZInputStream(raw, XZ_DICT_LIMIT_KIB)) {
-                    data = xz.readNBytes(32 * 1024 * 1024 + 1);
-                    if (data.length > 32 * 1024 * 1024) {
-                        throw new IOException("bundled font exceeds 32 MiB: " + face.resource());
-                    }
-                }
-            }
+            byte[] data = readBundledFontBytes(face.resource(), preferred);
             synchronized (PROGRAMS) {
                 byte[] raced = PROGRAMS.get(face);
                 if (raced != null) return raced;

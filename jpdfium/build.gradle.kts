@@ -27,6 +27,30 @@ tasks.named<Jar>("sourcesJar") {
     exclude("icc/**")
 }
 
+val cliFeature = sourceSets.create("cliFeature")
+
+val graalVmBuilderJars = run {
+    val home = System.getenv("GRAALVM_HOME") ?: System.getenv("JAVA_HOME") ?: ""
+    val dir = if (home.isNotEmpty()) file("$home/lib/svm/builder") else null
+    if (dir != null && dir.isDirectory) {
+        files(
+            fileTree(dir) { include("*.jar") },
+            fileTree(file("$home/lib/svm")) { include("*.jar") }
+        )
+    } else {
+        files()
+    }
+}
+
+val compileCliFeatureJava = tasks.named<JavaCompile>("compileCliFeatureJava") {
+    options.compilerArgs.remove("-Werror")
+    onlyIf { !graalVmBuilderJars.isEmpty }
+}
+
+dependencies {
+    "cliFeatureCompileOnly"(graalVmBuilderJars)
+}
+
 graalvmNative {
     metadataRepository {
         enabled.set(false)
@@ -75,11 +99,23 @@ graalvmNative {
                 // CLI with no functional change (only IP->metadata lookup cost).
                 buildArgs.add("-H:+UnlockExperimentalVMOptions")
                 buildArgs.add("-H:CodeInfoIndexGranularity=512")
-                // Windows NIO loads Cp1252 while initializing sun.nio.fs.Util,
-                // so keep the library's AddAllCharsets there. Other CLI target
-                // platforms opt out and shed ~6 MB of charset tables.
+                // Disabling trivial method inlining cuts ~1.72 MB on darwin-arm64
+                // with no impact on native PDFium throughput.
+                buildArgs.add("-H:-AOTTrivialInline")
+                // Standalone CLI embeds its own platform native library, so
+                // fold out NativeDownloader and its HTTP/TLS/CA-cert closure.
+                buildArgs.add("--initialize-at-build-time=stirling.software.jpdfium.panama.NativeDownloadPolicy")
+                buildArgs.add("-Djpdfium.native.download.disabled=true")
+                // Windows NIO loads Cp1252 while initializing sun.nio.fs.Util.
+                // Register only Cp1252 via a build-time Feature so all CLI
+                // platforms (including Windows) drop -H:+AddAllCharsets.
                 val cliTarget = (findProperty("jpdfium.testNatives") ?: HostPlatform.detect()).toString()
-                if (!cliTarget.startsWith("windows-")) buildArgs.add("-H:-AddAllCharsets")
+                buildArgs.add("-H:-AddAllCharsets")
+                if (cliTarget.startsWith("windows-")) {
+                    buildArgs.add("-J--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.hosted.jdk.localization=ALL-UNNAMED")
+                    buildArgs.add("--features=stirling.software.jpdfium.cli.Cp1252OnlyFeature")
+                    classpath.from(cliFeature.output)
+                }
             }
             // The CLI embeds the native payload, not the test PDF fixtures.
             resources {
@@ -106,6 +142,13 @@ configurations.named("testRuntimeClasspath") { extendsFrom(localNatives) }
 configurations.named("nativeImageClasspath") { extendsFrom(localNatives) }
 configurations.findByName("nativeImageCliClasspath")?.extendsFrom(localNatives)
 configurations.findByName("nativeImageTestClasspath")?.extendsFrom(localNatives)
+
+tasks.matching { it.name == "nativeCliCompile" }.configureEach {
+    val target = (findProperty("jpdfium.testNatives") ?: HostPlatform.detect()).toString()
+    if (target.startsWith("windows-")) {
+        dependsOn(compileCliFeatureJava)
+    }
+}
 
 // CI helper: materialize the exact xz runtime jar so compatibility checks can
 // put it on the module path without a vendored copy in the repository.

@@ -1,9 +1,22 @@
 package stirling.software.jpdfium.vips;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.tukaani.xz.LZMA2Options;
+import org.tukaani.xz.XZOutputStream;
 
 class VipsNativesTest {
 
@@ -49,5 +62,46 @@ class VipsNativesTest {
         assertTrue(VipsNatives.isGobjectLib("libgobject-2.0.0.dylib"));
         assertFalse(VipsNatives.isGobjectLib("glib-2.0-0.dll"));
         assertFalse(VipsNatives.isGobjectLib("vips-42.dll"));
+    }
+
+    @Test
+    void extractsSolidAlignedBundleByteForByte(@TempDir Path dir) throws IOException {
+        byte[] a = "hello-vips-13".getBytes(StandardCharsets.UTF_8); // 13 bytes -> 3 bytes pad
+        byte[] b = "0123456789abcdef".getBytes(StandardCharsets.UTF_8); // 16 bytes -> 0 bytes pad
+        byte[] c = {1, 2, 3, 4, 5}; // 5 bytes -> 11 bytes pad
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (XZOutputStream xz = new XZOutputStream(raw, new LZMA2Options(1))) {
+            xz.write(a);
+            xz.write(new byte[3]);
+            xz.write(b);
+            xz.write(c);
+            xz.write(new byte[11]);
+        }
+        List<String> sizes = List.of(
+                "liba.dylib\t" + a.length,
+                "libb.dylib\t" + b.length,
+                "libc.dylib\t" + c.length);
+        List<Path> out = VipsNatives.extractSolidBundleStream(
+                sizes, new ByteArrayInputStream(raw.toByteArray()), dir);
+        assertEquals(3, out.size());
+        assertArrayEquals(a, Files.readAllBytes(dir.resolve("liba.dylib")));
+        assertArrayEquals(b, Files.readAllBytes(dir.resolve("libb.dylib")));
+        assertArrayEquals(c, Files.readAllBytes(dir.resolve("libc.dylib")));
+    }
+
+    @Test
+    void rejectsUnsafeBundleEntryNames(@TempDir Path dir) throws IOException {
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (XZOutputStream xz = new XZOutputStream(raw, new LZMA2Options(1))) {
+            xz.write(new byte[] {1, 2, 3});
+        }
+        assertThrows(
+                IOException.class,
+                () -> VipsNatives.extractSolidBundleStream(
+                        List.of("../evil.dll\t3"), new ByteArrayInputStream(raw.toByteArray()), dir));
+        assertThrows(
+                IOException.class,
+                () -> VipsNatives.extractSolidBundleStream(
+                        List.of("liba.dll\t-1"), new ByteArrayInputStream(raw.toByteArray()), dir));
     }
 }
