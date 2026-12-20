@@ -1,0 +1,16 @@
+fixture=synth/signature-preflight/input.pdf
+description=Valid detached SHA-256 RSA CMS signature with embedded self-signed X.509 certificate
+revisionCount=1
+hasTrailingBytesAfterEof=false
+signatureCount=1
+fieldName=Signature1
+subFilter=adbe.pkcs7.detached
+byteRangeValid=true
+coversWholeRevision=true
+hasPostSignatureRevisions=false
+digestAlgorithm=SHA-256
+digestStatus=PASS
+embeddedKeySignatureStatus=PASS
+trustChain=NOT_EVALUATED_EXTERNAL
+docMdpPermission=1
+shadowRisk=NONE
