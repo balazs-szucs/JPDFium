@@ -278,6 +278,11 @@ public final class PdfSecurity {
         int formCount = flattenForms ? doFlattenForms(doc) : 0;
         if (formCount > 0) actions.add("Flattened %d form fields".formatted(formCount));
 
+        if (jsCount + fileCount + actionCount + xmpCount + metaCount + linkCount
+                + fontCount + commentCount + hiddenTextCount + formCount > 0) {
+            doc.markContentRemoved();
+        }
+
         return new Result(jsCount, fileCount, actionCount, xmpCount, metaCount,
                 linkCount, fontCount, commentCount, hiddenTextCount, formCount,
                 List.copyOf(actions));

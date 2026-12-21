@@ -1192,14 +1192,14 @@ public final class PdfPage implements AutoCloseable {
     public void flatten() {
         ensureOpen();
         JpdfiumLib.pageFlatten(handle);
-        ownerDoc.markContentModified();
+        ownerDoc.markContentRemoved();
     }
 
     /** Bake the annotations a viewer draws, leaving no-view markup out. */
     void flattenForDisplay() {
         ensureOpen();
         JpdfiumLib.pageFlattenDisplay(handle);
-        ownerDoc.markContentModified();
+        ownerDoc.markContentRemoved();
     }
 
     /**
@@ -1241,12 +1241,12 @@ public final class PdfPage implements AutoCloseable {
                 } catch (JPDFiumException e) {
                     if (e.isContentMutated()) {
                         ownerDoc.invalidateOpenPages();
-                        ownerDoc.markContentModified();
+                        ownerDoc.markContentRemoved();
                     }
                     throw e;
                 }
                 ownerDoc.invalidateOpenPages();
-                ownerDoc.markContentModified();
+                ownerDoc.markContentRemoved();
             }
         }
     }
