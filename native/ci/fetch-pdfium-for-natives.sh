@@ -20,10 +20,14 @@ if [ "${REQUESTED}" = "static" ]; then
     case "${PLATFORM}" in
         darwin-*|linux-x64|linux-arm64|windows-*|freebsd-*)
             rm -rf "${NATIVE_DIR}/pdfium"
-            if ! JPDFIUM_BUILD_MODE=static bash "${NATIVE_DIR}/fetch-prebuilt-pdfium.sh" "${PLATFORM}"; then
+            rc=0
+            JPDFIUM_BUILD_MODE=static JPDFIUM_ASSET_MISSING_EXIT=44 bash "${NATIVE_DIR}/fetch-prebuilt-pdfium.sh" "${PLATFORM}" || rc=$?
+            if [ "$rc" -eq 44 ]; then
                 echo "::warning::${PLATFORM}: static PDFium prebuild unavailable; falling back to the component layout"
                 rm -rf "${NATIVE_DIR}/pdfium"
                 MODE=component
+            elif [ "$rc" -ne 0 ]; then
+                exit "$rc"
             elif ! single_library_platform "${PLATFORM}"; then
                 echo "::warning::${PLATFORM}: the pinned static PDFium does not bundle Chromium libc++; building the component layout"
                 rm -rf "${NATIVE_DIR}/pdfium"

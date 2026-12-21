@@ -105,6 +105,15 @@ run_cargo_build() {
 echo "Building Rust static library (release)..."
 cd "${RUST_DIR}"
 
+# Trim repeated runner/crate source prefixes from panic location strings
+# (~10 KB raw saved and no CI home paths embedded in shipped natives).
+CARGO_REGISTRY_SRC="${CARGO_HOME:-${HOME}/.cargo}/registry/src"
+REMAP_FLAGS="--remap-path-prefix=${RUST_DIR}=/s"
+if [ -d "${CARGO_REGISTRY_SRC}" ]; then
+    REMAP_FLAGS="--remap-path-prefix=${CARGO_REGISTRY_SRC}=/r ${REMAP_FLAGS}"
+fi
+export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${REMAP_FLAGS}"
+
 # darwin-x64 cross-compile: the macOS x64 publish/snapshot leg runs on an
 # arm64 (macos-14) host with CMAKE_OSX_ARCHITECTURES=x86_64, so the C++ bridge
 # is compiled for x86_64. Build the Rust staticlib for that same arch - an

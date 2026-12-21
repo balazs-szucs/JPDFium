@@ -290,7 +290,12 @@ public final class VipsNatives {
                         || name.contains("..")) {
                     throw new IOException("Unsafe library name in bundle.sizes: " + name);
                 }
-                long remaining = Long.parseLong(line.substring(tab + 1).trim());
+                long remaining;
+                try {
+                    remaining = Long.parseLong(line.substring(tab + 1).trim());
+                } catch (NumberFormatException e) {
+                    throw new IOException("Malformed size in bundle.sizes for " + name, e);
+                }
                 if (remaining < 0) {
                     throw new IOException("Negative size in bundle.sizes for " + name);
                 }
@@ -318,6 +323,9 @@ public final class VipsNatives {
                 }
                 target.toFile().deleteOnExit();
                 extracted.add(target);
+            }
+            if (xz.read() != -1) {
+                throw new IOException("Unexpected trailing data in bundle.xz");
             }
         }
         return extracted;

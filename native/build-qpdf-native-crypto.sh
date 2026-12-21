@@ -142,7 +142,7 @@ fi
 # can dead-strip unused objects/functions instead of shipping a complete
 # libqpdf dylib (2.5 MB) in every natives jar. PIC is required because the
 # archive ends up inside libjpdfium.so/.dylib.
-QPDF_CXX_FLAGS="-fPIC -ffunction-sections -fdata-sections"
+QPDF_CXX_FLAGS="-fPIC -ffunction-sections -fdata-sections -fno-ident -fmerge-all-constants"
 case " ${CXXFLAGS:-} " in
     *" -stdlib=libc++ "*) QPDF_CXX_FLAGS="${QPDF_CXX_FLAGS} -stdlib=libc++" ;;
 esac
@@ -162,7 +162,7 @@ cmake -S "$WORK/qpdf" -B "$WORK/qpdf/build" \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_STATIC_LIBS=ON \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_C_FLAGS="-fPIC -ffunction-sections -fdata-sections" \
+    -DCMAKE_C_FLAGS="-fPIC -ffunction-sections -fdata-sections -fno-ident -fmerge-all-constants" \
     -DCMAKE_CXX_FLAGS="${QPDF_CXX_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${QPDF_SIZE_FLAGS} -DNDEBUG" \
     -DCMAKE_CXX_FLAGS_RELEASE="${QPDF_SIZE_FLAGS} -DNDEBUG" \

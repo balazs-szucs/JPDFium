@@ -95,10 +95,10 @@ graalvmNative {
                 .toBoolean()
             if (cliSizeOpt) {
                 buildArgs.add("-Os")
-                // Coarser code-info index granularity trims ~66 KB from the
-                // CLI with no functional change (only IP->metadata lookup cost).
+                // Coarser code-info index granularity (4096) trims ~528 KB on
+                // darwin-arm64 with no functional change (IP->metadata stride).
                 buildArgs.add("-H:+UnlockExperimentalVMOptions")
-                buildArgs.add("-H:CodeInfoIndexGranularity=512")
+                buildArgs.add("-H:CodeInfoIndexGranularity=4096")
                 // Disabling trivial method inlining cuts ~1.72 MB on darwin-arm64
                 // with no impact on native PDFium throughput.
                 buildArgs.add("-H:-AOTTrivialInline")

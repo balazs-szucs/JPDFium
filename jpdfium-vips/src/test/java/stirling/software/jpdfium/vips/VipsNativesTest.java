@@ -103,6 +103,39 @@ class VipsNativesTest {
                 IOException.class,
                 () -> VipsNatives.extractSolidBundleStream(
                         List.of("liba.dll\t-1"), new ByteArrayInputStream(raw.toByteArray()), dir));
+        assertThrows(
+                IOException.class,
+                () -> VipsNatives.extractSolidBundleStream(
+                        List.of("liba.dll\tnot-a-number"),
+                        new ByteArrayInputStream(raw.toByteArray()),
+                        dir));
+    }
+
+    @Test
+    void rejectsTrailingDataAndCorruptBundleStream(@TempDir Path dir) throws IOException {
+        ByteArrayOutputStream withExtra = new ByteArrayOutputStream();
+        try (XZOutputStream xz = new XZOutputStream(withExtra, new LZMA2Options(1))) {
+            xz.write("abcd".getBytes(StandardCharsets.UTF_8));
+            xz.write(new byte[12]); // valid padding
+            xz.write(new byte[] {99}); // unexpected trailing byte
+        }
+        assertThrows(
+                IOException.class,
+                () -> VipsNatives.extractSolidBundleStream(
+                        List.of("liba.so\t4"),
+                        new ByteArrayInputStream(withExtra.toByteArray()),
+                        dir));
+
+        ByteArrayOutputStream valid = new ByteArrayOutputStream();
+        try (XZOutputStream xz = new XZOutputStream(valid, new LZMA2Options(1))) {
+            xz.write("0123456789abcdef".getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] corrupted = valid.toByteArray();
+        corrupted[corrupted.length - 1] ^= 0x01; // flip last footer byte
+        assertThrows(
+                IOException.class,
+                () -> VipsNatives.extractSolidBundleStream(
+                        List.of("liba.so\t16"), new ByteArrayInputStream(corrupted), dir));
     }
 
     @Test

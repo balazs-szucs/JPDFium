@@ -1601,6 +1601,7 @@ jobs:
           mkdir -p dist/cli dist/jars
           for d in .cli-artifacts/cli-*; do
             [ -d "$d" ] || continue
+            case "$(basename "$d")" in cli-diagnostics-*) continue ;; esac
             cp -v "$d"/jpdfium-* dist/cli/
           done
           for p in linux-x64 linux-arm64 darwin-arm64 darwin-x64 windows-x64; do
@@ -1654,6 +1655,14 @@ jobs:
           fi
           if [ "$TAG" != "v${VERSION}" ]; then
             echo "ERROR: tag '$TAG' does not match resolved version 'v${VERSION}'" >&2
+            exit 1
+          fi
+          TAG_SHA="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          if [ -z "$TAG_SHA" ]; then
+            TAG_SHA="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          fi
+          if [ "$TAG_SHA" != "${GITHUB_SHA}" ]; then
+            echo "ERROR: tag '$TAG' now resolves to '${TAG_SHA:-missing}', expected '${GITHUB_SHA}'; refusing to publish mismatched release" >&2
             exit 1
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
