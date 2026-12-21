@@ -55,6 +55,7 @@ public final class PdfOptimizer {
     public static byte[] optimize(byte[] input, int flags, int compressionLevel,
             int objectStreamMode, int streamDataMode, int decodeLevel) {
         if (input == null || input.length == 0) return null;
+        PdfSignatures.assertNotSigned(input, "qpdf optimization");
         return QpdfLib.optimize(input, flags, compressionLevel,
                 objectStreamMode, streamDataMode, decodeLevel);
     }
@@ -66,6 +67,7 @@ public final class PdfOptimizer {
     public static byte[] optimize(byte[] input, int flags, int compressionLevel,
             int objectStreamMode, int streamDataMode, int decodeLevel, int jpegQuality) {
         if (input == null || input.length == 0) return null;
+        PdfSignatures.assertNotSigned(input, "qpdf optimization");
         return QpdfLib.optimize(input, flags, compressionLevel,
                 objectStreamMode, streamDataMode, decodeLevel, jpegQuality);
     }
@@ -110,6 +112,7 @@ public final class PdfOptimizer {
         if (!Files.isReadable(input)) {
             throw new IOException("input PDF is not readable: " + input);
         }
+        PdfSignatures.assertNotSigned(input, "qpdf optimization");
         // 0 was accepted as "default" while the level was ignored; preserve
         // that spelling instead of failing existing callers.
         int effectiveLevel = compressionLevel == 0 ? DEFAULT : compressionLevel;

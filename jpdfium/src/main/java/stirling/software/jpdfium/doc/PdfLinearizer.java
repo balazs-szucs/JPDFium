@@ -27,6 +27,7 @@ public final class PdfLinearizer {
      */
     public static void linearize(Path input, Path output) {
         try {
+            PdfSignatures.assertNotSigned(input, "linearization");
             PdfOptimizer.optimize(input, output,
                     PdfOptimizer.LINEARIZE,
                     PdfOptimizer.DEFAULT,

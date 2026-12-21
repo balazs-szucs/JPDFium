@@ -1,14 +1,22 @@
 package stirling.software.jpdfium.doc;
 
+import stirling.software.jpdfium.panama.DocBindings;
 import stirling.software.jpdfium.panama.FfmHelper;
 import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.SignatureBindings;
 import stirling.software.jpdfium.util.NativeJsonParser;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -240,6 +248,103 @@ public final class PdfSignatures {
                 NativeJsonParser.stringField(json, "contactInfo"),
                 NativeJsonParser.stringField(json, "signingTime"),
                 NativeJsonParser.longField(json, "contentsLength"));
+    }
+
+    // Combines native signature counts with a raw byte scan so /Perms
+    // signatures without an AcroForm field are also refused on full rewrites.
+    private static final byte[] MARKER_BYTE_RANGE =
+            "/ByteRange".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[][] MARKER_SIG = {
+        "/Type/Sig".getBytes(StandardCharsets.US_ASCII),
+        "/Type /Sig".getBytes(StandardCharsets.US_ASCII),
+        "/SubFilter".getBytes(StandardCharsets.US_ASCII),
+    };
+
+    /** Refusal text shared by every full-rewrite guard. */
+    public static final String REFUSAL_MARKER = "would invalidate its digital signature";
+
+    private static JPDFiumException refusal(String operation) {
+        return new JPDFiumException(operation + " refuses a signed document: a full rewrite "
+                + REFUSAL_MARKER + ". Use an incremental save to preserve it, or remove "
+                + "the signature first.");
+    }
+
+    /** True when raw PDF bytes carry a signature dictionary (/ByteRange + /Type/Sig or /SubFilter). */
+    public static boolean hasEmbeddedSignature(byte[] pdf) {
+        return pdf != null && pdf.length > 0 && PdfCompressor.looksSignedByBytes(pdf);
+    }
+
+    /** Streaming form of {@link #hasEmbeddedSignature(byte[])} for file inputs. */
+    public static boolean hasEmbeddedSignature(Path pdf) throws IOException {
+        boolean byteRange = false;
+        boolean sigMarker = false;
+        byte[] carry = new byte[0];
+        byte[] chunk = new byte[64 * 1024];
+        try (InputStream in = Files.newInputStream(pdf)) {
+            int n;
+            while ((n = in.read(chunk)) >= 0) {
+                if (n == 0) continue;
+                byte[] window = new byte[carry.length + n];
+                System.arraycopy(carry, 0, window, 0, carry.length);
+                System.arraycopy(chunk, 0, window, carry.length, n);
+                if (!byteRange) byteRange = indexOf(window, MARKER_BYTE_RANGE) >= 0;
+                if (!sigMarker) {
+                    for (byte[] marker : MARKER_SIG) {
+                        if (indexOf(window, marker) >= 0) {
+                            sigMarker = true;
+                            break;
+                        }
+                    }
+                }
+                if (byteRange && sigMarker) return true;
+                int keep = Math.min(window.length, 64);
+                carry = Arrays.copyOfRange(window, window.length - keep, window.length);
+            }
+        }
+        return byteRange && sigMarker;
+    }
+
+    private static int indexOf(byte[] haystack, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= haystack.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) continue outer;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    /** Throw when {@code pdf} bytes carry a signature dictionary. */
+    public static void assertNotSigned(byte[] pdf, String operation) {
+        if (hasEmbeddedSignature(pdf)) throw refusal(operation);
+    }
+
+    /** Throw when the PDF at {@code pdf} carries a signature dictionary. */
+    public static void assertNotSigned(Path pdf, String operation) throws IOException {
+        if (hasEmbeddedSignature(pdf)) throw refusal(operation);
+    }
+
+    /** Throw when a live document carries a signature (native count plus byte-scan probe). */
+    public static void assertNotSigned(MemorySegment rawDoc, String operation) {
+        if (count(rawDoc) > 0) throw refusal(operation);
+        ByteArrayOutputStream probe = new ByteArrayOutputStream();
+        FileWriteSink.begin(probe);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment fileWrite = FileWriteSink.allocateStruct(arena);
+            int ok;
+            try {
+                ok = (int) DocBindings.FPDF_SaveAsCopy.invokeExact(rawDoc, fileWrite, 0);
+            } catch (Throwable t) {
+                throw new JPDFiumException("signature probe failed", t);
+            }
+            IOException sinkFailure = FileWriteSink.failure();
+            if (sinkFailure != null) throw new JPDFiumException("signature probe failed", sinkFailure);
+            if (ok == 0) throw new JPDFiumException("signature probe failed");
+        } finally {
+            FileWriteSink.end();
+        }
+        if (hasEmbeddedSignature(probe.toByteArray())) throw refusal(operation);
     }
 
     /**

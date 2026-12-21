@@ -122,6 +122,11 @@ public final class PdfSecurity {
     public static void copyEncryption(Path input, Path output, Path source, String password,
                                       SaveOptions options) {
         if (options == null) throw new IllegalArgumentException("options must not be null");
+        try {
+            PdfSignatures.assertNotSigned(input, "encryption copy");
+        } catch (IOException e) {
+            throw new JPDFiumException("encryption copy failed", e);
+        }
         if (!QpdfLib.copyEncryptionToFile(input, output, source, password, options.durable())) {
             throw new JPDFiumException("PDF encryption copy is unavailable in this native bundle");
         }
@@ -153,6 +158,7 @@ public final class PdfSecurity {
      * @throws IOException on I/O error
      */
     public static void encrypt(Path input, Path output, String userPassword, String ownerPassword, int permissions, int keyLength) throws IOException {
+        PdfSignatures.assertNotSigned(input, "encryption");
         if (QpdfLib.encryptToFile(input, output, userPassword, ownerPassword, permissions, keyLength)) {
             return;
         }
@@ -191,6 +197,7 @@ public final class PdfSecurity {
      * @return encrypted PDF bytes, or {@code null} on failure
      */
     public static byte[] encryptBytes(byte[] input, String userPassword, String ownerPassword, int permissions, int keyLength) {
+        PdfSignatures.assertNotSigned(input, "encryption");
         return QpdfLib.encrypt(input, userPassword, ownerPassword, permissions, keyLength);
     }
 
@@ -203,6 +210,7 @@ public final class PdfSecurity {
      * @throws IOException on I/O error
      */
     public static void decrypt(Path input, Path output, String password) throws IOException {
+        PdfSignatures.assertNotSigned(input, "decryption");
         if (QpdfLib.decryptToFile(input, output, password)) {
             return;
         }
@@ -225,6 +233,7 @@ public final class PdfSecurity {
      * @return decrypted PDF bytes, or {@code null} on failure
      */
     public static byte[] decryptBytes(byte[] input, String password) {
+        PdfSignatures.assertNotSigned(input, "decryption");
         return QpdfLib.decrypt(input, password);
     }
 
