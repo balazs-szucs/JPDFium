@@ -2072,4 +2072,48 @@ JPDFIUM_EXPORT int FPDFText_GetText(void* page, int start_index, int count,
     result[to_copy] = 0;
     return to_copy + 1;
 }
+
+int32_t jpdfium_text_get_chars_packed(int64_t, uint8_t** data, int64_t* len) {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
+    *data = nullptr;
+    *len = 0;
+    return JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_text_shape_packed(const uint8_t*, int64_t, const char*, float, void** out,
+                                  int32_t* count) {
+    if (!out || !count) return JPDFIUM_ERR_INVALID;
+    *out = nullptr;
+    *count = 0;
+    return JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_qpdf_inspect_fonts(const uint8_t*, int64_t, char** json) {
+    if (!json) return JPDFIUM_ERR_INVALID;
+    *json = dup_cstring("[]");
+    return JPDFIUM_OK;
+}
+
+int32_t jpdfium_rust_shape_clusters(const uint8_t*, int64_t, const uint32_t*, int32_t, int32_t*,
+                                    int32_t) {
+    return JPDFIUM_ERR_NATIVE;
+}
+
+void* jpdfium_rust_shape_session_create(const uint8_t*, int64_t) {
+    return nullptr;
+}
+
+int32_t jpdfium_rust_shape_session_clusters(void*, const uint32_t*, int32_t, int32_t*, int32_t) {
+    return JPDFIUM_ERR_NATIVE;
+}
+
+void jpdfium_rust_shape_session_destroy(void*) {}
+
+int32_t jpdfium_rust_font_subset_glyphs(const uint8_t*, int64_t, const uint32_t*, int32_t,
+                                        const uint32_t*, int32_t, uint8_t** out_ptr,
+                                        int64_t* out_len) {
+    if (out_ptr) *out_ptr = nullptr;
+    if (out_len) *out_len = 0;
+    return JPDFIUM_ERR_NATIVE;
+}
 }

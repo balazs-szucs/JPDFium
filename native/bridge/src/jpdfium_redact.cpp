@@ -157,14 +157,15 @@ static void markRedactionIncomplete(PageWrapper* pw, const std::vector<TextMatch
     markRedactionIncomplete(pw, areas);
 }
 
-static void maxStructMcid(FPDF_STRUCTELEMENT el, int depth, int& maxMcid) {
-    if (!el || depth > 512) return;
+static void maxStructMcid(FPDF_STRUCTELEMENT el, int depth, int& maxMcid,
+                          std::unordered_set<FPDF_STRUCTELEMENT>& visited) {
+    if (!el || depth > 512 || !visited.insert(el).second) return;
     const int ids = FPDF_StructElement_GetMarkedContentIdCount(el);
     for (int i = 0; i < ids; ++i)
         maxMcid = std::max(maxMcid, FPDF_StructElement_GetMarkedContentIdAtIndex(el, i));
     const int kids = FPDF_StructElement_CountChildren(el);
     for (int i = 0; i < kids; ++i)
-        maxStructMcid(FPDF_StructElement_GetChildAtIndex(el, i), depth + 1, maxMcid);
+        maxStructMcid(FPDF_StructElement_GetChildAtIndex(el, i), depth + 1, maxMcid, visited);
 }
 
 CoverAnchors snapshotCoverAnchors(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tp,
@@ -184,9 +185,10 @@ CoverAnchors snapshotCoverAnchors(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPA
     anchors.pageObjNum = EPDFDoc_GetPageObjectNumberByIndex(doc, pageIndex);
     if (!anchors.pageObjNum) return anchors;
     if (FPDF_STRUCTTREE tree = FPDF_StructTree_GetForPage(page)) {
+        std::unordered_set<FPDF_STRUCTELEMENT> visited;
         const int roots = FPDF_StructTree_CountChildren(tree);
         for (int i = 0; i < roots; ++i)
-            maxStructMcid(FPDF_StructTree_GetChildAtIndex(tree, i), 0, maxMcid);
+            maxStructMcid(FPDF_StructTree_GetChildAtIndex(tree, i), 0, maxMcid, visited);
         FPDF_StructTree_Close(tree);
     }
     int& next = core->nextCoverMcid[anchors.pageObjNum];
@@ -928,8 +930,10 @@ std::optional<std::vector<bool>> pageLeafPages(FPDF_DOCUMENT doc) {
         QPDFObjectHandle pages = root.isDictionary() ? root.getKey("/Pages") : QPDFObjectHandle();
         std::function<void(QPDFObjectHandle, int)> walk = [&](QPDFObjectHandle node, int depth) {
             if (depth > 1024 || !node.isDictionary()) return;
-            const std::string id = node.getObjGen().unparse();
-            if (!id.empty() && !visited.insert(id).second) return;
+            if (node.isIndirect()) {
+                const std::string id = node.getObjGen().unparse();
+                if (!visited.insert(id).second) return;
+            }
             const std::string type = node.hasKey("/Type") && node.getKey("/Type").isName()
                                          ? node.getKey("/Type").getName()
                                          : "";
@@ -1863,6 +1867,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
 // redaction; use jpdfium_doc_save / jpdfium_doc_save_bytes (full save,
 // which drops orphaned revisions) instead.
 int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) noexcept {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     // A redaction that stopped half-way is not savable at all (see
@@ -1900,7 +1905,7 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     size_t sz = bw.buf.size();
     uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
     if (!out) return JPDFIUM_ERR_NATIVE;
-    memcpy(out, bw.buf.data(), sz);
+    if (sz) memcpy(out, bw.buf.data(), sz);
     *data = out;
     *len = static_cast<int64_t>(sz);
     return JPDFIUM_OK;

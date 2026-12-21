@@ -84,7 +84,9 @@ fun registerJazzerTask(
     target: String,
     corpus: TaskProvider<Sync>,
     seedDir: Provider<Directory>,
-    corpusDir: Provider<Directory>
+    corpusDir: Provider<Directory>,
+    dictFile: File? = null,
+    maxLen: Int = 4_194_304
 ) {
     tasks.register<JavaExec>(name) {
         group = "verification"
@@ -103,8 +105,15 @@ fun registerJazzerTask(
             "--max_duration=$duration",
             "--reproducer_path=$fuzzDir/reproducers",
             "-timeout=60",
+            "-max_len=$maxLen",
+            "-report_slow_units=5",
+            "-use_value_profile=1",
+            "-entropic_scale_per_exec_time=1",
             "-artifact_prefix=$fuzzDir/artifacts/"
         )
+        if (dictFile != null && dictFile.isFile) {
+            args("-dict=${dictFile.absolutePath}")
+        }
         // A fixed seed keeps the pull-request gate reproducible.
         findProperty("jpdfium.fuzz.seed")?.let { args("-seed=$it") }
         args(corpusDir.get().asFile.absolutePath, seedDir.get().asFile.absolutePath)
@@ -113,8 +122,11 @@ fun registerJazzerTask(
             "--enable-native-access=ALL-UNNAMED",
             "-Djava.awt.headless=true",
             "-Djpdfium.maxRenderPixels=1000000",
+            "-Djpdfium.maxSaveResultBytes=67108864",
             "-Djpdfium.image.max_pixels=1000000",
+            "-Djpdfium.image.max_dimension=1024",
             "-Djpdfium.image.max_frames=8",
+            "-Djpdfium.image.max_aggregate_pixels=2000000",
             "-Xmx2g",
             "-XX:+HeapDumpOnOutOfMemoryError",
             "-XX:HeapDumpPath=${fuzzDir.absolutePath}/heapdump.hprof",
@@ -129,12 +141,15 @@ fun registerJazzerTask(
     }
 }
 
+val pdfDict = rootProject.file("native/bridge/fuzz/pdf.dict")
+
 registerJazzerTask(
     "fuzzPdf",
     "stirling.software.jpdfium.fuzz.PdfFuzzTarget",
     pdfCorpus,
     pdfSeedDir,
-    pdfCorpusDir
+    pdfCorpusDir,
+    pdfDict
 )
 
 registerJazzerTask(
@@ -142,7 +157,8 @@ registerJazzerTask(
     "stirling.software.jpdfium.fuzz.PdfTextFuzzTarget",
     pdfCorpus,
     pdfSeedDir,
-    pdfCorpusDir
+    pdfCorpusDir,
+    pdfDict
 )
 
 registerJazzerTask(
@@ -150,7 +166,8 @@ registerJazzerTask(
     "stirling.software.jpdfium.fuzz.PdfRenderFuzzTarget",
     pdfCorpus,
     pdfSeedDir,
-    pdfCorpusDir
+    pdfCorpusDir,
+    pdfDict
 )
 
 registerJazzerTask(
@@ -158,7 +175,8 @@ registerJazzerTask(
     "stirling.software.jpdfium.fuzz.PdfEditFuzzTarget",
     pdfCorpus,
     pdfSeedDir,
-    pdfCorpusDir
+    pdfCorpusDir,
+    pdfDict
 )
 
 registerJazzerTask(
@@ -166,15 +184,20 @@ registerJazzerTask(
     "stirling.software.jpdfium.fuzz.PdfStructureFuzzTarget",
     pdfCorpus,
     pdfSeedDir,
-    pdfCorpusDir
+    pdfCorpusDir,
+    pdfDict
 )
+
+val imageDict = rootProject.file("native/bridge/fuzz/image_vips.dict")
 
 registerJazzerTask(
     "fuzzImage",
     "stirling.software.jpdfium.fuzz.ImageFuzzTarget",
     imageCorpus,
     imageSeedDir,
-    imageCorpusDir
+    imageCorpusDir,
+    imageDict,
+    524_288
 )
 
 registerJazzerTask(
@@ -182,7 +205,9 @@ registerJazzerTask(
     "stirling.software.jpdfium.fuzz.ImageEncodeFuzzTarget",
     imageCorpus,
     imageSeedDir,
-    imageCorpusDir
+    imageCorpusDir,
+    imageDict,
+    524_288
 )
 
 registerJazzerTask(
@@ -190,7 +215,9 @@ registerJazzerTask(
     "stirling.software.jpdfium.fuzz.ImageFramesFuzzTarget",
     imageCorpus,
     imageSeedDir,
-    imageCorpusDir
+    imageCorpusDir,
+    imageDict,
+    524_288
 )
 
 // Local triage helper: replay every file in a corpus directory through the

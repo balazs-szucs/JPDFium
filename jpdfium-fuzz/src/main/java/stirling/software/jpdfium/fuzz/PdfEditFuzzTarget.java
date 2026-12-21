@@ -15,6 +15,10 @@ import stirling.software.jpdfium.exception.JPDFiumException;
  */
 public final class PdfEditFuzzTarget {
 
+    private static final String[][] WORD_SETS = {
+        {"a"}, {"the", "PDF"}, {"[0-9]+"}, {"e\u0301", "a"}
+    };
+
     private PdfEditFuzzTarget() {}
 
     public static void fuzzerTestOneInput(byte[] data) {
@@ -23,20 +27,35 @@ public final class PdfEditFuzzTarget {
             return;
         }
 
+        int hash = FuzzHash.fnv1a(data);
+        String[] words = WORD_SETS[Math.floorMod(hash, WORD_SETS.length)];
+        boolean useRegex = (hash & 0x10) != 0;
+        boolean caseSensitive = (hash & 0x20) != 0;
+        boolean removeContent = (hash & 0x40) == 0;
+        boolean wholeWord = (hash & 0x80) != 0;
+
         try (PdfDocument document = PdfDocument.open(data)) {
-            int pages = Math.min(document.pageCount(), 2);
+            int origPages = document.pageCount();
+            int pages = Math.min(origPages, 2);
             for (int i = 0; i < pages; i++) {
                 try (PdfPage page = document.page(i)) {
                     page.redactWordsEx(
-                            new String[] {"a"}, 0xFF000000, 0f, false, false, true, false);
+                            words, 0xFF000000, 0f, useRegex, caseSensitive, removeContent, wholeWord);
                     page.flatten();
                     page.annotations();
                 }
             }
 
+            if ((hash & 0x100) != 0) {
+                document.setMetadata("Title", "fuzz-" + (hash & 0xFF));
+            }
+
             byte[] saved = document.saveBytes();
             try (PdfDocument reopened = reopen(saved, "saved bytes after edit")) {
                 reopened.metadata();
+                if (origPages > 0 && reopened.pageCount() <= 0) {
+                    throw new AssertionError("edited document reopened with no pages");
+                }
                 if (reopened.pageCount() > 0) {
                     try (PdfPage page = reopened.page(0)) {
                         page.extractText();

@@ -16,7 +16,8 @@ import java.io.IOException;
 public final class ImageEncodeFuzzTarget {
 
     private static final ImageFormat[] FORMATS = {
-        ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.BMP, ImageFormat.TIFF, ImageFormat.WEBP
+        ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.BMP, ImageFormat.TIFF, ImageFormat.WEBP,
+        ImageFormat.JPEG2000
     };
 
     private ImageEncodeFuzzTarget() {}
@@ -36,9 +37,14 @@ public final class ImageEncodeFuzzTarget {
                 return;
             }
 
+            int quality = 10 + Math.floorMod(FuzzHash.fnv1a(data), 91);
             for (ImageFormat format : FORMATS) {
                 try {
-                    PdfImageIO.writeToBytes(image, format);
+                    byte[] encoded = PdfImageIO.writeToBytes(image, format, quality);
+                    if (encoded.length == 0 || !FuzzHash.hasImageMagic(format, encoded)) {
+                        image.flush();
+                        throw new AssertionError("writeToBytes produced invalid magic for " + format);
+                    }
                 } catch (IOException | IllegalArgumentException | UnsupportedOperationException expected) {
                     // Format unavailable in this environment.
                 }

@@ -20,7 +20,7 @@ import java.io.IOException;
 public final class PdfRenderFuzzTarget {
 
     private static final ImageFormat[] FORMATS = {
-        ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.BMP, ImageFormat.TIFF
+        ImageFormat.PNG, ImageFormat.JPEG, ImageFormat.BMP, ImageFormat.TIFF, ImageFormat.WEBP
     };
     private static final ColorType[] COLORS = ColorType.values();
 
@@ -32,28 +32,35 @@ public final class PdfRenderFuzzTarget {
             return;
         }
 
+        int hash = FuzzHash.fnv1a(data);
         try (PdfDocument document = PdfDocument.open(data)) {
             if (document.pageCount() <= 0) {
                 return;
             }
             try (PdfPage page = document.page(0)) {
-                // Trailing bytes pick the parameters; the leading %PDF header is constant.
-                int n = data.length;
-                ImageFormat format = FORMATS[Math.floorMod(data[n - 1], FORMATS.length)];
-                ColorType color = COLORS[Math.floorMod(data[n - 2], COLORS.length)];
-                int dpi = 18 + Math.floorMod(data[n - 3], 30);
+                ImageFormat format = FORMATS[Math.floorMod(hash, FORMATS.length)];
+                ColorType color = COLORS[Math.floorMod(hash >>> 4, COLORS.length)];
+                int dpi = 18 + Math.floorMod(hash >>> 8, 30);
+                int quality = 10 + Math.floorMod(hash >>> 16, 91);
 
-                page.renderToBytes(dpi, format, 70, color);
+                byte[] rendered = page.renderToBytes(dpi, format, quality, color);
+                if (rendered != null && rendered.length > 0 && !FuzzHash.hasImageMagic(format, rendered)) {
+                    throw new AssertionError("renderToBytes returned invalid magic for " + format);
+                }
 
                 BufferedImage image = page.renderImage(dpi, color);
                 if (image != null) {
                     if (image.getWidth() <= 512 && image.getHeight() <= 512) {
-                        PdfImageIO.writeToBytes(image, format);
+                        byte[] encoded = PdfImageIO.writeToBytes(image, format, quality);
+                        if (encoded.length == 0 || !FuzzHash.hasImageMagic(format, encoded)) {
+                            image.flush();
+                            throw new AssertionError("writeToBytes returned invalid output for " + format);
+                        }
                     }
                     image.flush();
                 }
             }
-        } catch (JPDFiumException | IllegalArgumentException | IOException expected) {
+        } catch (JPDFiumException | IllegalArgumentException | UnsupportedOperationException | IOException expected) {
             // Malformed input, invalid documents, and unsupported encoders
             // take this path.
         } finally {

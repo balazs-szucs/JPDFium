@@ -1,0 +1,5 @@
+[libfuzzer]
+dict = pdf.dict
+max_len = 4194304
+timeout = 60
+close_fd_mask = 1

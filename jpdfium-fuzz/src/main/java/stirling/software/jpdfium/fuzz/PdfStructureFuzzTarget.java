@@ -50,7 +50,7 @@ public final class PdfStructureFuzzTarget {
             // of split documents produced from one input.
             List<PdfDocument> parts = List.of();
             if (pages > 0 && pages <= 64) {
-                int every = 1 + Math.floorMod(data[0], 3);
+                int every = 1 + Math.floorMod(FuzzHash.fnv1a(data), 3);
                 parts = PdfSplit.split(document, PdfSplit.SplitStrategy.everyNPages(every));
             }
             try {

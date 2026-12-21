@@ -1,7 +1,10 @@
 package stirling.software.jpdfium.vips;
 
+import app.photofox.vipsffm.jextract.VipsRaw;
 import stirling.software.jpdfium.panama.NativeLoader;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.lang.reflect.InvocationTargetException;
 
 public final class VipsAvailability {
@@ -79,10 +82,12 @@ public final class VipsAvailability {
             vipsClass.getMethod("init").invoke(null);
             String version = "unknown";
             try {
-                Object v = vipsClass.getMethod("version").invoke(null);
-                if (v != null) version = v.toString();
-            } catch (Exception _) {
-                // Version method optional across libvips bindings
+                MemorySegment verSeg = VipsRaw.vips_version_string();
+                if (!verSeg.equals(MemorySegment.NULL)) {
+                    version = verSeg.reinterpret(64).getString(0);
+                }
+            } catch (RuntimeException | LinkageError _) {
+                // Version string optional across libvips bindings
             }
 
             // Save ops (encoding)
@@ -115,18 +120,11 @@ public final class VipsAvailability {
     }
 
     private static boolean probeOperation(String name) {
-        try {
-            Class<?> vipsClass = Class.forName("app.photofox.vipsffm.Vips");
-            try {
-                Object found = vipsClass.getMethod("typeFind", String.class, String.class)
-                        .invoke(null, "VipsOperation", name);
-                if (found instanceof Boolean b) return b;
-                if (found instanceof Long l) return l != 0;
-                return found != null;
-            } catch (NoSuchMethodException e) {
-                return true;
-            }
-        } catch (Throwable t) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment base = arena.allocateFrom("VipsOperation");
+            MemorySegment nickname = arena.allocateFrom(name);
+            return VipsRaw.vips_type_find(base, nickname) != 0L;
+        } catch (RuntimeException | LinkageError _) {
             return false;
         }
     }

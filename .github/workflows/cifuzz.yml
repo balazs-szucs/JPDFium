@@ -50,15 +50,19 @@ jobs:
         # remains strictly failing on schedule/dispatch).
         continue-on-error: ${{ matrix.sanitizer == 'undefined' }}
         env:
-          ASAN_OPTIONS: detect_container_overflow=0
-          LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+          ASAN_OPTIONS: detect_container_overflow=0:symbolize=1:dedup_token_length=3:allocator_may_return_null=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
           SEED_ROOT="$(mktemp -d)"
+          ART_DIR="$GITHUB_WORKSPACE/cifuzz-artifacts/${{ matrix.sanitizer }}"
+          mkdir -p "$ART_DIR"
           trap 'rm -rf "$SEED_ROOT"' EXIT
+          found=0
           for binary in build-out/jpdfium_fuzz build-out/jpdfium_*_fuzz; do
             [ -x "$binary" ] || continue
+            found=$((found + 1))
             echo "== $binary =="
             name="$(basename "$binary")"
             corpus=()
@@ -72,9 +76,19 @@ jobs:
             if [ -f "build-out/${name}.dict" ]; then
               dict_arg=("-dict=build-out/${name}.dict")
             fi
+            max_len=4194304
+            timeout=90
+            if [ -f "build-out/${name}.options" ]; then
+              opt_len="$(awk -F= '/^[[:space:]]*max_len[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2}' "build-out/${name}.options" | tail -n1)"
+              opt_to="$(awk -F= '/^[[:space:]]*timeout[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2}' "build-out/${name}.options" | tail -n1)"
+              [ -n "$opt_len" ] && max_len="$opt_len"
+              [ -n "$opt_to" ] && timeout="$opt_to"
+            fi
             rc=0
-            "$binary" -max_total_time=30 -max_len=1048576 -timeout=180 \
+            "$binary" -fork=1 -max_total_time=30 -max_len="$max_len" -timeout="$timeout" \
+              -use_value_profile=1 -entropic_scale_per_exec_time=1 -close_fd_mask=1 \
               -ignore_timeouts=1 -rss_limit_mb=4096 -print_final_stats=1 \
+              -artifact_prefix="${ART_DIR}/${name}-" \
               "${dict_arg[@]}" "${corpus[@]}" || rc=$?
             if [ "$rc" = 70 ]; then
               echo "::warning::$binary timed out on an input (exit 70); ignored per -ignore_timeouts=1"
@@ -84,6 +98,18 @@ jobs:
               exit "$rc"
             fi
           done
+          if [ "$found" -lt 13 ]; then
+            echo "::error::expected at least 13 fuzz targets in build-out/, found $found"
+            exit 1
+          fi
+
+      - name: Upload PR fuzz artifacts
+        if: always() && hashFiles('cifuzz-artifacts/*/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cifuzz-pr-artifacts-${{ matrix.sanitizer }}-${{ github.run_id }}
+          path: cifuzz-artifacts/${{ matrix.sanitizer }}/
+          if-no-files-found: ignore
 
   batch:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -104,8 +130,8 @@ jobs:
           sanitizer: ${{ matrix.sanitizer }}
       - name: Run fuzzers (${{ matrix.sanitizer }})
         env:
-          ASAN_OPTIONS: detect_container_overflow=0
-          LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+          ASAN_OPTIONS: detect_container_overflow=0:symbolize=1:dedup_token_length=3:allocator_may_return_null=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
@@ -114,8 +140,10 @@ jobs:
           mkdir -p "$ART_DIR"
           trap 'rm -rf "$SEED_ROOT"' EXIT
           batch_rc=0
+          found=0
           for binary in build-out/jpdfium_fuzz build-out/jpdfium_*_fuzz; do
             [ -x "$binary" ] || continue
+            found=$((found + 1))
             echo "== $binary =="
             name="$(basename "$binary")"
             corpus=()
@@ -129,9 +157,18 @@ jobs:
             if [ -f "build-out/${name}.dict" ]; then
               dict_arg=("-dict=build-out/${name}.dict")
             fi
+            max_len=4194304
+            timeout=90
+            if [ -f "build-out/${name}.options" ]; then
+              opt_len="$(awk -F= '/^[[:space:]]*max_len[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2}' "build-out/${name}.options" | tail -n1)"
+              opt_to="$(awk -F= '/^[[:space:]]*timeout[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2}' "build-out/${name}.options" | tail -n1)"
+              [ -n "$opt_len" ] && max_len="$opt_len"
+              [ -n "$opt_to" ] && timeout="$opt_to"
+            fi
             rc=0
-            "$binary" -max_total_time=120 -max_len=1048576 -timeout=180 \
-              -rss_limit_mb=4096 -print_final_stats=1 \
+            "$binary" -fork=1 -max_total_time=120 -max_len="$max_len" -timeout="$timeout" \
+              -use_value_profile=1 -entropic_scale_per_exec_time=1 -close_fd_mask=1 \
+              -report_slow_units=5 -rss_limit_mb=4096 -print_final_stats=1 \
               -artifact_prefix="${ART_DIR}/${name}-" \
               "${dict_arg[@]}" "${corpus[@]}" || rc=$?
             if [ "$rc" = 70 ]; then
@@ -143,12 +180,16 @@ jobs:
               exit "$rc"
             fi
           done
+          if [ "$found" -lt 13 ]; then
+            echo "::error::expected at least 13 fuzz targets in build-out/, found $found"
+            exit 1
+          fi
           if [ "$batch_rc" != 0 ]; then
             exit "$batch_rc"
           fi
 
       - name: Upload batch fuzz artifacts
-        if: failure() || hashFiles('cifuzz-artifacts/*/*') != ''
+        if: always() && hashFiles('cifuzz-artifacts/*/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cifuzz-batch-artifacts-${{ matrix.sanitizer }}-${{ github.run_id }}

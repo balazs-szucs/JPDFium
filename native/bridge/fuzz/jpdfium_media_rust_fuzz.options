@@ -1,0 +1,5 @@
+[libfuzzer]
+dict = svg_png.dict
+max_len = 524288
+timeout = 30
+close_fd_mask = 1

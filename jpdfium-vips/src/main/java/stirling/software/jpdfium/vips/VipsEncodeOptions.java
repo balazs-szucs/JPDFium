@@ -40,10 +40,16 @@ public final class VipsEncodeOptions {
         private int bitdepth = DEFAULT_BITDEPTH;
 
         private Builder(VipsFormat format) {
+            if (format == null) {
+                throw new IllegalArgumentException("format must not be null");
+            }
             this.format = format;
         }
 
         public Builder quality(int q) {
+            if (q < 0 || q > 100) {
+                throw new IllegalArgumentException("quality must be in [0, 100], got " + q);
+            }
             this.quality = q;
             return this;
         }
@@ -54,11 +60,17 @@ public final class VipsEncodeOptions {
         }
 
         public Builder effort(int e) {
+            if (e < 0 || e > 10) {
+                throw new IllegalArgumentException("effort must be in [0, 10], got " + e);
+            }
             this.effort = e;
             return this;
         }
 
         public Builder bitdepth(int b) {
+            if (b != 8 && b != 10 && b != 12 && b != 16) {
+                throw new IllegalArgumentException("bitdepth must be 8, 10, 12, or 16, got " + b);
+            }
             this.bitdepth = b;
             return this;
         }

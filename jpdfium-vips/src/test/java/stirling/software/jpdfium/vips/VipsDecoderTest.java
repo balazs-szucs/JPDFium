@@ -133,6 +133,85 @@ class VipsDecoderTest {
                 ImageCodecs.imageFromFrame(fakeBombHeader));
     }
 
+    @Test
+    void probeReportsRealVersionAndMissingOperationFalse() {
+        assumeVips();
+        VipsAvailability.State s = VipsAvailability.probe();
+        assertTrue(s.version() != null && !s.version().isBlank() && !"unknown".equals(s.version()),
+                "Expected real libvips version string, got: " + s.version());
+        assertTrue(VipsAvailability.isFormatAvailable(VipsFormat.PNG));
+        assertTrue(VipsAvailability.isFormatDecodable(VipsFormat.PNG));
+    }
+
+    @Test
+    void encodeOptionsAndThumbnailRejectInvalidArguments() {
+        assertThrows(IllegalArgumentException.class, () -> VipsEncodeOptions.builder(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsEncodeOptions.builder(VipsFormat.PNG).quality(-1));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsEncodeOptions.builder(VipsFormat.PNG).quality(101));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsEncodeOptions.builder(VipsFormat.PNG).effort(-1));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsEncodeOptions.builder(VipsFormat.PNG).effort(11));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsEncodeOptions.builder(VipsFormat.PNG).bitdepth(7));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsImageConverter.thumbnailImage(new byte[0], 32, VipsFormat.PNG, 80));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsImageConverter.thumbnailImage(new byte[] {1, 2, 3}, 0, VipsFormat.PNG, 80));
+        assertThrows(IllegalArgumentException.class,
+                () -> VipsImageConverter.thumbnailImage(new byte[] {1, 2, 3}, 32, null, 80));
+    }
+
+    @Test
+    void decodeFiveBandImageProducesExactRgbaLayout() {
+        assumeVips();
+        assumeTrue(VipsAvailability.isFormatAvailable(VipsFormat.TIFF), "tiffsave unavailable");
+        assumeTrue(VipsAvailability.isFormatDecodable(VipsFormat.TIFF), "tiffload unavailable");
+
+        byte[] tiff5 = buildFiveBandTiff();
+        byte[] rgba = VipsDecoder.decodeToRgba(tiff5);
+        int w = readLeInt32(rgba, 0);
+        int h = readLeInt32(rgba, 4);
+        assertEquals(8, w);
+        assertEquals(8, h);
+        assertEquals(8L + (long) w * h * 4L, rgba.length);
+        assertEquals(10, rgba[8] & 0xFF);
+        assertEquals(20, rgba[9] & 0xFF);
+        assertEquals(30, rgba[10] & 0xFF);
+        assertEquals(40, rgba[11] & 0xFF);
+        assertEquals(10, rgba[12] & 0xFF);
+        assertEquals(20, rgba[13] & 0xFF);
+        assertEquals(30, rgba[14] & 0xFF);
+        assertEquals(40, rgba[15] & 0xFF);
+    }
+
+    private static byte[] buildFiveBandTiff() {
+        byte[][] out = new byte[1][];
+        app.photofox.vipsffm.Vips.run(arena -> {
+            int w = 8;
+            int h = 8;
+            byte[] raw = new byte[w * h * 5];
+            for (int i = 0; i < raw.length; i += 5) {
+                raw[i] = 10;
+                raw[i + 1] = 20;
+                raw[i + 2] = 30;
+                raw[i + 3] = 40;
+                raw[i + 4] = (byte) 250;
+            }
+            MemorySegment seg = arena.allocate(raw.length);
+            MemorySegment.copy(MemorySegment.ofArray(raw), 0L, seg, 0L, raw.length);
+            app.photofox.vipsffm.VImage img =
+                    app.photofox.vipsffm.VImage.newFromMemory(arena, seg, w, h, 5, 0);
+            img = img.copy(app.photofox.vipsffm.VipsOption.Enum(
+                    "interpretation",
+                    app.photofox.vipsffm.enums.VipsInterpretation.INTERPRETATION_sRGB));
+            out[0] = img.tiffsaveBuffer().getBytes();
+        });
+        return out[0];
+    }
+
     private static void writeLeInt32(byte[] dst, int offset, int val) {
         dst[offset] = (byte) (val & 0xFF);
         dst[offset + 1] = (byte) ((val >> 8) & 0xFF);

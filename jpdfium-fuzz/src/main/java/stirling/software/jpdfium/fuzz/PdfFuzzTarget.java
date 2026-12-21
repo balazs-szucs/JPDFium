@@ -22,27 +22,33 @@ public final class PdfFuzzTarget {
             return;
         }
 
+        int hash = FuzzHash.fnv1a(data);
         try (PdfDocument document = PdfDocument.open(data)) {
             int pages = document.pageCount();
-            if (pages > 0 && pages <= 8) {
+            if (pages > 0) {
+                int dpi = 18 + Math.floorMod(hash, 31);
                 try (PdfPage page = document.page(0)) {
-                    BufferedImage image = page.renderImage(36);
+                    BufferedImage image = page.renderImage(dpi);
                     if (image != null) {
+                        if (image.getWidth() <= 0 || image.getHeight() <= 0) {
+                            image.flush();
+                            throw new AssertionError("rendered image must have positive dimensions");
+                        }
                         image.flush();
                     }
                 }
             }
-            document.metadata();
-            // Saved bytes must re-open. A save that cannot be parsed back
-            // is a finding even without a crash.
+            if (document.metadata() == null) {
+                throw new AssertionError("document.metadata() returned null");
+            }
             if (pages > 0) {
                 byte[] saved = document.saveBytes();
                 try (PdfDocument reopened = PdfDocument.open(saved)) {
-                    reopened.pageCount();
+                    int reopenedPages = reopened.pageCount();
+                    if (reopenedPages <= 0) {
+                        throw new AssertionError("saved bytes reopened with no pages");
+                    }
                 } catch (JPDFiumException | IllegalArgumentException reopenFailed) {
-                    // The input document opened fine, so saved bytes that do
-                    // not re-open are a finding, not malformed input. Without
-                    // this conversion the outer catch would swallow it.
                     throw new AssertionError("saved bytes must re-open", reopenFailed);
                 }
             }
