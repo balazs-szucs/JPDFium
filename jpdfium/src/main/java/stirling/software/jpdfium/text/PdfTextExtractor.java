@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * High-level structured text extraction from PDF documents.
@@ -70,6 +72,34 @@ public final class PdfTextExtractor {
             results.add(extractPage(doc, i));
         }
         return results;
+    }
+
+    /**
+     * Extract structured text page by page so peak heap stays at one page.
+     *
+     * @param doc      open PDF document (not closed by this method)
+     * @param consumer receives each page in order
+     */
+    public static void forEachPage(PdfDocument doc, Consumer<? super PageText> consumer) {
+        Objects.requireNonNull(doc, "doc");
+        Objects.requireNonNull(consumer, "consumer");
+        for (int i = 0; i < doc.pageCount(); i++) {
+            consumer.accept(extractPage(doc, i));
+        }
+    }
+
+    /**
+     * Opens {@code path}, streams structured text page by page, and closes the document.
+     *
+     * @param path     path to the PDF file
+     * @param consumer receives each page in order
+     */
+    public static void forEachPage(Path path, Consumer<? super PageText> consumer) {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(consumer, "consumer");
+        try (PdfDocument doc = PdfDocument.open(path)) {
+            forEachPage(doc, consumer);
+        }
     }
 
     /**
@@ -243,40 +273,48 @@ public final class PdfTextExtractor {
     }
 
     private static float parseFloatFast(String s, int start, int end) {
+        // Defer scientific notation and long numbers to Float.parseFloat so
+        // exponents and >18-digit inputs never overflow or drop "-0.x" sign.
+        if (end - start > 18) {
+            return parseFloatFallback(s, start, end);
+        }
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == 'e' || c == 'E') {
+                return parseFloatFallback(s, start, end);
+            }
+        }
+        boolean negative = start < end && s.charAt(start) == '-';
+        long intPart = 0;
+        long fracPart = 0;
+        int fracDigits = 0;
+        boolean inFrac = false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                inFrac = true;
+            } else if (c >= '0' && c <= '9') {
+                if (inFrac) {
+                    fracPart = fracPart * 10 + (c - '0');
+                    fracDigits++;
+                } else {
+                    intPart = intPart * 10 + (c - '0');
+                }
+            }
+        }
+        double frac = fracPart;
+        for (int i = 0; i < fracDigits; i++) {
+            frac /= 10.0;
+        }
+        double value = intPart + frac;
+        return (float) (negative ? -value : value);
+    }
+
+    private static float parseFloatFallback(String s, int start, int end) {
         try {
-            for (int i = start; i < end; i++) {
-                char c = s.charAt(i);
-                if (c == 'e' || c == 'E') {
-                    return Float.parseFloat(s.substring(start, end));
-                }
-            }
-            int dot = -1;
-            for (int i = start; i < end; i++) {
-                if (s.charAt(i) == '.') {
-                    dot = i;
-                    break;
-                }
-            }
-            if (dot < 0) {
-                return (float) parseIntFast(s, start, end);
-            }
-            boolean negative = start < end && s.charAt(start) == '-';
-            int digitsStart = negative ? start + 1 : start;
-            int intPart = parseIntFast(s, digitsStart, dot);
-            int fracPart = parseIntFast(s, dot + 1, end);
-            int fracDigits = end - (dot + 1);
-            float frac = fracPart;
-            for (int i = 0; i < fracDigits; i++) {
-                frac /= 10.0f;
-            }
-            float value = intPart + frac;
-            return negative ? -value : value;
-        } catch (NumberFormatException | IndexOutOfBoundsException _) {
-            try {
-                return Float.parseFloat(s.substring(start, end));
-            } catch (NumberFormatException _) {
-                return 0.0f;
-            }
+            return Float.parseFloat(s.substring(start, end));
+        } catch (NumberFormatException _) {
+            return 0.0f;
         }
     }
 

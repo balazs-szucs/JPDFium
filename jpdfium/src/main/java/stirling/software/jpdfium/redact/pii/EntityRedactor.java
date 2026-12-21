@@ -3,7 +3,6 @@ package stirling.software.jpdfium.redact.pii;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.panama.FlashTextLib;
 import stirling.software.jpdfium.panama.IcuLib;
-import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.util.NativeJsonParser;
 
@@ -78,16 +77,15 @@ public final class EntityRedactor implements AutoCloseable {
      */
     public Result analyze(PdfDocument doc) {
         ensureOpen();
-        List<PageText> pages = PdfTextExtractor.extractAll(doc);
         List<EntityMatch> allEntities = new ArrayList<>();
         List<RedactionTarget> allTargets = new ArrayList<>();
 
-        for (PageText page : pages) {
+        PdfTextExtractor.forEachPage(doc, page -> {
             String text = page.plainText();
-            if (text.isEmpty()) continue;
+            if (text.isEmpty()) return;
 
             String entityJson = FlashTextLib.find(flashtextHandle, text);
-            List<EntityMatch> pageEntities = parseEntityJson(entityJson, page.pageIndex());
+            List<EntityMatch> pageEntities = parseEntityJson(entityJson, page.pageIndex(), text);
             allEntities.addAll(pageEntities);
 
             if (patternEngine != null) {
@@ -148,7 +146,7 @@ public final class EntityRedactor implements AutoCloseable {
                             pm.text(), RedactionReason.PATTERN_MATCH, detail));
                 }
             }
-        }
+        });
 
         return new Result(
                 Collections.unmodifiableList(allEntities),
@@ -269,12 +267,25 @@ public final class EntityRedactor implements AutoCloseable {
     private record Sentence(int start, int end) {}
 
     public static List<EntityMatch> parseEntityJson(String json, int pageIndex) {
+        return parseEntityJson(json, pageIndex, null);
+    }
+
+    /**
+     * Parses FlashText JSON matches, converting UTF-8 byte offsets to UTF-16
+     * indices when {@code sourceText} is supplied.
+     */
+    public static List<EntityMatch> parseEntityJson(String json, int pageIndex, String sourceText) {
         List<EntityMatch> matches = new ArrayList<>();
+        int[] byteToUtf16 = sourceText == null ? null : PatternEngine.utf8ByteToUtf16Map(sourceText);
         for (Map<String, String> fields : NativeJsonParser.parseArray(json)) {
             int start = NativeJsonParser.intField(fields, "start");
             int end = NativeJsonParser.intField(fields, "end");
             String keyword = fields.getOrDefault("keyword", "");
             String label = fields.getOrDefault("label", "");
+            if (byteToUtf16 != null) {
+                start = PatternEngine.byteOffsetToUtf16(byteToUtf16, start);
+                end = PatternEngine.byteOffsetToUtf16(byteToUtf16, end);
+            }
             matches.add(new EntityMatch(pageIndex, start, end, keyword, label));
         }
         return matches;

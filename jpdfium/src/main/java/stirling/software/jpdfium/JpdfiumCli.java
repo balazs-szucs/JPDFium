@@ -30,10 +30,10 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.Pcre2Lib;
 import stirling.software.jpdfium.panama.QpdfLib;
 import stirling.software.jpdfium.panama.RustBridgeBindings;
-import stirling.software.jpdfium.text.PageText;
 import stirling.software.jpdfium.text.PdfTextExtractor;
 import stirling.software.jpdfium.transform.PdfPageGeometry;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -673,14 +673,30 @@ public final class JpdfiumCli {
         Path in = Path.of(a.positional(0));
         Path out = Path.of(a.positional(1));
         rejectSameFile(in, out);
-        StringBuilder sb = new StringBuilder();
+        Path tmp = null;
         try (PdfDocument doc = PdfDocument.open(in)) {
-            for (PageText page : PdfTextExtractor.extractAll(doc)) {
-                sb.append("----- Page ").append(page.pageIndex() + 1).append(" -----\n");
-                sb.append(page.plainText()).append('\n');
+            rejectOverwriteUnlessForced(out, a);
+            Path parent = out.toAbsolutePath().getParent();
+            tmp = Files.createTempFile(parent, out.getFileName() + ".", ".tmp");
+            try (BufferedOutputStream os = new BufferedOutputStream(Files.newOutputStream(tmp))) {
+                PdfTextExtractor.forEachPage(doc, page -> {
+                    try {
+                        os.write(("----- Page " + (page.pageIndex() + 1) + " -----\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                        os.write(page.plainText().getBytes(StandardCharsets.UTF_8));
+                        os.write('\n');
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                });
+            }
+            moveSafely(tmp, out);
+            tmp = null;
+        } finally {
+            if (tmp != null) {
+                Files.deleteIfExists(tmp);
             }
         }
-        writeBytesAtomically(sb.toString().getBytes(StandardCharsets.UTF_8), out, a);
         if (!a.has("quiet")) {
             System.out.println("extracted text from " + in + " -> " + out);
         }
