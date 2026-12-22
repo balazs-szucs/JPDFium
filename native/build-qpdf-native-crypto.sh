@@ -142,10 +142,23 @@ fi
 # can dead-strip unused objects/functions instead of shipping a complete
 # libqpdf dylib (2.5 MB) in every natives jar. PIC is required because the
 # archive ends up inside libjpdfium.so/.dylib.
-QPDF_CXX_FLAGS="-fPIC -ffunction-sections -fdata-sections -fno-ident -fmerge-all-constants"
+QPDF_C_FLAGS="-fPIC -ffunction-sections -fdata-sections -fno-ident -fmerge-all-constants"
+QPDF_CXX_FLAGS="${QPDF_C_FLAGS}"
 case " ${CXXFLAGS:-} " in
     *" -stdlib=libc++ "*) QPDF_CXX_FLAGS="${QPDF_CXX_FLAGS} -stdlib=libc++" ;;
 esac
+# Forward sanitizer/coverage flags when building instrumented fuzz artifacts so
+# parser/writer branches inside qpdf receive coverage feedback and ASan checks.
+for tok in ${CFLAGS:-}; do
+    case "$tok" in
+        -fsanitize=*|-fno-sanitize-recover=*|-fno-omit-frame-pointer) QPDF_C_FLAGS="${QPDF_C_FLAGS} $tok" ;;
+    esac
+done
+for tok in ${CXXFLAGS:-}; do
+    case "$tok" in
+        -fsanitize=*|-fno-sanitize-recover=*|-fno-omit-frame-pointer) QPDF_CXX_FLAGS="${QPDF_CXX_FLAGS} $tok" ;;
+    esac
+done
 # Size-optimize qpdf itself; clang's -Oz shrinks the linked single library
 # ~2% over the implicit CMake Release -O3 (dead-stripped qpdf functions).
 QPDF_SIZE_FLAGS="-Os"
@@ -162,7 +175,7 @@ cmake -S "$WORK/qpdf" -B "$WORK/qpdf/build" \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_STATIC_LIBS=ON \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_C_FLAGS="-fPIC -ffunction-sections -fdata-sections -fno-ident -fmerge-all-constants" \
+    -DCMAKE_C_FLAGS="${QPDF_C_FLAGS}" \
     -DCMAKE_CXX_FLAGS="${QPDF_CXX_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${QPDF_SIZE_FLAGS} -DNDEBUG" \
     -DCMAKE_CXX_FLAGS_RELEASE="${QPDF_SIZE_FLAGS} -DNDEBUG" \

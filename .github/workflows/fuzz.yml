@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       duration_secs:
-        description: 'Fuzz duration in seconds'
+        description: 'Fuzz duration per target in seconds'
         required: false
-        default: '1800'
+        default: '600'
 
 permissions:
   contents: read
@@ -27,22 +27,23 @@ jobs:
   # so it is where memory-safety regressions live. libFuzzer exits non-zero on
   # any crash (and on ASan/UBSan findings), which FAILS the job - the gate is
   # strict and there is no `|| true` swallowing anywhere. The PR leg uses a
-  # short budget so every pull request is covered.
+  # bounded budget so every pull request is covered.
   native-fuzz:
     name: Native bridge libFuzzer (ASan/UBSan, real PDFium)
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
       # PDFium's JBIG2 and Type3 paths have slow units that can exceed the
-      # 90s timeout under ASan. Keep them visible as uploaded artifacts and
+      # timeout under ASan. Keep them visible as uploaded artifacts and
       # tolerated on every event so the weekly schedule does not stay red on
       # upstream slow inputs; crashes, leaks and OOMs stay fatal everywhere.
       IGNORE_TIMEOUTS: "1"
+      ASAN_OPTIONS: symbolize=1:dedup_token_length=3:allocator_may_return_null=1
       # PDFium keeps per-document font/page caches that are only reclaimed at
       # FPDF_DestroyLibrary, so LeakSanitizer reports them at process exit even
       # though the harness closed every page and document. Suppress PDFium's own
       # frames; a leak in jpdfium_* still has jpdfium frames and is reported.
-      LSAN_OPTIONS: suppressions=native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
+      LSAN_OPTIONS: suppressions=${{ github.workspace }}/native/bridge/fuzz/lsan-suppressions.txt:print_suppressions=0
       # UBSan defaults to recover; make every sanitizer report fail the job,
       # including the feature-target loops.
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
@@ -61,7 +62,7 @@ jobs:
             libpcre2-dev libfreetype6-dev libicu-dev icu-devtools \
             libqpdf-dev libpugixml-dev libunibreak-dev
           # Fail fast if the libFuzzer runtime is missing - without it
-          # -fsanitize=fuzzer can't link and the "fuzzing" would be a lie.
+          # -fsanitize=fuzzer cannot link.
           clang --version
 
       - name: Build qpdf 12 for the bridge
@@ -72,7 +73,7 @@ jobs:
       - name: Fetch prebuilt PDFium
         run: bash native/fetch-prebuilt-pdfium.sh linux-x64
 
-      - name: Configure + build fuzzer (real bridge + ASan/UBSan)
+      - name: Configure + build fuzzers (real bridge + ASan/UBSan)
         run: |
           # PDFIUM_DIR must be ABSOLUTE: CMake resolves relative find_library
           # PATHS against the source dir (native/), producing native/native/pdfium
@@ -85,43 +86,28 @@ jobs:
             -DJPDFIUM_BUILD_TESTS=OFF \
             -DJPDFIUM_SANITIZE=address,undefined \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build native/build-fuzz --parallel --target jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz
-          test -x native/build-fuzz/jpdfium_fuzz || {
-            echo "ERROR: jpdfium_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_lifecycle_fuzz || {
-            echo "ERROR: jpdfium_lifecycle_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_parse_fuzz || {
-            echo "ERROR: jpdfium_parse_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_codec_fuzz || {
-            echo "ERROR: jpdfium_codec_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_font_fuzz || {
-            echo "ERROR: jpdfium_font_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_stream_fuzz || {
-            echo "ERROR: jpdfium_stream_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_filter_fuzz || {
-            echo "ERROR: jpdfium_filter_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_document_ops_fuzz || {
-            echo "ERROR: jpdfium_document_ops_fuzz binary was not produced"
-            exit 1
-          }
-          test -x native/build-fuzz/jpdfium_redact_fuzz || {
-            echo "ERROR: jpdfium_redact_fuzz binary was not produced"
-            exit 1
-          }
+          TARGETS=(
+            jpdfium_fuzz
+            jpdfium_parse_fuzz
+            jpdfium_lifecycle_fuzz
+            jpdfium_codec_fuzz
+            jpdfium_font_fuzz
+            jpdfium_stream_fuzz
+            jpdfium_filter_fuzz
+            jpdfium_document_ops_fuzz
+            jpdfium_redact_fuzz
+            jpdfium_qpdf_fuzz
+            jpdfium_text_pattern_fuzz
+            jpdfium_signature_metadata_fuzz
+            jpdfium_media_rust_fuzz
+          )
+          cmake --build native/build-fuzz --parallel --target "${TARGETS[@]}"
+          for t in "${TARGETS[@]}"; do
+            test -x "native/build-fuzz/$t" || {
+              echo "ERROR: $t binary was not produced"
+              exit 1
+            }
+          done
 
       - name: Restore libFuzzer corpus
         uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
@@ -136,217 +122,75 @@ jobs:
             native/build-fuzz/filter-corpus
             native/build-fuzz/document-ops-corpus
             native/build-fuzz/redact-corpus
-          key: libfuzzer-${{ runner.os }}-${{ hashFiles('native/bridge/fuzz/**', 'native/pdfium.version') }}-${{ github.run_id }}
+            native/build-fuzz/qpdf-corpus
+            native/build-fuzz/text-pattern-corpus
+            native/build-fuzz/signature-metadata-corpus
+            native/build-fuzz/media-corpus
+          key: libfuzzer-v2-${{ runner.os }}-${{ hashFiles('native/pdfium.version') }}-${{ github.run_id }}
           restore-keys: |
-            libfuzzer-${{ runner.os }}-${{ hashFiles('native/bridge/fuzz/**', 'native/pdfium.version') }}-
+            libfuzzer-v2-${{ runner.os }}-${{ hashFiles('native/pdfium.version') }}-
+            libfuzzer-v2-${{ runner.os }}-
 
-      - name: Seed corpus with real PDFs
+      - name: Seed corpora with deterministic generator
+        run: python3 native/bridge/fuzz/generate_seeds.py native/build-fuzz
+
+      - name: Smoke - every fuzzer must start and run its seed corpus
         run: |
-          mkdir -p native/build-fuzz/corpus native/build-fuzz/artifacts
-          mkdir -p native/build-fuzz/parse-corpus
-          mkdir -p native/build-fuzz/lifecycle-corpus native/build-fuzz/codec-corpus
-          mkdir -p native/build-fuzz/font-corpus native/build-fuzz/stream-corpus
-          mkdir -p native/build-fuzz/filter-corpus
-          mkdir -p native/build-fuzz/document-ops-corpus native/build-fuzz/redact-corpus
-          # One valid seed per simple filter: A85, ASCIIHex, RunLength, Flate.
-          printf '\00087cURD]~>' > native/build-fuzz/filter-corpus/ascii85.seed
-          printf '\0064142>' > native/build-fuzz/filter-corpus/asciihex.seed
-          printf '\002\002AB\200' > native/build-fuzz/filter-corpus/runlength.seed
-          python3 -c 'import sys,zlib; sys.stdout.buffer.write(bytes([5])+zlib.compress(b"AB"))' \
-            > native/build-fuzz/filter-corpus/flate.seed
-          # Seed with real-world PDFs so mutation explores valid structures
-          # instead of starting from random bytes (which the parser mostly
-          # rejects in the first instruction). Missing seeds = broken harness.
-          #
-          # Drop the handful of multi-hundred-KB / multi-MB fixtures (>512 KiB):
-          # the harness's heavy per-input ops (zopfli, qpdf recompress, render,
-          # save x2) are superlinear in input size, and those 7 files made the
-          # smoke gate take ~14 min. They stay covered by the Java test suite,
-          # and mutation fuzzing grows inputs past their size anyway. The
-          # remaining 143 seeds (4 MB total) keep every subdirectory + size
-          # bucket. Deterministic (sorted) so CI results are reproducible.
-          find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 \
-            | sort -z \
-            | xargs -0 -I{} cp {} native/build-fuzz/corpus/
-          cp native/bridge/fuzz/regressions/*.pdf native/build-fuzz/corpus/ 2>/dev/null || true
-          COUNT="$(find native/build-fuzz/corpus -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          echo "seeded $COUNT PDFs"
-          [ "$COUNT" -gt 0 ] || {
-            echo "ERROR: no seed PDFs found - fuzzing from an empty corpus is a no-op"
-            exit 1
-          }
-          # Feature targets consume the same real PDF seeds; separate corpus
-          # directories keep their coverage and crash artifacts independent.
-          cp -a native/build-fuzz/corpus/. native/build-fuzz/document-ops-corpus/
-          cp -a native/build-fuzz/corpus/. native/build-fuzz/redact-corpus/
-          cp -a native/build-fuzz/corpus/. native/build-fuzz/parse-corpus/
-
-          # The lifecycle harness needs JPLF-framed seeds
-          # (magic "JPLF" + u32LE pdf length + pdf bytes + opcode tail), not bare
-          # PDFs - an unframed seed is rejected by the harness in its first
-          # instruction, which would make the lifecycle target a no-op. Frame a
-          # deterministic spread of the same fixtures so the smoke gate actually
-          # exercises open/close/stale/invalidate operations. Opcodes are the
-          # fixed tail each step reads, as (opcode, slot) pairs: open slot 0,
-          # render, undersized render, progressive start/continue, text,
-          # redact mark+commit, save variants, page-to-image (invalidates),
-          # text on the stale slot, close; then open slot 1, strip metadata
-          # (invalidates), close. The pairs must open a page before they
-          # render, mutate, or extract text from it.
-          # Frame a stride sample across all subdirectories. The first 40
-          # sorted paths are all under general/.
-          mapfile -d '' lifecycle_seeds < <(find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 | sort -z)
-          total=${#lifecycle_seeds[@]}
-          step=$(( (total + 39) / 40 ))
-          [ "$step" -ge 1 ] || step=1
-          LC=0
-          for ((i = 0; i < total && LC < 40; i += step)); do
-            pdf="${lifecycle_seeds[$i]}"
-            {
-              printf 'JPLF'
-              len=$(wc -c < "$pdf" | tr -d ' ')
-              # u32 little-endian, matching readU32LE() in the harness
-              printf '%b' "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' \
-                "$(( len & 0xff ))" "$(( (len >> 8) & 0xff ))" \
-                "$(( (len >> 16) & 0xff ))" "$(( (len >> 24) & 0xff ))")"
-              cat "$pdf"
-              printf '\x00\x00\x02\x00\x03\x00\x04\x00\x05\x00\x08\x00\x09\x00\x0a\x00\x07\x00\x08\x00\x01\x00\x00\x01\x06\x00\x01\x01'
-            } > "native/build-fuzz/lifecycle-corpus/$(printf '%04d' "$LC").jplf"
-            LC=$((LC + 1))
-          done
-          echo "framed $LC lifecycle seeds"
-          [ "$LC" -gt 0 ] || {
-            echo "ERROR: no lifecycle seeds framed - the lifecycle fuzzer would be a no-op"
-            exit 1
-          }
-
-          # Codec corpus: real image formats exercise the JPX/PNG/JPEG decode
-          # paths directly, the same split PDFium uses for its codec fuzzers.
-          find jpdfium/src/test/resources/images -type f -size -2M -print0 \
-            | sort -z \
-            | xargs -0 -I{} cp {} native/build-fuzz/codec-corpus/
-          CODEC_COUNT="$(find native/build-fuzz/codec-corpus -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          echo "seeded $CODEC_COUNT codec images"
-          [ "$CODEC_COUNT" -gt 0 ] || {
-            echo "ERROR: no codec seed images found"
-            exit 1
-          }
-
-          # Font corpus: system fonts give FreeType/HarfBuzz real tables to
-          # mutate. CI images carry DejaVu; macOS carries its system fonts.
-          FONT_COUNT=0
-          for root in /usr/share/fonts /usr/local/share/fonts /System/Library/Fonts; do
-            [ -d "$root" ] || continue
-            while IFS= read -r -d '' font; do
-              cp "$font" "native/build-fuzz/font-corpus/$(printf '%04d' "$FONT_COUNT").font"
-              FONT_COUNT=$((FONT_COUNT + 1))
-              [ "$FONT_COUNT" -ge 40 ] && break
-            done < <(find "$root" -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -size -5M -print0 2>/dev/null | sort -z)
-            [ "$FONT_COUNT" -ge 40 ] && break
-          done
-          echo "seeded $FONT_COUNT font programs"
-          [ "$FONT_COUNT" -gt 0 ] || echo "::warning::no system font seeds found; font fuzzer starts from an empty corpus"
-
-          # Stream corpus: the ICC profile plus any Brotli fixtures in-tree.
-          find jpdfium/src/main/resources -type f \( -iname '*.icc' -o -iname '*.br' \) -print0 \
-            | xargs -0 -I{} cp {} native/build-fuzz/stream-corpus/ 2>/dev/null || true
-          STREAM_COUNT="$(find native/build-fuzz/stream-corpus -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          echo "seeded $STREAM_COUNT stream fixtures"
-
-      - name: Smoke - fuzzer must start and run the seed corpus
-        run: |
-          # Runs every seed PDF through the harness under ASan/UBSan. If the
-          # binary can't load, or any seed crashes, this fails and the tail of
-          # the fuzzer output (crash report / loader error) is printed so the
-          # cause is diagnosable - never swallowed.
+          # Runs every seed through its harness under ASan/UBSan. If a binary
+          # fails to load or any seed crashes, the job fails with the log tail.
           CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
           export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          if ! native/build-fuzz/jpdfium_fuzz -runs=1 -print_final_stats=1 \
-                native/build-fuzz/corpus > /tmp/fuzz-smoke.log 2>&1; then
-            echo "::error::fuzzer failed (see log below)"
-            tail -n 40 /tmp/fuzz-smoke.log
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
-            exit 1
-          fi
-          tail -n 5 /tmp/fuzz-smoke.log
-          if ! native/build-fuzz/jpdfium_lifecycle_fuzz -runs=1 -print_final_stats=1 \
-                native/build-fuzz/lifecycle-corpus > /tmp/lifecycle-smoke.log 2>&1; then
-            echo "::error::lifecycle fuzzer failed (see log below)"
-            tail -n 40 /tmp/lifecycle-smoke.log
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
-            exit 1
-          fi
-          tail -n 5 /tmp/lifecycle-smoke.log
-          if ! native/build-fuzz/jpdfium_parse_fuzz -runs=1 -print_final_stats=1 \
-                native/build-fuzz/parse-corpus > /tmp/parse-smoke.log 2>&1; then
-            echo "::error::parse fuzzer failed (see log below)"
-            tail -n 40 /tmp/parse-smoke.log
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
-            exit 1
-          fi
-          tail -n 5 /tmp/parse-smoke.log
-          if ! native/build-fuzz/jpdfium_codec_fuzz -runs=1 -print_final_stats=1 \
-                native/build-fuzz/codec-corpus > /tmp/codec-smoke.log 2>&1; then
-            echo "::error::codec fuzzer failed (see log below)"
-            tail -n 40 /tmp/codec-smoke.log
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
-            exit 1
-          fi
-          tail -n 5 /tmp/codec-smoke.log
-          if ! native/build-fuzz/jpdfium_font_fuzz -runs=1 -print_final_stats=1 \
-                native/build-fuzz/font-corpus > /tmp/font-smoke.log 2>&1; then
-            echo "::error::font fuzzer failed (see log below)"
-            tail -n 40 /tmp/font-smoke.log
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
-            exit 1
-          fi
-          tail -n 5 /tmp/font-smoke.log
-          if ! native/build-fuzz/jpdfium_stream_fuzz -runs=1 -print_final_stats=1 \
-                native/build-fuzz/stream-corpus > /tmp/stream-smoke.log 2>&1; then
-            echo "::error::stream fuzzer failed (see log below)"
-            tail -n 40 /tmp/stream-smoke.log
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
-            exit 1
-          fi
-          tail -n 5 /tmp/stream-smoke.log
-          if ! native/build-fuzz/jpdfium_filter_fuzz -runs=1 -print_final_stats=1 \
-                native/build-fuzz/filter-corpus > /tmp/filter-smoke.log 2>&1; then
-            echo "::error::filter fuzzer failed (see log below)"
-            tail -n 40 /tmp/filter-smoke.log
-            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
-            exit 1
-          fi
-          tail -n 5 /tmp/filter-smoke.log
-          for feature in document-ops redact; do
-            case "$feature" in
-              document-ops) target=jpdfium_document_ops_fuzz ;;
-              redact) target=jpdfium_redact_fuzz ;;
-            esac
-            corpus="native/build-fuzz/${feature}-corpus"
-            if ! "native/build-fuzz/$target" -runs=1 -print_final_stats=1 \
-                  "$corpus" > "/tmp/${feature}-smoke.log" 2>&1; then
-              echo "::error::$feature fuzzer failed (see log below)"
-              tail -n 40 "/tmp/${feature}-smoke.log"
+          SPEC=(
+            "jpdfium_fuzz:corpus"
+            "jpdfium_lifecycle_fuzz:lifecycle-corpus"
+            "jpdfium_parse_fuzz:parse-corpus"
+            "jpdfium_codec_fuzz:codec-corpus"
+            "jpdfium_font_fuzz:font-corpus"
+            "jpdfium_stream_fuzz:stream-corpus"
+            "jpdfium_filter_fuzz:filter-corpus"
+            "jpdfium_document_ops_fuzz:document-ops-corpus"
+            "jpdfium_redact_fuzz:redact-corpus"
+            "jpdfium_qpdf_fuzz:qpdf-corpus"
+            "jpdfium_text_pattern_fuzz:text-pattern-corpus"
+            "jpdfium_signature_metadata_fuzz:signature-metadata-corpus"
+            "jpdfium_media_rust_fuzz:media-corpus"
+          )
+          for entry in "${SPEC[@]}"; do
+            target="${entry%%:*}"
+            corpus="native/build-fuzz/${entry##*:}"
+            log="/tmp/${target}-smoke.log"
+            art_dir="native/build-fuzz/artifacts/${target}"
+            mkdir -p "$art_dir"
+            if ! "native/build-fuzz/$target" -runs=1 -timeout=60 -close_fd_mask=1 \
+                  -artifact_prefix="${art_dir}/" -print_final_stats=1 \
+                  "$corpus" > "$log" 2>&1; then
+              echo "::error::$target failed smoke (see log below)"
+              tail -n 40 "$log"
               echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
               exit 1
             fi
-            tail -n 5 "/tmp/${feature}-smoke.log"
+            echo "== $target =="
+            tail -n 5 "$log"
           done
 
-      - name: Run fuzzer
+      - name: Run fuzzers
         env:
           INPUT_DURATION: ${{ inputs.duration_secs }}
         run: |
+          # Keep PR budget brisk (~20 min total across 13 targets: 120s for core
+          # PDF mutation targets, 60s for fast/focused targets). Scheduled and
+          # dispatched runs default to 600s per target (~120 min total, well
+          # inside timeout-minutes: 300 with build + smoke + minimization).
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            DURATION=120   # fast PR regression gate
+            DEFAULT_DURATION=120
           else
-            DURATION="${INPUT_DURATION:-1800}"
+            DEFAULT_DURATION="${INPUT_DURATION:-600}"
           fi
           CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
           export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           # libFuzzer exits 70 when a unit times out, even with
-          # -ignore_timeouts=1 (and fork mode propagates the last child's
-          # exit code). Timeouts are policy-ignored above and kept as uploaded
+          # -ignore_timeouts=1 (and fork mode propagates the last child's exit
+          # code). Timeouts are policy-ignored above and kept as uploaded
           # artifacts; crashes, leaks and OOMs still fail with other codes.
           run_timed() {
             local rc=0
@@ -359,126 +203,103 @@ jobs:
             return "$rc"
           }
           TIMEOUT_COUNT=0
-          PARSE_DURATION=$(( DURATION / 2 ))
-          [ "$PARSE_DURATION" -ge 60 ] || PARSE_DURATION=60
-          run_timed native/build-fuzz/jpdfium_parse_fuzz \
-            -max_total_time="$PARSE_DURATION" \
-            -max_len=4194304 \
-            -timeout=60 \
-            -ignore_timeouts="$IGNORE_TIMEOUTS" \
-            -fork=1 \
-            -ignore_ooms=0 \
-            -use_value_profile=1 \
-            -dict=native/bridge/fuzz/pdf.dict \
-            -rss_limit_mb=4096 \
-            -print_final_stats=1 \
-            -artifact_prefix=native/build-fuzz/artifacts/ \
-            native/build-fuzz/parse-corpus
-          run_timed native/build-fuzz/jpdfium_fuzz \
-            -max_total_time="$DURATION" \
-            -max_len=4194304 \
-            -timeout=120 \
-            -ignore_timeouts="$IGNORE_TIMEOUTS" \
-            -use_value_profile=1 \
-            -dict=native/bridge/fuzz/pdf.dict \
-            -rss_limit_mb=4096 \
-            -print_final_stats=1 \
-            -artifact_prefix=native/build-fuzz/artifacts/ \
-            native/build-fuzz/corpus
-          run_timed native/build-fuzz/jpdfium_lifecycle_fuzz \
-            -max_total_time="$DURATION" \
-            -max_len=4194304 \
-            -timeout=90 \
-            -ignore_timeouts="$IGNORE_TIMEOUTS" \
-            -use_value_profile=1 \
-            -dict=native/bridge/fuzz/pdf.dict \
-            -rss_limit_mb=4096 \
-            -print_final_stats=1 \
-            -artifact_prefix=native/build-fuzz/artifacts/ \
-            native/build-fuzz/lifecycle-corpus
-          run_timed native/build-fuzz/jpdfium_codec_fuzz \
-            -max_total_time="$DURATION" \
-            -max_len=4194304 \
-            -timeout=90 \
-            -ignore_timeouts="$IGNORE_TIMEOUTS" \
-            -use_value_profile=1 \
-            -rss_limit_mb=4096 \
-            -print_final_stats=1 \
-            -artifact_prefix=native/build-fuzz/artifacts/ \
-            native/build-fuzz/codec-corpus
-          run_timed native/build-fuzz/jpdfium_font_fuzz \
-            -max_total_time="$DURATION" \
-            -max_len=8388608 \
-            -timeout=90 \
-            -ignore_timeouts="$IGNORE_TIMEOUTS" \
-            -use_value_profile=1 \
-            -rss_limit_mb=4096 \
-            -print_final_stats=1 \
-            -artifact_prefix=native/build-fuzz/artifacts/ \
-            native/build-fuzz/font-corpus
-          run_timed native/build-fuzz/jpdfium_stream_fuzz \
-            -max_total_time="$DURATION" \
-            -max_len=8388608 \
-            -timeout=90 \
-            -ignore_timeouts="$IGNORE_TIMEOUTS" \
-            -use_value_profile=1 \
-            -rss_limit_mb=4096 \
-            -print_final_stats=1 \
-            -artifact_prefix=native/build-fuzz/artifacts/ \
-            native/build-fuzz/stream-corpus
-          run_timed native/build-fuzz/jpdfium_filter_fuzz \
-            -max_total_time="$DURATION" \
-            -max_len=1048576 \
-            -timeout=90 \
-            -ignore_timeouts="$IGNORE_TIMEOUTS" \
-            -fork=1 \
-            -ignore_ooms=0 \
-            -use_value_profile=1 \
-            -rss_limit_mb=4096 \
-            -print_final_stats=1 \
-            -artifact_prefix=native/build-fuzz/artifacts/ \
-            native/build-fuzz/filter-corpus
-          for feature in document-ops redact; do
-            case "$feature" in
-              document-ops) target=jpdfium_document_ops_fuzz ;;
-              redact) target=jpdfium_redact_fuzz ;;
-            esac
-            corpus="native/build-fuzz/${feature}-corpus"
-            run_timed "native/build-fuzz/$target" \
-              -max_total_time="$DURATION" \
-              -max_len=4194304 \
-              -timeout=90 \
-              -ignore_timeouts="$IGNORE_TIMEOUTS" \
-              -use_value_profile=1 \
-              -dict=native/bridge/fuzz/pdf.dict \
-              -rss_limit_mb=4096 \
-              -print_final_stats=1 \
-              -artifact_prefix=native/build-fuzz/artifacts/ \
-              "$corpus"
+          # Format: target:corpus:max_len:timeout:dict:duration_pct
+          SPEC=(
+            "jpdfium_text_pattern_fuzz:text-pattern-corpus:65536:30:native/bridge/fuzz/text_pattern.dict:50"
+            "jpdfium_media_rust_fuzz:media-corpus:524288:30:native/bridge/fuzz/svg_png.dict:50"
+            "jpdfium_parse_fuzz:parse-corpus:4194304:60:native/bridge/fuzz/pdf.dict:50"
+            "jpdfium_qpdf_fuzz:qpdf-corpus:4194304:90:native/bridge/fuzz/pdf.dict:100"
+            "jpdfium_fuzz:corpus:4194304:120:native/bridge/fuzz/pdf.dict:100"
+            "jpdfium_lifecycle_fuzz:lifecycle-corpus:4194304:90:native/bridge/fuzz/pdf.dict:100"
+            "jpdfium_codec_fuzz:codec-corpus:4194304:90::50"
+            "jpdfium_font_fuzz:font-corpus:8388608:90::50"
+            "jpdfium_stream_fuzz:stream-corpus:8388608:90::50"
+            "jpdfium_filter_fuzz:filter-corpus:1048576:60::50"
+            "jpdfium_document_ops_fuzz:document-ops-corpus:4194304:90:native/bridge/fuzz/pdf.dict:100"
+            "jpdfium_redact_fuzz:redact-corpus:4194304:90:native/bridge/fuzz/pdf.dict:100"
+            "jpdfium_signature_metadata_fuzz:signature-metadata-corpus:4194304:90:native/bridge/fuzz/pdf.dict:100"
+          )
+          for entry in "${SPEC[@]}"; do
+            IFS=':' read -r target cname max_len timeout dict pct <<< "$entry"
+            dur=$(( DEFAULT_DURATION * pct / 100 ))
+            [ "$dur" -ge 60 ] || dur=60
+            art_dir="native/build-fuzz/artifacts/${target}"
+            mkdir -p "$art_dir"
+            args=(
+              "native/build-fuzz/$target"
+              -fork=1
+              -max_total_time="$dur"
+              -max_len="$max_len"
+              -timeout="$timeout"
+              -report_slow_units=5
+              -ignore_timeouts="$IGNORE_TIMEOUTS"
+              -ignore_ooms=0
+              -use_value_profile=1
+              -entropic_scale_per_exec_time=1
+              -close_fd_mask=1
+              -malloc_limit_mb=512
+              -rss_limit_mb=4096
+              -print_final_stats=1
+              -artifact_prefix="${art_dir}/"
+            )
+            [ -n "$dict" ] && args+=("-dict=$dict")
+            args+=("native/build-fuzz/$cname")
+            echo "== Running $target (${dur}s, max_len=${max_len}) =="
+            run_timed "${args[@]}"
           done
           if [ "$TIMEOUT_COUNT" -gt 0 ]; then
             echo "::warning::$TIMEOUT_COUNT fuzzer target(s) hit timeout (exit 70); inspect uploaded artifacts"
           fi
 
+      # Minimize grown corpora on non-PR runs so cached directories stay compact
+      # and high-coverage across weekly runs.
+      - name: Minimize grown corpora
+        if: github.event_name != 'pull_request' && success()
+        run: |
+          CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
+          export LD_LIBRARY_PATH="$CLANG_RUNTIME:$GITHUB_WORKSPACE/native/pdfium/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          SPEC=(
+            "jpdfium_fuzz:corpus"
+            "jpdfium_parse_fuzz:parse-corpus"
+            "jpdfium_lifecycle_fuzz:lifecycle-corpus"
+            "jpdfium_codec_fuzz:codec-corpus"
+            "jpdfium_font_fuzz:font-corpus"
+            "jpdfium_stream_fuzz:stream-corpus"
+            "jpdfium_filter_fuzz:filter-corpus"
+            "jpdfium_document_ops_fuzz:document-ops-corpus"
+            "jpdfium_redact_fuzz:redact-corpus"
+            "jpdfium_qpdf_fuzz:qpdf-corpus"
+            "jpdfium_text_pattern_fuzz:text-pattern-corpus"
+            "jpdfium_signature_metadata_fuzz:signature-metadata-corpus"
+            "jpdfium_media_rust_fuzz:media-corpus"
+          )
+          for entry in "${SPEC[@]}"; do
+            target="${entry%%:*}"
+            cdir="native/build-fuzz/${entry##*:}"
+            min_dir="${cdir}.min"
+            rm -rf "$min_dir"
+            mkdir -p "$min_dir"
+            if "native/build-fuzz/$target" -merge=1 -close_fd_mask=1 -timeout=60 -ignore_timeouts=1 -rss_limit_mb=4096 "$min_dir" "$cdir"; then
+              rm -rf "$cdir"
+              mv "$min_dir" "$cdir"
+            else
+              echo "::warning::corpus minimization skipped for $target"
+              rm -rf "$min_dir"
+            fi
+          done
+
       # Also upload on success when ignored timeouts left slow-unit artifacts
       # behind, so they stay visible without failing the job.
       - name: Upload crash artifacts
-        if: failure() || hashFiles('native/build-fuzz/artifacts/*') != ''
+        if: failure() || hashFiles('native/build-fuzz/artifacts/**/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-fuzz-artifacts-${{ github.run_id }}
           retention-days: 30
-          path: |
-            native/build-fuzz/artifacts/
-            native/build-fuzz/corpus/
-            native/build-fuzz/parse-corpus/
-            native/build-fuzz/lifecycle-corpus/
-            native/build-fuzz/codec-corpus/
-            native/build-fuzz/font-corpus/
-            native/build-fuzz/stream-corpus/
-            native/build-fuzz/filter-corpus/
-            native/build-fuzz/document-ops-corpus/
-            native/build-fuzz/redact-corpus/
+          path: native/build-fuzz/artifacts/
+            native/build-fuzz/text-pattern-corpus/
+            native/build-fuzz/signature-metadata-corpus/
+            native/build-fuzz/media-corpus/
           if-no-files-found: warn
 
   # Jazzer coverage for the Java surface: PDF open/render/metadata and the

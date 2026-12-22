@@ -18,28 +18,16 @@
 #include <cstring>
 
 #include "jpdfium.h"
+#include "jpdfium_fuzz_common.h"
 
 namespace {
 
 constexpr size_t kMaxInputSize = 4 * 1024 * 1024;
 constexpr size_t kMaxWordLen = 24;
 
-bool g_initialized = false;
-
-void ensureInit() {
-    if (!g_initialized) {
-        jpdfium_init();
-        g_initialized = true;
-    }
-}
-
-void freeBuffer(uint8_t* buf) {
-    if (buf) jpdfium_free_buffer(buf);
-}
-
-void freeJson(char* json) {
-    if (json) jpdfium_free_string(json);
-}
+using jpdfium_fuzz::ensureInit;
+using jpdfium_fuzz::freeBuffer;
+using jpdfium_fuzz::freeJson;
 
 void makeWord(const uint8_t* data, size_t size, size_t offset, char* out, size_t outLen) {
     const size_t n = outLen - 1;

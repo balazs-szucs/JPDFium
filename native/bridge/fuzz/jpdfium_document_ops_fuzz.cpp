@@ -1,10 +1,12 @@
 // jpdfium_document_ops_fuzz - libFuzzer harness for document structure edits.
 //
 // Covers the operations that are easy to forget in parser-oriented fuzzing:
-//   - page extraction / split (qpdf_extract_pages)
-//   - lossless document merge (qpdf_merge)
+//   - batch JPEG page replacement + verifying oracle
+//   - page extraction / split (jpdfium_qpdf_extract_pages)
+//   - lossless document merge (jpdfium_qpdf_merge)
 //   - hard crop / content removal, including the margin variant
 //   - qpdf sanitize over attacker-controlled flags
+//   - version rewrite, /Info edits, doc-wide flatten, encrypt/decrypt, PDF/X
 //
 // The input is a complete PDF. Derived page indices and crop rectangles are
 // bounded and deterministic, so a crash is reproducible from the artifact.
@@ -15,24 +17,19 @@
 #include <cstdlib>
 
 #include "jpdfium.h"
+#include "jpdfium_fuzz_common.h"
 
 namespace {
 
 constexpr size_t kMaxInputSize = 8 * 1024 * 1024;
 constexpr int32_t kMaxPages = 64;
 
-bool g_initialized = false;
-
-void ensureInit() {
-    if (!g_initialized) {
-        jpdfium_init();
-        g_initialized = true;
-    }
-}
-
-void freeBuffer(uint8_t* buf) {
-    if (buf) jpdfium_free_buffer(buf);
-}
+using jpdfium_fuzz::checkReopens;
+using jpdfium_fuzz::deriveHashPair;
+using jpdfium_fuzz::DocGuard;
+using jpdfium_fuzz::ensureInit;
+using jpdfium_fuzz::freeBuffer;
+using jpdfium_fuzz::PageGuard;
 
 float unit(const uint8_t* data, size_t size, size_t offset) {
     return static_cast<float>(data[offset % size]) / 255.0f;
@@ -43,13 +40,16 @@ float unit(const uint8_t* data, size_t size, size_t offset) {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 16 || size > kMaxInputSize) return 0;
     ensureInit();
+    const auto hp = deriveHashPair(data, size);
 
-    int64_t doc = 0;
-    if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &doc) != JPDFIUM_OK) return 0;
+    int64_t docHandle = 0;
+    if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &docHandle) != JPDFIUM_OK) {
+        return 0;
+    }
+    DocGuard doc(docHandle);
 
     int32_t pageCount = 0;
-    if (jpdfium_doc_page_count(doc, &pageCount) != JPDFIUM_OK || pageCount <= 0) {
-        jpdfium_doc_close(doc);
+    if (jpdfium_doc_page_count(doc.handle, &pageCount) != JPDFIUM_OK || pageCount <= 0) {
         return 0;
     }
     if (pageCount > kMaxPages) pageCount = kMaxPages;
@@ -109,25 +109,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xfd, 0x53, 0xa2, 0x8a, 0x28, 0x03, 0xff,
             0xd9};
         const int32_t replaceIndex = static_cast<int32_t>(data[14] % pageCount);
-        int64_t batchDoc = 0;
-        if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &batchDoc) == JPDFIUM_OK) {
+        int64_t batchHandle = 0;
+        if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &batchHandle) == JPDFIUM_OK) {
+            DocGuard batchDoc(batchHandle);
             const int32_t rcNv = jpdfium_page_replace_with_jpeg_nv(
-                batchDoc, replaceIndex, kTinyJpeg, static_cast<int64_t>(sizeof(kTinyJpeg)), 612.0f,
-                792.0f);
+                batchDoc.handle, replaceIndex, kTinyJpeg, static_cast<int64_t>(sizeof(kTinyJpeg)),
+                612.0f, 792.0f);
             const int32_t rcBatch =
-                rcNv == JPDFIUM_OK ? jpdfium_doc_verify_roundtrip(batchDoc) : rcNv;
-            jpdfium_doc_close(batchDoc);
-            int64_t oracleDoc = 0;
-            if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &oracleDoc) ==
+                rcNv == JPDFIUM_OK ? jpdfium_doc_verify_roundtrip(batchDoc.handle) : rcNv;
+            int64_t oracleHandle = 0;
+            if (jpdfium_doc_open_bytes(data, static_cast<int64_t>(size), &oracleHandle) ==
                 JPDFIUM_OK) {
+                DocGuard oracleDoc(oracleHandle);
                 const int32_t rcVerified = jpdfium_page_replace_with_jpeg(
-                    oracleDoc, replaceIndex, kTinyJpeg, static_cast<int64_t>(sizeof(kTinyJpeg)),
-                    612.0f, 792.0f);
-                jpdfium_doc_close(oracleDoc);
+                    oracleDoc.handle, replaceIndex, kTinyJpeg,
+                    static_cast<int64_t>(sizeof(kTinyJpeg)), 612.0f, 792.0f);
                 if (rcBatch == JPDFIUM_OK && rcVerified != JPDFIUM_OK) abort();
                 if (rcBatch != JPDFIUM_OK && rcVerified == JPDFIUM_OK &&
-                    rcBatch != JPDFIUM_ERR_CONTENT_MUTATED)
+                    rcBatch != JPDFIUM_ERR_CONTENT_MUTATED) {
                     abort();
+                }
             }
         }
     }
@@ -136,8 +137,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     // tree copying, shared resource handling, and output serialization.
     int32_t indices[4] = {0, 0, 0, 0};
     const int32_t requested = 1 + static_cast<int32_t>(data[0] % 4);
-    for (int32_t i = 0; i < requested; ++i)
+    for (int32_t i = 0; i < requested; ++i) {
         indices[i] = static_cast<int32_t>(data[1 + static_cast<size_t>(i)] % pageCount);
+    }
     uint8_t* extracted = nullptr;
     int64_t extractedLen = 0;
     if (jpdfium_qpdf_extract_pages(data, static_cast<int64_t>(size), indices, requested, &extracted,
@@ -145,9 +147,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         // A successful extraction must produce a readable document. Treat a
         // broken output as a fuzz finding instead of silently skipping it.
         if (!extracted || extractedLen <= 0) abort();
-        int64_t extractedDoc = 0;
-        if (jpdfium_doc_open_bytes(extracted, extractedLen, &extractedDoc) != JPDFIUM_OK) abort();
-        jpdfium_doc_close(extractedDoc);
+        int64_t extractedHandle = 0;
+        if (jpdfium_doc_open_bytes(extracted, extractedLen, &extractedHandle) != JPDFIUM_OK) {
+            abort();
+        }
+        jpdfium_doc_close(extractedHandle);
         freeBuffer(extracted);
     }
 
@@ -158,26 +162,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     const int64_t inputLens[2] = {static_cast<int64_t>(size), static_cast<int64_t>(size)};
     uint8_t* merged = nullptr;
     int64_t mergedLen = 0;
-    if (jpdfium_qpdf_merge(inputs, inputLens, 2, &merged, &mergedLen) == JPDFIUM_OK)
+    if (jpdfium_qpdf_merge(inputs, inputLens, 2, &merged, &mergedLen) == JPDFIUM_OK) {
         freeBuffer(merged);
+    }
 
     // Crop / hard content removal on the first page. The rectangle is derived
     // from the page box and input bytes, including partially off-page boxes.
-    int64_t page = 0;
-    if (jpdfium_page_open(doc, 0, &page) == JPDFIUM_OK) {
+    int64_t pageHandle = 0;
+    if (jpdfium_page_open(doc.handle, 0, &pageHandle) == JPDFIUM_OK) {
+        PageGuard page(pageHandle);
         float width = 0.0f;
         float height = 0.0f;
-        if (jpdfium_page_info(page, &width, &height) == JPDFIUM_OK && std::isfinite(width) &&
+        if (jpdfium_page_info(page.handle, &width, &height) == JPDFIUM_OK && std::isfinite(width) &&
             std::isfinite(height) && width > 0.0f && height > 0.0f) {
             const float x = unit(data, size, 2) * width;
             const float y = unit(data, size, 3) * height;
             const float w = (0.05f + 0.90f * unit(data, size, 4)) * width;
             const float h = (0.05f + 0.90f * unit(data, size, 5)) * height;
-            jpdfium_crop_remove_content(page, x, y, w, h);
+            jpdfium_crop_remove_content(page.handle, x, y, w, h);
             const float margin = unit(data, size, 6) * 18.0f;
-            jpdfium_crop_remove_content_ex(page, x, y, w, h, margin);
+            jpdfium_crop_remove_content_ex(page.handle, x, y, w, h, margin);
         }
-        jpdfium_page_close(page);
     }
 
     // Sanitize is a separate structural entry point; flags come from the input
@@ -187,8 +192,32 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     int64_t sanitizedLen = 0;
     const int32_t flags = static_cast<int32_t>(data[7] % 0x80);
     if (jpdfium_qpdf_sanitize(data, static_cast<int64_t>(size), &sanitized, &sanitizedLen, flags) ==
-        JPDFIUM_OK)
+        JPDFIUM_OK) {
         freeBuffer(sanitized);
+    }
+
+    if (hp.a & 0x01) {
+        static constexpr const char* kVersions[] = {"1.4", "1.7", "2.0"};
+        uint8_t* versioned = nullptr;
+        int64_t versionedLen = 0;
+        if (jpdfium_qpdf_force_version(data, static_cast<int64_t>(size), kVersions[(hp.a >> 1) % 3],
+                                       &versioned, &versionedLen) == JPDFIUM_OK) {
+            freeBuffer(versioned);
+        }
+    }
+    if (hp.a & 0x08) {
+        const char* keys[] = {"Title", "Author"};
+        const char* vals[] = {"fuzz", nullptr};
+        uint8_t* infoOut = nullptr;
+        int64_t infoLen = 0;
+        if (jpdfium_qpdf_set_docinfo(data, static_cast<int64_t>(size), keys, vals, 2, nullptr,
+                                     &infoOut, &infoLen) == JPDFIUM_OK) {
+            freeBuffer(infoOut);
+        }
+    }
+    if (hp.b & 0x01) {
+        jpdfium_doc_flatten_annotations(doc.handle);
+    }
 
     // Encryption/decryption and PDF/X preparation are document-level security
     // and conformance paths with separate qpdf/PDFium lifetimes.
@@ -202,8 +231,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             uint8_t* decrypted = nullptr;
             int64_t decryptedLen = 0;
             if (jpdfium_qpdf_decrypt(encrypted, encryptedLen, "user", &decrypted, &decryptedLen) ==
-                JPDFIUM_OK)
+                JPDFIUM_OK) {
                 freeBuffer(decrypted);
+            }
             freeBuffer(encrypted);
         }
     }
@@ -213,16 +243,19 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         char message[256] = {0};
         static constexpr int32_t kPdfxLevels[] = {1, 3, 4, 6};
         const int32_t level = kPdfxLevels[data[13] % 4];
-        const int32_t pdfxFlags = static_cast<int32_t>(data[14] & 0x1F);
+        const int32_t pdfxFlags = static_cast<int32_t>(data[15] & 0x1F);
         if (jpdfium_pdfx_prepare_bytes(data, static_cast<int64_t>(size), level, nullptr, 0,
                                        pdfxFlags, 75, &pdfx, &pdfxLen, message,
-                                       sizeof(message)) == JPDFIUM_OK)
+                                       sizeof(message)) == JPDFIUM_OK) {
             freeBuffer(pdfx);
+        }
     }
 
     uint8_t* saved = nullptr;
     int64_t savedLen = 0;
-    if (jpdfium_doc_save_bytes(doc, &saved, &savedLen) == JPDFIUM_OK) freeBuffer(saved);
-    jpdfium_doc_close(doc);
+    if (jpdfium_doc_save_bytes(doc.handle, &saved, &savedLen) == JPDFIUM_OK) {
+        checkReopens(saved, savedLen);
+        freeBuffer(saved);
+    }
     return 0;
 }

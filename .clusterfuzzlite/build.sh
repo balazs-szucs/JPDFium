@@ -1,5 +1,7 @@
-#!/bin/bash -eu
-# Build every JPDFium libFuzzer target for ClusterFuzzLite.
+#!/bin/bash
+set -euo pipefail
+# Build every JPDFium libFuzzer target, dictionary, .options, and seed corpus
+# for ClusterFuzzLite.
 #
 # The root workflow builds the same targets directly; this script exists so
 # ClusterFuzzLite can discover, sanitize, and seed them in its own image.
@@ -13,14 +15,14 @@ if [ ! -d "$PROJECT_DIR/native" ]; then
 fi
 cd "$PROJECT_DIR"
 
-# ClusterFuzzLite exports OSS-Fuzz's nightly-only -Zsanitizer flags. The
-# project pins a stable Rust toolchain for its static library; the C/C++
-# bridge and fuzz harness still carry ASan/UBSan.
+# ClusterFuzzLite exports nightly-only -Zsanitizer flags. The project pins a
+# stable Rust toolchain for its static library; the C/C++ bridge and fuzz
+# harness still carry ASan/UBSan.
 unset RUSTFLAGS RUSTDOCFLAGS
 
-# OSS-Fuzz builds fuzzers with libc++. Make that explicit for every C++
-# dependency built below, so qpdf and pugixml expose std::__1 symbols rather
-# than mixing in the image's libstdc++ ABI.
+# Build fuzzers with libc++. Make that explicit for every C++ dependency built
+# below so qpdf and pugixml expose std::__1 symbols rather than mixing in the
+# image's libstdc++ ABI.
 case " ${CXXFLAGS:-} " in
   *" -stdlib=libc++ "*) ;;
   *) export CXXFLAGS="${CXXFLAGS:-} -stdlib=libc++" ;;
@@ -69,18 +71,34 @@ cmake -S native -B build-fuzz \
   -DJPDFIUM_BUILD_TESTS=OFF \
   -DJPDFIUM_SANITIZE="${SANITIZER:-address}"
 
-read -r -a targets <<< "jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_codec_fuzz jpdfium_font_fuzz jpdfium_stream_fuzz jpdfium_filter_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz"
+targets=(
+  jpdfium_fuzz
+  jpdfium_parse_fuzz
+  jpdfium_lifecycle_fuzz
+  jpdfium_codec_fuzz
+  jpdfium_font_fuzz
+  jpdfium_stream_fuzz
+  jpdfium_filter_fuzz
+  jpdfium_document_ops_fuzz
+  jpdfium_redact_fuzz
+  jpdfium_qpdf_fuzz
+  jpdfium_text_pattern_fuzz
+  jpdfium_signature_metadata_fuzz
+  jpdfium_media_rust_fuzz
+)
 cmake --build build-fuzz --parallel --target "${targets[@]}"
 
 for target in "${targets[@]}"; do
   test -x "build-fuzz/$target"
   cp "build-fuzz/$target" "$OUT/"
+  if [ -f "native/bridge/fuzz/${target}.options" ]; then
+    cp "native/bridge/fuzz/${target}.options" "$OUT/${target}.options"
+  fi
 done
 
 # ClusterFuzzLite runs the binaries from $OUT in a runner image that does not
-# have qpdf/ICU/HarfBuzz/pcre2/PDFium. Bundle the shared libraries and point
-# every binary at its siblings; system C/C++ runtime libraries stay on the
-# runner and are not copied.
+# have qpdf/ICU/pcre2/PDFium. Bundle the shared libraries and point every binary
+# at its siblings; system C/C++ runtime libraries stay on the runner.
 for target in "${targets[@]}"; do
   ldd "build-fuzz/$target" | while read -r line; do
     case "$line" in
@@ -96,8 +114,8 @@ for target in "${targets[@]}"; do
     esac
   done
 done
-# Keep absolute $OUT on the rpath for ClusterFuzz's bad-build check, which copies
-# a binary to a temp directory before executing it; $ORIGIN covers the runner.
+# Keep absolute $OUT on the rpath for the bad-build check, which copies a
+# binary to a temp directory before executing it; $ORIGIN covers the runner.
 for binary in "$OUT"/jpdfium_fuzz "$OUT"/jpdfium_*_fuzz; do
   [ -x "$binary" ] || continue
   patchelf --set-rpath "\$ORIGIN:$OUT" "$binary"
@@ -106,84 +124,40 @@ for library in "$OUT"/*.so*; do
   [ -e "$library" ] && patchelf --set-rpath "\$ORIGIN:$OUT" "$library"
 done
 
-# Seed PDF-based targets with a bounded, deterministic spread of real PDFs.
-# The lifecycle target gets its own JPLF-framed corpus below.
-SEED_DIR="$(mktemp -d)"
-find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 \
-  | sort -z | xargs -0 -I{} cp {} "$SEED_DIR/"
-cp native/bridge/fuzz/regressions/*.pdf "$SEED_DIR/" 2>/dev/null || true
-for target in jpdfium_fuzz jpdfium_parse_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz; do
-  if compgen -G "$SEED_DIR/*.pdf" >/dev/null; then
-    (cd "$SEED_DIR" && zip -q -j "$OUT/${target}_seed_corpus.zip" ./*.pdf)
-  fi
+# Copy shared dictionaries referenced by .options files and per-target lookups.
+cp native/bridge/fuzz/pdf.dict "$OUT/pdf.dict"
+cp native/bridge/fuzz/text_pattern.dict "$OUT/text_pattern.dict"
+cp native/bridge/fuzz/svg_png.dict "$OUT/svg_png.dict"
+for target in jpdfium_fuzz jpdfium_parse_fuzz jpdfium_lifecycle_fuzz jpdfium_document_ops_fuzz jpdfium_redact_fuzz jpdfium_qpdf_fuzz jpdfium_signature_metadata_fuzz; do
   cp native/bridge/fuzz/pdf.dict "$OUT/${target}.dict"
 done
-cp native/bridge/fuzz/pdf.dict "$OUT/jpdfium_lifecycle_fuzz.dict"
+cp native/bridge/fuzz/text_pattern.dict "$OUT/jpdfium_text_pattern_fuzz.dict"
+cp native/bridge/fuzz/svg_png.dict "$OUT/jpdfium_media_rust_fuzz.dict"
+cp native/bridge/fuzz/lsan-suppressions.txt "$OUT/lsan-suppressions.txt"
 
-# The filter target has a tiny grammar-specific seed set; keep it explicit.
-printf '\00087cURD]~>' > "$SEED_DIR/ascii85.seed"
-printf '\0064142>' > "$SEED_DIR/asciihex.seed"
-printf '\002\002AB\200' > "$SEED_DIR/runlength.seed"
-python3 -c 'import sys,zlib; sys.stdout.buffer.write(bytes([5])+zlib.compress(b"AB"))' \
-  > "$SEED_DIR/flate.seed"
-(cd "$SEED_DIR" && zip -q -j "$OUT/jpdfium_filter_fuzz_seed_corpus.zip" ./*.seed)
+# Seed every target through the shared deterministic generator so local runs,
+# GitHub CI, and ClusterFuzzLite start from the exact same corpora.
+SEED_DIR="$(mktemp -d)"
+python3 native/bridge/fuzz/generate_seeds.py "$SEED_DIR"
 
-# Codec and stream targets need their own formats; PDF seeds are rejected.
-CODEC_DIR="$SEED_DIR/codec"
-mkdir -p "$CODEC_DIR"
-find jpdfium/src/test/resources/images -type f -size -2M -print0 2>/dev/null \
-  | sort -z | xargs -0 -r -I{} cp {} "$CODEC_DIR/" || true
-if compgen -G "$CODEC_DIR/*" >/dev/null; then
-  (cd "$CODEC_DIR" && zip -q -j "$OUT/jpdfium_codec_fuzz_seed_corpus.zip" ./*)
-fi
+zip_corpus() {
+  local target="$1"
+  local subdir="$2"
+  if [ -d "$SEED_DIR/$subdir" ] && [ -n "$(ls -A "$SEED_DIR/$subdir" 2>/dev/null)" ]; then
+    (cd "$SEED_DIR/$subdir" && zip -q -j "$OUT/${target}_seed_corpus.zip" ./*)
+  fi
+}
 
-STREAM_DIR="$SEED_DIR/stream"
-mkdir -p "$STREAM_DIR"
-find jpdfium/src/main/resources -type f \( -iname '*.icc' -o -iname '*.br' \) -print0 2>/dev/null \
-  | xargs -0 -r -I{} cp {} "$STREAM_DIR/" || true
-if compgen -G "$STREAM_DIR/*" >/dev/null; then
-  (cd "$STREAM_DIR" && zip -q -j "$OUT/jpdfium_stream_fuzz_seed_corpus.zip" ./*)
-fi
-
-FONT_DIR="$SEED_DIR/font"
-mkdir -p "$FONT_DIR"
-FONT_COUNT=0
-for root in /usr/share/fonts /usr/local/share/fonts; do
-  [ -d "$root" ] || continue
-  while IFS= read -r -d '' font; do
-    cp "$font" "$FONT_DIR/$(printf '%04d' "$FONT_COUNT").font"
-    FONT_COUNT=$((FONT_COUNT + 1))
-    [ "$FONT_COUNT" -ge 40 ] && break
-  done < <(find "$root" -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -size -5M -print0 2>/dev/null | sort -z)
-  [ "$FONT_COUNT" -ge 40 ] && break
-done
-if [ -d "$FONT_DIR" ] && compgen -G "$FONT_DIR/*" >/dev/null; then
-  (cd "$FONT_DIR" && zip -q -j "$OUT/jpdfium_font_fuzz_seed_corpus.zip" ./*)
-fi
-
-# The lifecycle target consumes JPLF-framed PDFs, not bare PDFs.
-python3 - "$SEED_DIR" "$OUT/jpdfium_lifecycle_fuzz_seed_corpus.zip" <<'PY'
-import pathlib
-import struct
-import sys
-import zipfile
-
-seed_dir = pathlib.Path(sys.argv[1])
-out = pathlib.Path(sys.argv[2])
-pdfs = sorted(p for p in seed_dir.glob("*.pdf"))
-step = max(1, (len(pdfs) + 39) // 40)
-pdfs = pdfs[::step][:40]
-if pdfs:
-    # Aligned (opcode, slot) pairs matching fuzz.yml: open slot 0, render,
-    # undersized render, progressive start/continue, text, redact mark+commit,
-    # save variants, page-to-image, stale text check, close, then open slot 1,
-    # strip metadata, close.
-    tail = (
-        b"\x00\x00\x02\x00\x03\x00\x04\x00\x05\x00\x08\x00\x09\x00"
-        b"\x0a\x00\x07\x00\x08\x00\x01\x00\x00\x01\x06\x00\x01\x01"
-    )
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        for index, pdf in enumerate(pdfs):
-            data = pdf.read_bytes()
-            archive.writestr(f"{index:04d}.jplf", b"JPLF" + struct.pack("<I", len(data)) + data + tail)
-PY
+zip_corpus jpdfium_fuzz corpus
+zip_corpus jpdfium_parse_fuzz parse-corpus
+zip_corpus jpdfium_lifecycle_fuzz lifecycle-corpus
+zip_corpus jpdfium_codec_fuzz codec-corpus
+zip_corpus jpdfium_font_fuzz font-corpus
+zip_corpus jpdfium_stream_fuzz stream-corpus
+zip_corpus jpdfium_filter_fuzz filter-corpus
+zip_corpus jpdfium_document_ops_fuzz document-ops-corpus
+zip_corpus jpdfium_redact_fuzz redact-corpus
+zip_corpus jpdfium_qpdf_fuzz qpdf-corpus
+zip_corpus jpdfium_text_pattern_fuzz text-pattern-corpus
+zip_corpus jpdfium_signature_metadata_fuzz signature-metadata-corpus
+zip_corpus jpdfium_media_rust_fuzz media-corpus

@@ -13,13 +13,18 @@
 //         -DJPDFIUM_SANITIZE=address,undefined
 //   ./jpdfium_lifecycle_fuzz -max_total_time=120 corpus/
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_fuzz_common.h"
+
+extern "C" size_t LLVMFuzzerMutate(uint8_t* Data, size_t Size, size_t MaxSize);
 
 namespace {
 
@@ -33,14 +38,7 @@ constexpr size_t kRenderBytes = static_cast<size_t>(kRenderStride) * kRenderH;
 constexpr int kMaxSteps = 64;
 constexpr uint8_t kMagic[4] = {'J', 'P', 'L', 'F'};
 
-bool g_initialized = false;
-
-void ensureInit() {
-    if (!g_initialized) {
-        jpdfium_init();
-        g_initialized = true;
-    }
-}
+using jpdfium_fuzz::ensureInit;
 
 enum class SlotState : uint8_t { kEmpty, kOpen, kProgressive, kInvalidated, kClosed };
 
@@ -61,7 +59,76 @@ uint32_t readU32LE(const uint8_t* p) {
            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 
+void writeU32LE(uint8_t* p, uint32_t v) {
+    p[0] = static_cast<uint8_t>(v & 0xFFu);
+    p[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    p[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+}
+
+size_t writeFramed(uint8_t* out, size_t maxSize, const uint8_t* pdf, size_t pdfLen,
+                   const uint8_t* ops, size_t opsLen) {
+    if (maxSize < 8) return 0;
+    const size_t maxPdf = maxSize - 8;
+    const size_t actualPdf = std::min(pdfLen, maxPdf);
+    const size_t actualOps = std::min(opsLen, maxPdf - actualPdf);
+    std::memcpy(out, kMagic, 4);
+    writeU32LE(out + 4, static_cast<uint32_t>(actualPdf));
+    if (actualPdf > 0) std::memcpy(out + 8, pdf, actualPdf);
+    if (actualOps > 0) std::memcpy(out + 8 + actualPdf, ops, actualOps);
+    return 8 + actualPdf + actualOps;
+}
+
 }  // namespace
+
+// Structure-aware mutator for JPLF framing: mutates either the PDF payload or
+// the trailing opcode stream independently and updates pdf_length so byte
+// insertions/deletions do not discard the entire iteration. Keeps a 10% raw
+// mutation budget to keep framing-error paths covered.
+extern "C" size_t LLVMFuzzerCustomMutator(uint8_t* Data, size_t Size, size_t MaxSize,
+                                          unsigned int Seed) {
+    std::mt19937 rng(Seed);
+    if (Size < 8 || std::memcmp(Data, kMagic, 4) != 0) {
+        return LLVMFuzzerMutate(Data, Size, MaxSize);
+    }
+    const uint32_t pdfLen = readU32LE(Data + 4);
+    if (pdfLen == 0 || pdfLen > Size - 8 || (rng() % 10u) == 0u) {
+        return LLVMFuzzerMutate(Data, Size, MaxSize);
+    }
+    std::vector<uint8_t> pdf(Data + 8, Data + 8 + pdfLen);
+    std::vector<uint8_t> ops(Data + 8 + pdfLen, Data + Size);
+
+    if ((rng() & 1u) == 0u) {
+        const size_t cap = std::min(MaxSize - 8, std::max<size_t>(pdf.size() + 256, 64));
+        const size_t orig = pdf.size();
+        pdf.resize(cap);
+        const size_t n = LLVMFuzzerMutate(pdf.data(), orig, cap);
+        pdf.resize(std::max<size_t>(1, n));
+    } else {
+        const size_t cap = std::min(MaxSize - 8, std::max<size_t>(ops.size() + 32, 32));
+        const size_t orig = ops.size();
+        ops.resize(cap);
+        const size_t n = LLVMFuzzerMutate(ops.data(), orig, cap);
+        ops.resize(n);
+    }
+    return writeFramed(Data, MaxSize, pdf.data(), pdf.size(), ops.data(), ops.size());
+}
+
+// Recombine the PDF from one input with the opcode sequence from another.
+extern "C" size_t LLVMFuzzerCustomCrossOver(const uint8_t* Data1, size_t Size1,
+                                            const uint8_t* Data2, size_t Size2, uint8_t* Out,
+                                            size_t MaxOutSize, unsigned int Seed) {
+    (void)Seed;
+    if (Size1 < 8 || Size2 < 8 || std::memcmp(Data1, kMagic, 4) != 0 ||
+        std::memcmp(Data2, kMagic, 4) != 0) {
+        return 0;
+    }
+    const uint32_t pdfLen1 = readU32LE(Data1 + 4);
+    const uint32_t pdfLen2 = readU32LE(Data2 + 4);
+    if (pdfLen1 == 0 || pdfLen1 > Size1 - 8 || pdfLen2 > Size2 - 8) return 0;
+    return writeFramed(Out, MaxOutSize, Data1 + 8, pdfLen1, Data2 + 8 + pdfLen2,
+                       Size2 - 8 - pdfLen2);
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 8 || size > kMaxInputSize) return 0;
@@ -116,7 +183,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     // slots; handle-based paths additionally prove stale rejection. Raw page
     // handles are never closed twice: idempotent close holds only through the
     // Java CAS wrapper, not for raw int64 values.
-    for (int step = 0; step < kMaxSteps && pos <= opsLen; ++step) {
+    for (int step = 0; step < kMaxSteps && pos < opsLen; ++step) {
         uint8_t op = nextByte(ops, opsLen, pos);
         uint8_t arg = nextByte(ops, opsLen, pos);
         size_t slot = static_cast<size_t>(arg) % kMaxPages;
@@ -182,6 +249,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 for (size_t i = 0; i < kMaxPages; ++i) {
                     if (slots[i].state == SlotState::kProgressive) {
                         jpdfium_render_page_progressive_close(rawPage(slots[i].page));
+                        slots[i].state = SlotState::kOpen;
                     }
                 }
                 // Only invalidate when the call actually committed: the native
@@ -199,6 +267,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 for (size_t i = 0; i < kMaxPages; ++i) {
                     if (slots[i].state == SlotState::kProgressive) {
                         jpdfium_render_page_progressive_close(rawPage(slots[i].page));
+                        slots[i].state = SlotState::kOpen;
                     }
                 }
                 if (jpdfium_page_to_image(doc, 0, 36) == 0) {

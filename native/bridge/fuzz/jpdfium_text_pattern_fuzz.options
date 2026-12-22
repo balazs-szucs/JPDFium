@@ -1,0 +1,5 @@
+[libfuzzer]
+dict = text_pattern.dict
+max_len = 65536
+timeout = 30
+close_fd_mask = 1
