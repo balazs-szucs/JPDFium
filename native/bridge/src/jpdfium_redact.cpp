@@ -761,7 +761,8 @@ bool pageHasAnnotations(FPDF_PAGE page) {
 }
 
 #ifndef JPDFIUM_HAS_QPDF
-// Without qpdf, fail closed on widgets whose normal appearance PDFium cannot read.
+// Fallback fail-closed check for builds without the qpdf verdict below:
+// widgets whose normal appearance PDFium cannot read have a near-empty AP.
 bool widgetsHaveMalformedAppearance(FPDF_PAGE page) {
     const int count = FPDFPage_GetAnnotCount(page);
     for (int i = 0; i < count; ++i) {
@@ -882,6 +883,451 @@ bool pageTreeLeafSafe(QPDFObjectHandle const& node, std::set<QPDFObjGen>& visite
 
 // PDFium's FPDFPage_Flatten dereferences appearance streams without a null
 // check. One save and qpdf parse yields the safe/unsafe verdict for every page.
+// qpdf's object model drops unresolved references (getKeys/unparse), so a
+// dangling appearance-state entry (a missing object) looks safe above while
+// the live document would crash FPDFPage_Flatten on the null object. The
+// PDFium-saved bytes still carry the reference textually, so scan them:
+// collect defined indirect objects, then require every reference inside an
+// /AP dictionary to be defined. Conservative: any dangling AP reference
+// marks every page unsafe (flatten fails closed).
+bool parsePdfUintAt(std::string_view text, size_t pos, uint64_t& value, size_t& end) {
+    value = 0;
+    end = pos;
+    bool any = false;
+    while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) {
+        const uint64_t digit = static_cast<uint64_t>(text[end] - '0');
+        if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10u) return false;
+        value = value * 10u + digit;
+        ++end;
+        any = true;
+    }
+    return any;
+}
+
+bool isPdfSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\0';
+}
+
+bool isPdfDelimiter(char c) {
+    return c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' ||
+           c == '}' || c == '/' || c == '%';
+}
+
+bool isPdfRegular(char c) {
+    return !isPdfSpace(c) && !isPdfDelimiter(c);
+}
+
+size_t skipPdfComment(std::string_view text, size_t pos) {
+    while (pos < text.size() && text[pos] != '\n' && text[pos] != '\r') ++pos;
+    return pos;
+}
+
+int pdfHexDigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+std::string readPdfName(std::string_view text, size_t slash, size_t& end) {
+    std::string name;
+    size_t p = slash + 1;
+    while (p < text.size()) {
+        const char c = text[p];
+        if (isPdfSpace(c) || isPdfDelimiter(c)) break;
+        if (c == '#' && p + 2 < text.size()) {
+            const int hi = pdfHexDigit(text[p + 1]);
+            const int lo = pdfHexDigit(text[p + 2]);
+            if (hi >= 0 && lo >= 0) {
+                name.push_back(static_cast<char>((hi << 4) | lo));
+                p += 3;
+                continue;
+            }
+        }
+        name.push_back(c);
+        ++p;
+    }
+    end = p;
+    return name;
+}
+
+bool parsePdfRefAt(std::string_view text, size_t pos, uint64_t& num, uint64_t& gen, size_t& end) {
+    if (!parsePdfUintAt(text, pos, num, end)) return false;
+    auto skipSep = [&](size_t p) {
+        while (p < text.size()) {
+            if (isPdfSpace(text[p])) {
+                ++p;
+            } else if (text[p] == '%') {
+                p = skipPdfComment(text, p + 1);
+            } else {
+                break;
+            }
+        }
+        return p;
+    };
+    size_t p = skipSep(end);
+    if (p == end || p >= text.size()) return false;
+    if (!parsePdfUintAt(text, p, gen, end)) return false;
+    p = skipSep(end);
+    if (p == end || p >= text.size() || text[p] != 'R') return false;
+    if (p + 1 < text.size() && std::isalnum(static_cast<unsigned char>(text[p + 1]))) return false;
+    end = p + 1;
+    return true;
+}
+
+// Whether [lineStart, end) ends inside a PDF comment opened by '%' outside strings.
+bool pdfLineEndsInComment(std::string_view text, size_t lineStart, size_t end,
+                          size_t& commentStart) {
+    int parenDepth = 0;
+    for (size_t p = lineStart; p < end; ++p) {
+        const char c = text[p];
+        if (parenDepth > 0) {
+            if (c == '\\') {
+                if (p + 1 < end) ++p;
+            } else if (c == '(') {
+                ++parenDepth;
+            } else if (c == ')') {
+                --parenDepth;
+            }
+            continue;
+        }
+        if (c == '%') {
+            commentStart = p;
+            return true;
+        }
+        if (c == '(') {
+            parenDepth = 1;
+            continue;
+        }
+        if (c == '<') {
+            if (p + 1 < end && text[p + 1] == '<') {
+                ++p;
+            } else {
+                ++p;
+                while (p < end && text[p] != '>') ++p;
+            }
+        }
+    }
+    return false;
+}
+
+size_t skipPdfStreamBody(std::string_view text, size_t pos) {
+    // Advance from the 's' in "stream" past its matching "endstream".
+    if (text.compare(pos, 6, "stream") != 0) return pos;
+    if (pos > 0 && isPdfRegular(text[pos - 1])) return pos;
+    // A stream keyword must follow the stream dictionary's closing '>>',
+    // ignoring PDF whitespace and %... comments between them.
+    size_t back = pos;
+    while (back > 0) {
+        bool crossedLine = false;
+        while (back > 0 && isPdfSpace(text[back - 1])) {
+            if (text[back - 1] == '\n' || text[back - 1] == '\r') crossedLine = true;
+            --back;
+        }
+        if (back == 0) break;
+        size_t lineStart = back;
+        while (lineStart > 0 && text[lineStart - 1] != '\n' && text[lineStart - 1] != '\r')
+            --lineStart;
+        size_t commentStart = 0;
+        if (pdfLineEndsInComment(text, lineStart, back, commentStart)) {
+            // No line break between '%' and "stream": the keyword is commented out.
+            if (!crossedLine) return pos;
+            back = commentStart;
+            continue;
+        }
+        break;
+    }
+    if (back < 2 || text[back - 2] != '>' || text[back - 1] != '>') return pos;
+    size_t p = pos + 6;
+    while (p < text.size() && (text[p] == ' ' || text[p] == '\t')) ++p;
+    if (p < text.size() && text[p] == '\r') {
+        ++p;
+        if (p < text.size() && text[p] == '\n') ++p;
+    } else if (p < text.size() && text[p] == '\n') {
+        ++p;
+    } else {
+        return pos;
+    }
+    size_t search = p;
+    while (search < text.size()) {
+        const size_t hit = text.find("endstream", search);
+        if (hit == std::string_view::npos) return text.size();
+        const bool beforeOk =
+            hit == 0 || isPdfSpace(text[hit - 1]) || isPdfDelimiter(text[hit - 1]);
+        const bool afterOk =
+            hit + 9 >= text.size() || isPdfSpace(text[hit + 9]) || isPdfDelimiter(text[hit + 9]);
+        if (beforeOk && afterOk) return hit + 9;
+        search = hit + 1;
+    }
+    return text.size();
+}
+
+size_t findPdfDictEnd(std::string_view text, size_t dictStart) {
+    int depth = 0;
+    int parenDepth = 0;
+    for (size_t q = dictStart; q < text.size();) {
+        const char c = text[q];
+        if (parenDepth > 0) {
+            if (c == '\\') {
+                q += (q + 1 < text.size()) ? 2 : 1;
+            } else {
+                if (c == '(') {
+                    ++parenDepth;
+                } else if (c == ')') {
+                    --parenDepth;
+                }
+                ++q;
+            }
+            continue;
+        }
+        if (c == '%') {
+            q = skipPdfComment(text, q + 1);
+            continue;
+        }
+        if (c == '(') {
+            parenDepth = 1;
+            ++q;
+            continue;
+        }
+        if (c == '<') {
+            if (q + 1 < text.size() && text[q + 1] == '<') {
+                ++depth;
+                q += 2;
+            } else {
+                ++q;
+                while (q < text.size() && text[q] != '>') ++q;
+                if (q < text.size()) ++q;
+            }
+            continue;
+        }
+        if (c == '>' && q + 1 < text.size() && text[q + 1] == '>') {
+            q += 2;
+            if (--depth == 0) return q;
+            continue;
+        }
+        ++q;
+    }
+    return std::string_view::npos;
+}
+
+bool savedBytesHaveDanglingAppearanceRefs(const std::vector<uint8_t>& bytes, QPDF& pdf) {
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    std::set<std::pair<uint64_t, uint64_t>> defined;
+    // Seed with QPDF's parsed object table so compressed /ObjStm objects are recognized.
+    for (const QPDFObjectHandle& obj : pdf.getAllObjects()) {
+        const QPDFObjGen og = obj.getObjGen();
+        if (og.getObj() > 0) {
+            defined.insert(
+                {static_cast<uint64_t>(og.getObj()), static_cast<uint64_t>(og.getGen())});
+        }
+    }
+    // Also collect raw top-level indirect object headers (allowing offset 0, CR/LF, tabs),
+    // skipping comments, literal/hex strings, and stream bodies.
+    int parenDepth = 0;
+    for (size_t pos = 0; pos < text.size();) {
+        const char c = text[pos];
+        if (parenDepth > 0) {
+            if (c == '\\') {
+                pos += (pos + 1 < text.size()) ? 2 : 1;
+            } else {
+                if (c == '(') {
+                    ++parenDepth;
+                } else if (c == ')') {
+                    --parenDepth;
+                }
+                ++pos;
+            }
+            continue;
+        }
+        if (c == '%') {
+            pos = skipPdfComment(text, pos + 1);
+            continue;
+        }
+        if (c == '(') {
+            parenDepth = 1;
+            ++pos;
+            continue;
+        }
+        if (c == '<') {
+            if (pos + 1 < text.size() && text[pos + 1] == '<') {
+                pos += 2;
+            } else {
+                ++pos;
+                while (pos < text.size() && text[pos] != '>') ++pos;
+                if (pos < text.size()) ++pos;
+            }
+            continue;
+        }
+        if (c == 's') {
+            const size_t after = skipPdfStreamBody(text, pos);
+            if (after != pos) {
+                pos = after;
+                continue;
+            }
+        }
+        if (std::isdigit(static_cast<unsigned char>(c)) &&
+            (pos == 0 || text[pos - 1] == '\n' || text[pos - 1] == '\r')) {
+            uint64_t num = 0;
+            uint64_t gen = 0;
+            size_t end = 0;
+            if (parsePdfUintAt(text, pos, num, end)) {
+                size_t q = end;
+                while (q < text.size() && (text[q] == ' ' || text[q] == '\t')) ++q;
+                size_t genEnd = 0;
+                if (q > end && parsePdfUintAt(text, q, gen, genEnd)) {
+                    size_t objPos = genEnd;
+                    while (objPos < text.size() && (text[objPos] == ' ' || text[objPos] == '\t'))
+                        ++objPos;
+                    if (objPos > genEnd && text.compare(objPos, 3, "obj") == 0 &&
+                        (objPos + 3 >= text.size() ||
+                         !std::isalnum(static_cast<unsigned char>(text[objPos + 3])))) {
+                        defined.insert({num, gen});
+                    }
+                }
+            }
+        }
+        ++pos;
+    }
+
+    // Scan outside streams, comments, and literal/hex strings for exact /AP values.
+    parenDepth = 0;
+    for (size_t pos = 0; pos < text.size();) {
+        const char c = text[pos];
+        if (parenDepth > 0) {
+            if (c == '\\') {
+                pos += (pos + 1 < text.size()) ? 2 : 1;
+            } else {
+                if (c == '(') {
+                    ++parenDepth;
+                } else if (c == ')') {
+                    --parenDepth;
+                }
+                ++pos;
+            }
+            continue;
+        }
+        if (c == '%') {
+            pos = skipPdfComment(text, pos + 1);
+            continue;
+        }
+        if (c == '(') {
+            parenDepth = 1;
+            ++pos;
+            continue;
+        }
+        if (c == '<') {
+            if (pos + 1 < text.size() && text[pos + 1] == '<') {
+                pos += 2;
+            } else {
+                ++pos;
+                while (pos < text.size() && text[pos] != '>') ++pos;
+                if (pos < text.size()) ++pos;
+            }
+            continue;
+        }
+        if (c == 's') {
+            const size_t after = skipPdfStreamBody(text, pos);
+            if (after != pos) {
+                pos = after;
+                continue;
+            }
+        }
+        if (c != '/') {
+            ++pos;
+            continue;
+        }
+        size_t nameEnd = 0;
+        const std::string name = readPdfName(text, pos, nameEnd);
+        if (name != "AP") {
+            pos = nameEnd > pos ? nameEnd : pos + 1;
+            continue;
+        }
+        size_t valStart = nameEnd;
+        if (valStart >= text.size() ||
+            (!isPdfSpace(text[valStart]) && text[valStart] != '<' && text[valStart] != '%')) {
+            pos = valStart > pos ? valStart : pos + 1;
+            continue;
+        }
+        while (valStart < text.size()) {
+            if (isPdfSpace(text[valStart])) {
+                ++valStart;
+            } else if (text[valStart] == '%') {
+                valStart = skipPdfComment(text, valStart + 1);
+            } else {
+                break;
+            }
+        }
+        if (valStart >= text.size()) return true;
+
+        if (text.compare(valStart, 2, "<<") != 0) {
+            uint64_t num = 0;
+            uint64_t gen = 0;
+            size_t end = valStart;
+            if (parsePdfRefAt(text, valStart, num, gen, end)) {
+                if (!defined.count({num, gen})) return true;
+                pos = end;
+            } else {
+                pos = valStart;
+            }
+            continue;
+        }
+        const size_t dictEnd = findPdfDictEnd(text, valStart);
+        // Fail closed on an unclosed /AP dictionary.
+        if (dictEnd == std::string_view::npos) return true;
+        int innerParenDepth = 0;
+        for (size_t q = valStart; q < dictEnd;) {
+            const char dc = text[q];
+            if (innerParenDepth > 0) {
+                if (dc == '\\') {
+                    q += (q + 1 < dictEnd) ? 2 : 1;
+                } else {
+                    if (dc == '(') {
+                        ++innerParenDepth;
+                    } else if (dc == ')') {
+                        --innerParenDepth;
+                    }
+                    ++q;
+                }
+                continue;
+            }
+            if (dc == '%') {
+                q = skipPdfComment(text, q + 1);
+                continue;
+            }
+            if (dc == '(') {
+                innerParenDepth = 1;
+                ++q;
+                continue;
+            }
+            if (dc == '<') {
+                if (q + 1 < dictEnd && text[q + 1] == '<') {
+                    q += 2;
+                } else {
+                    ++q;
+                    while (q < dictEnd && text[q] != '>') ++q;
+                    if (q < dictEnd) ++q;
+                }
+                continue;
+            }
+            if (!std::isdigit(static_cast<unsigned char>(dc))) {
+                ++q;
+                continue;
+            }
+            uint64_t num = 0;
+            uint64_t gen = 0;
+            size_t end = q;
+            if (parsePdfRefAt(text, q, num, gen, end) && end <= dictEnd) {
+                if (!defined.count({num, gen})) return true;
+                q = end;
+            } else {
+                ++q;
+            }
+        }
+        pos = dictEnd;
+    }
+    return false;
+}
+
 std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
     std::vector<uint8_t> bytes;
     if (!doc || !saveFpdfBytes(doc, bytes) || bytes.empty()) return std::nullopt;
@@ -900,6 +1346,8 @@ std::optional<std::vector<bool>> appearanceSafePages(FPDF_DOCUMENT doc) {
         std::vector<bool> safe;
         for (const QPDFObjectHandle& page : pdf.getAllPages())
             safe.push_back(pageAppearanceSafe(page));
+        if (savedBytesHaveDanglingAppearanceRefs(bytes, pdf))
+            std::fill(safe.begin(), safe.end(), false);
         return safe;
     } catch (...) {
         return std::nullopt;

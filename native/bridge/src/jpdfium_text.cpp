@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -55,6 +56,20 @@ static char* putJsonDouble(char* cur, char* end, double value) {
     if (result.ec == std::errc()) return result.ptr;
     int n = std::snprintf(cur, static_cast<size_t>(end - cur), "%g", value);
     return n > 0 ? cur + n : cur;
+}
+
+// Loose glyph height in page space, accounting for quarter-turn rotation and
+// clamping non-positive extents to zero.
+static float looseCharHeight(FPDF_TEXTPAGE tp, int index) {
+    FS_MATRIX m{};
+    if (!FPDFText_GetMatrix(tp, index, &m)) return 0.0f;
+    FS_RECTF looseBox{};
+    if (!FPDFText_GetLooseCharBox(tp, index, &looseBox)) return 0.0f;
+    const bool quarterTurn =
+        std::fabs(static_cast<double>(m.b)) > std::fabs(static_cast<double>(m.a));
+    const double extent =
+        quarterTurn ? (looseBox.right - looseBox.left) : (looseBox.top - looseBox.bottom);
+    return extent > 0 ? static_cast<float>(extent) : 0.0f;
 }
 
 // UTF-8 -> UTF-16LE for FPDFText_FindStart (PDFium expects UTF-16LE, not wchar_t).
@@ -239,8 +254,16 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             // the name does not fit or the page has no font info; zero it so the
             // JSON never carries uninitialised stack bytes.
             std::memset(fontbuf, 0, sizeof(fontbuf));
-            FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
-            float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            const unsigned long nameLen =
+                FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
+            float size = 0;
+            if (nameLen > 0) {
+                size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            } else {
+                // No font for this char: FPDFText_GetFontSize dereferences it
+                // without a null check. The loose box is font-independent.
+                size = looseCharHeight(tp.get(), i);
+            }
 
             // Worst case is about 660 bytes: 510 of escaped font name plus
             // keys and numbers.
@@ -339,9 +362,15 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
                 l = r = b = t = 0.0;
             }
             std::memset(fontbuf, 0, sizeof(fontbuf));
-            FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
+            const unsigned long nameLen =
+                FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
             fontbuf[sizeof(fontbuf) - 1] = '\0';
-            float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            float size = 0;
+            if (nameLen > 0) {
+                size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
+            } else {
+                size = looseCharHeight(tp.get(), i);
+            }
 
             // Fonts repeat across long runs, so a last-font check avoids
             // the map on the common path; on a miss the durable index

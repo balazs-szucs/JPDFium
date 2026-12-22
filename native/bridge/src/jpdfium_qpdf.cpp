@@ -1013,6 +1013,9 @@ void configureAssembledWriter(QPDFWriter& w) {
     w.setObjectStreamMode(qpdf_o_generate);
     w.setCompressStreams(false);
     w.setDecodeLevel(qpdf_dl_none);
+    // Merge and extract are qpdf rewrites too; PDF/A 6.1.7.1-2 requires the
+    // EOL before endstream on every stream they copy or generate.
+    w.setNewlineBeforeEndstream(true);
 }
 
 QpdfResult mergePdfs(const uint8_t* const* inputs, const int64_t* inputLens, int32_t count) {
@@ -1636,7 +1639,7 @@ constexpr uint16_t kWinAnsiHigh[32] = {
 enum class BaseEncoding : std::uint8_t { Standard, WinAnsi, MacRoman };
 
 uint32_t baseEncodingUnicode(BaseEncoding enc, int code) {
-    if (code < 0x20) return 0;
+    if (code < 0x20 || code > 0xFF) return 0;
     if (code < 0x7F) {
         if (enc == BaseEncoding::Standard && code == 0x27) return 0x2019;
         if (enc == BaseEncoding::Standard && code == 0x60) return 0x2018;
