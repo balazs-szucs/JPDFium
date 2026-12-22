@@ -30,6 +30,7 @@ resolve_target() {
     text_pattern) TARGET_BIN=jpdfium_text_pattern_fuzz;       CORPUS_NAME=text-pattern-corpus;       DICT="native/bridge/fuzz/text_pattern.dict" ;;
     signature)    TARGET_BIN=jpdfium_signature_metadata_fuzz; CORPUS_NAME=signature-metadata-corpus; DICT="native/bridge/fuzz/pdf.dict" ;;
     media)        TARGET_BIN=jpdfium_media_rust_fuzz;         CORPUS_NAME=media-corpus;              DICT="native/bridge/fuzz/svg_png.dict" ;;
+    vips)         TARGET_BIN=jpdfium_vips_fuzz;               CORPUS_NAME=vips-corpus;               DICT="native/bridge/fuzz/image_vips.dict" ;;
     *)            TARGET_BIN=""; CORPUS_NAME=""; DICT="" ;;
   esac
 }
@@ -85,6 +86,24 @@ build() {
   cmake --build native/build-fuzz --parallel --target "${ALL_TARGETS[@]}"
 }
 
+build_vips() {
+  local cxx="clang++"
+  if [[ "$(uname)" == "Darwin" ]]; then
+    cxx="$(brew --prefix llvm)/bin/clang++"
+  fi
+  if [[ -n "${VIPS_PREFIX:-}" ]]; then
+    export PKG_CONFIG_PATH="$VIPS_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    export DYLD_LIBRARY_PATH="$VIPS_PREFIX/lib:${DYLD_LIBRARY_PATH:-}"
+    export LD_LIBRARY_PATH="$VIPS_PREFIX/lib:${LD_LIBRARY_PATH:-}"
+  fi
+  cmake -S native -B native/build-vips-fuzz -G Ninja \
+    -DCMAKE_CXX_COMPILER="$cxx" \
+    -DJPDFIUM_USE_PDFIUM=OFF -DJPDFIUM_BUILD_TESTS=OFF \
+    -DJPDFIUM_BUILD_FUZZERS=OFF -DJPDFIUM_BUILD_VIPS_FUZZER=ON \
+    -DJPDFIUM_SANITIZE=address,undefined \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo
+  cmake --build native/build-vips-fuzz --parallel --target jpdfium_vips_fuzz
+}
 
 seed_corpus() {
   local seed_args=("$PWD/native/build-fuzz")
@@ -92,7 +111,7 @@ seed_corpus() {
   python3 native/bridge/fuzz/generate_seeds.py "${seed_args[@]}"
 }
 
-TARGET_NAMES="parse|font|lifecycle|main|codec|stream|filter|document_ops|redact|qpdf|text_pattern|signature|media"
+TARGET_NAMES="parse|font|lifecycle|main|codec|stream|filter|document_ops|redact|qpdf|text_pattern|signature|media|vips"
 JOBS="${FUZZ_JOBS:-4}"
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
 export ASAN_OPTIONS="abort_on_error=1:detect_stack_use_after_return=1:strict_string_checks=1:alloc_dealloc_mismatch=1${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
@@ -105,11 +124,19 @@ fi
 case "${1:-}" in
   build)
     build ;;
+  build-vips)
+    build_vips ;;
   run)
     resolve_target "${2:-}"
     [[ -n "$TARGET_BIN" ]] || { echo "usage: $0 run <$TARGET_NAMES> [secs]"; exit 2; }
     BUILD_DIR="$PWD/native/build-fuzz"
-    seed_corpus
+    [[ "$TARGET_BIN" == "jpdfium_vips_fuzz" ]] && BUILD_DIR="$PWD/native/build-vips-fuzz"
+    if [[ "$TARGET_BIN" == "jpdfium_vips_fuzz" ]]; then
+      python3 native/bridge/fuzz/generate_seeds.py "$BUILD_DIR"
+      export ASAN_OPTIONS="detect_leaks=0:${ASAN_OPTIONS}"
+    else
+      seed_corpus
+    fi
     secs="${3:-300}"
     rss=4096  # PDFium caches retained until library destroy grow worker RSS.
     max_len=4194304
@@ -117,6 +144,7 @@ case "${1:-}" in
     case "$TARGET_BIN" in
       jpdfium_text_pattern_fuzz) max_len=65536; rss=2048; timeout=30 ;;
       jpdfium_media_rust_fuzz)   max_len=524288; rss=2048; timeout=30 ;;
+      jpdfium_vips_fuzz)         max_len=524288; rss=2048; timeout=30 ;;
       jpdfium_filter_fuzz)       max_len=1048576; timeout=60 ;;
       jpdfium_parse_fuzz)        timeout=60 ;;
       jpdfium_fuzz)              timeout=120 ;;

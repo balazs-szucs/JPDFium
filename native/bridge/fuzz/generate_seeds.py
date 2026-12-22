@@ -311,6 +311,54 @@ def seed_media_rust(repo_root: pathlib.Path, out_root: pathlib.Path) -> int:
     return count + 1
 
 
+def seed_vips(repo_root: pathlib.Path, out_root: pathlib.Path) -> int:
+    vdir = out_root / "vips-corpus"
+    vdir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    raw_samples: list[tuple[str, bytes]] = []
+    for rel in (
+        "jpdfium-fuzz/src/main/resources/fuzz/images",
+        "jpdfium/src/test/resources/images",
+        "jpdfium-vips/src/test/resources/images",
+    ):
+        img_root = repo_root / rel
+        if not img_root.is_dir():
+            continue
+        for p in sorted(img_root.rglob("*")):
+            if p.is_file() and p.stat().st_size < 512 * 1024:
+                data = p.read_bytes()
+                digest = hashlib.sha256(str(p.relative_to(repo_root)).encode()).hexdigest()[:8]
+                write_seed(vdir, f"{digest}-{p.name}", data)
+                raw_samples.append((p.name, data))
+                count += 1
+
+    loader_by_ext = {
+        ".png": 1, ".jpg": 2, ".jpeg": 2, ".webp": 3, ".tif": 4, ".tiff": 4,
+        ".heic": 5, ".heif": 5, ".avif": 5, ".jxl": 6, ".jp2": 7, ".gif": 8,
+    }
+    seen_loaders: set[int] = set()
+    for fname, data in raw_samples:
+        ext = pathlib.Path(fname).suffix.lower()
+        loader = loader_by_ext.get(ext)
+        if loader is None or (loader in seen_loaders and len(data) > 4096):
+            continue
+        seen_loaders.add(loader)
+        saver = (loader - 1) & 0x07
+        hdr = bytes([ord("J"), ord("P"), ord("V"), ord("F"), loader, 0, 0x3E, (saver | 0x28)])
+        write_seed(vdir, f"jpvf-{loader}-{fname}.jpvf", hdr + data)
+        count += 1
+
+    edge_cases = {
+        "edge-bigtiff-empty.tif": b"II+\x00\x08\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00",
+        "edge-heif-ftyp-only.heic": b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+        "edge-jxl-sig-only.jxl": b"\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a\x00\x00\x00\x10jxll",
+        "edge-jp2-soc-only.jp2": b"\xff\x4f\xff\x51\x00\x29\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01",
+    }
+    for name, payload in edge_cases.items():
+        write_seed(vdir, name, payload)
+        count += 1
+    return count
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate deterministic JPDFium fuzz seed corpora.")
@@ -340,9 +388,10 @@ def main() -> int:
     fnt = seed_fonts(pdfs, out_root)
     txt = seed_text_patterns(out_root)
     med = seed_media_rust(repo_root, out_root)
+    vps = seed_vips(repo_root, out_root)
     print(
         f"seeded pdfs={len(pdfs)} lifecycle={lc} filter={flt} "
-        f"codec={cod} stream={stm} font={fnt} text_pattern={txt} media={med}"
+        f"codec={cod} stream={stm} font={fnt} text_pattern={txt} media={med} vips={vps}"
     )
     if len(pdfs) == 0:
         raise SystemExit("ERROR: no seed PDFs found")

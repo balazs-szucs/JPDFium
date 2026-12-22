@@ -73,6 +73,7 @@ option(JPDFIUM_BUILD_TESTS "Build native smoke tests (CTest)" ON)
 # libFuzzer harness for the bridge's untrusted-input boundary
 # (doc_open_bytes / render / text / save). Requires Clang.
 option(JPDFIUM_BUILD_FUZZERS "Build libFuzzer fuzz targets" OFF)
+option(JPDFIUM_BUILD_VIPS_FUZZER "Build standalone libvips libFuzzer target" OFF)
 
 # Platform detection
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1125,6 +1126,28 @@ if(JPDFIUM_BUILD_FUZZERS)
     endforeach()
 endif()
 
+if(JPDFIUM_BUILD_VIPS_FUZZER)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "JPDFIUM_BUILD_VIPS_FUZZER requires Clang (-fsanitize=fuzzer)")
+    endif()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(VIPS_FUZZ REQUIRED IMPORTED_TARGET vips)
+    set(JPDFIUM_VIPS_FUZZ_SANITIZE "${JPDFIUM_SANITIZE}")
+    if(NOT JPDFIUM_VIPS_FUZZ_SANITIZE)
+        set(JPDFIUM_VIPS_FUZZ_SANITIZE "address,undefined")
+    endif()
+    add_executable(jpdfium_vips_fuzz bridge/fuzz/jpdfium_vips_fuzz.cpp)
+    target_include_directories(jpdfium_vips_fuzz PRIVATE bridge/include bridge/fuzz)
+    target_link_libraries(jpdfium_vips_fuzz PRIVATE PkgConfig::VIPS_FUZZ)
+    target_compile_options(jpdfium_vips_fuzz PRIVATE
+                           -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
+                           -Wshadow -Wformat=2 -Wundef -Wnull-dereference
+                           -Wimplicit-fallthrough -Wold-style-cast -Wcast-qual -Werror
+                           -fsanitize=fuzzer,${JPDFIUM_VIPS_FUZZ_SANITIZE}
+                           -fno-omit-frame-pointer -g)
+    target_link_options(jpdfium_vips_fuzz PRIVATE
+                        -fsanitize=fuzzer,${JPDFIUM_VIPS_FUZZ_SANITIZE})
+endif()
 
 # Install target
 if(JPDFIUM_USE_PDFIUM)

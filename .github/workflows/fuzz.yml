@@ -476,3 +476,143 @@ jobs:
           name: vips-fuzz-corpus-${{ github.run_id }}
           path: jpdfium-vips/build/fuzz/corpus/
           if-no-files-found: ignore
+
+  # Native libFuzzer against an ASan/UBSan + fuzzer-no-link instrumented libvips
+  # built from the pinned version in native/vips-build.env.
+  vips-native-fuzz:
+    name: libvips native libFuzzer (ASan/UBSan, instrumented libvips)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ASAN_OPTIONS: symbolize=1:dedup_token_length=3:allocator_may_return_null=1:detect_leaks=0
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install native + codec deps
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y -o Acquire::Retries=5 --no-install-recommends \
+            build-essential cmake ninja-build meson pkg-config clang lld curl python3 \
+            libglib2.0-dev libexpat1-dev liborc-0.4-dev libexif-dev liblcms2-dev \
+            libjxl-dev libheif-dev libheif-plugin-dav1d libheif-plugin-libde265 libheif-plugin-aomenc \
+            libwebp-dev libpng-dev libjpeg-turbo8-dev libtiff-dev libopenjp2-7-dev \
+            libspng-dev libhwy-dev zlib1g-dev
+
+      - name: Build instrumented libvips
+        run: |
+          set -a
+          source native/vips-build.env
+          set +a
+          VIPS_TAG="${VIPS_VERSION:-v8.18.6}"
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          curl -fsSL --retry 3 --retry-delay 3 \
+            "https://github.com/libvips/libvips/archive/refs/tags/${VIPS_TAG}.tar.gz" \
+            -o "$WORK/vips.tar.gz"
+          tar -xzf "$WORK/vips.tar.gz" -C "$WORK"
+          SRC="$WORK/libvips-${VIPS_TAG#v}"
+          SAN_FLAGS="-fsanitize=address,undefined,fuzzer-no-link -fno-sanitize=function -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g -O1"
+          CC=clang CXX=clang++ CFLAGS="$SAN_FLAGS" CXXFLAGS="$SAN_FLAGS" \
+            LDFLAGS="-fsanitize=address,undefined" \
+            meson setup "$WORK/build" "$SRC" \
+              --prefix=/tmp/vips-fuzz --libdir=lib \
+              --buildtype=debugoptimized -Db_lundef=false \
+              -Dauto_features=disabled \
+              -Ddeprecated=false -Dexamples=false \
+              -Dmodules=disabled -Dintrospection=disabled -Dvapi=false \
+              -Dcplusplus=false -Dpdfium=disabled -Dmagick=disabled \
+              -Drsvg=disabled -Dopenexr=disabled -Draw=disabled \
+              -Dspng=enabled -Dhighway=enabled \
+              -Dheif=enabled -Djpeg-xl=enabled -Dopenjpeg=enabled \
+              -Dwebp=enabled -Dpng=enabled -Djpeg=enabled -Dtiff=enabled \
+              -Dexif=enabled -Dlcms=enabled -Dorc=enabled -Dzlib=enabled
+          ninja -C "$WORK/build" -j"$(nproc)" install
+
+      - name: Configure + build jpdfium_vips_fuzz
+        run: |
+          export PKG_CONFIG_PATH="/tmp/vips-fuzz/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          cmake -S native -B native/build-vips-fuzz -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DJPDFIUM_USE_PDFIUM=OFF \
+            -DJPDFIUM_BUILD_TESTS=OFF \
+            -DJPDFIUM_BUILD_FUZZERS=OFF \
+            -DJPDFIUM_BUILD_VIPS_FUZZER=ON \
+            -DJPDFIUM_SANITIZE=address,undefined \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build native/build-vips-fuzz --parallel --target jpdfium_vips_fuzz
+          test -x native/build-vips-fuzz/jpdfium_vips_fuzz
+
+      - name: Restore libvips corpus
+        uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca # v6.1.0
+        with:
+          path: native/build-vips-fuzz/vips-corpus
+          key: libfuzzer-vips-v1-${{ runner.os }}-${{ hashFiles('native/vips-build.env') }}-${{ github.run_id }}
+          restore-keys: |
+            libfuzzer-vips-v1-${{ runner.os }}-${{ hashFiles('native/vips-build.env') }}-
+            libfuzzer-vips-v1-${{ runner.os }}-
+
+      - name: Seed + smoke + fuzz libvips
+        env:
+          INPUT_DURATION: ${{ inputs.duration_secs }}
+        run: |
+          CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
+          export LD_LIBRARY_PATH="/tmp/vips-fuzz/lib:$CLANG_RUNTIME${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 native/bridge/fuzz/generate_seeds.py native/build-vips-fuzz
+          ART_DIR="native/build-vips-fuzz/artifacts/jpdfium_vips_fuzz"
+          mkdir -p "$ART_DIR"
+          native/build-vips-fuzz/jpdfium_vips_fuzz -runs=1 -timeout=60 -close_fd_mask=1 \
+            -artifact_prefix="${ART_DIR}/" -print_final_stats=1 \
+            native/build-vips-fuzz/vips-corpus
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            DURATION=180
+          else
+            DURATION="${INPUT_DURATION:-600}"
+          fi
+          native/build-vips-fuzz/jpdfium_vips_fuzz \
+            -fork=1 \
+            -max_total_time="$DURATION" \
+            -max_len=524288 \
+            -timeout=30 \
+            -report_slow_units=5 \
+            -ignore_ooms=0 \
+            -use_value_profile=1 \
+            -entropic_scale_per_exec_time=1 \
+            -close_fd_mask=1 \
+            -malloc_limit_mb=512 \
+            -rss_limit_mb=2048 \
+            -print_final_stats=1 \
+            -dict=native/bridge/fuzz/image_vips.dict \
+            -artifact_prefix="${ART_DIR}/" \
+            native/build-vips-fuzz/vips-corpus
+
+      - name: Minimize grown libvips corpus
+        if: github.event_name != 'pull_request' && success()
+        run: |
+          CLANG_RUNTIME="$(clang++ -print-runtime-dir)"
+          export LD_LIBRARY_PATH="/tmp/vips-fuzz/lib:$CLANG_RUNTIME${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          CDIR="native/build-vips-fuzz/vips-corpus"
+          MIN_DIR="${CDIR}.min"
+          rm -rf "$MIN_DIR"
+          mkdir -p "$MIN_DIR"
+          if native/build-vips-fuzz/jpdfium_vips_fuzz -merge=1 -close_fd_mask=1 -timeout=60 -ignore_timeouts=1 -rss_limit_mb=2048 "$MIN_DIR" "$CDIR"; then
+            rm -rf "$CDIR"
+            mv "$MIN_DIR" "$CDIR"
+          else
+            echo "::warning::corpus minimization skipped for jpdfium_vips_fuzz"
+            rm -rf "$MIN_DIR"
+          fi
+
+      - name: Upload libvips fuzz artifacts
+        if: failure() || hashFiles('native/build-vips-fuzz/artifacts/**/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vips-native-fuzz-artifacts-${{ github.run_id }}
+          retention-days: 30
+          path: native/build-vips-fuzz/artifacts/
+          if-no-files-found: warn
