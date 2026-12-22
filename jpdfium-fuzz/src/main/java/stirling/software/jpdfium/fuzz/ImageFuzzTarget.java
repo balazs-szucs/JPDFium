@@ -1,6 +1,7 @@
 package stirling.software.jpdfium.fuzz;
 
 import stirling.software.jpdfium.PdfImageIO;
+import stirling.software.jpdfium.model.ImageFormat;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -27,12 +28,25 @@ public final class ImageFuzzTarget {
             if (image == null) {
                 return;
             }
-            if (image.getWidth() > 512 || image.getHeight() > 512) {
+            int w = image.getWidth();
+            int h = image.getHeight();
+            if (w > 512 || h > 512) {
                 image.flush();
                 return;
             }
-            PdfImageIO.writeToBytes(image, "PNG");
+            byte[] png = PdfImageIO.writeToBytes(image, "PNG");
             image.flush();
+            if (png.length == 0 || !FuzzHash.hasImageMagic(ImageFormat.PNG, png)) {
+                throw new AssertionError("PNG encode produced invalid output");
+            }
+            BufferedImage reopened = PdfImageIO.read(png);
+            if (reopened == null || reopened.getWidth() != w || reopened.getHeight() != h) {
+                if (reopened != null) {
+                    reopened.flush();
+                }
+                throw new AssertionError("PNG round-trip dimension mismatch for " + w + "x" + h);
+            }
+            reopened.flush();
         } catch (IOException | IllegalArgumentException expected) {
             // Malformed image data and unsupported formats take this path.
         }

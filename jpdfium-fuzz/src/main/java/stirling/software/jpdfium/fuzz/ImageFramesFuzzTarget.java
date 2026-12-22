@@ -42,7 +42,20 @@ public final class ImageFramesFuzzTarget {
             }
 
             if (frames.size() > 1) {
-                PdfImageIO.writeMultiPageTiffToBytes(frames);
+                byte[] tiff = PdfImageIO.writeMultiPageTiffToBytes(frames);
+                List<BufferedImage> reopened = PdfImageIO.readAllFrames(tiff);
+                try {
+                    if (reopened == null || reopened.size() != frames.size()) {
+                        flush(frames);
+                        throw new AssertionError(
+                                "multi-page TIFF round-trip frame count mismatch: expected "
+                                        + frames.size()
+                                        + ", got "
+                                        + (reopened == null ? "null" : reopened.size()));
+                    }
+                } finally {
+                    flush(reopened);
+                }
             }
             BufferedImage combined = PdfImageIO.combineVertically(frames);
             if (combined != null) {
