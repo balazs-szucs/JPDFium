@@ -3,6 +3,8 @@ package stirling.software.jpdfium.vips;
 import app.photofox.vipsffm.VBlob;
 import app.photofox.vipsffm.VImage;
 import app.photofox.vipsffm.Vips;
+import app.photofox.vipsffm.VipsOption;
+import app.photofox.vipsffm.enums.VipsAccess;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
@@ -234,12 +236,22 @@ public final class VipsImageConverter {
      * resize allocation is needed.
      */
     public static byte[] thumbnail(PdfDocument doc, int pageIndex, int maxDimPx, VipsFormat format) {
-        PageSize size = doc.page(pageIndex).size();
-        int longer = (int) Math.max(size.width(), size.height());
-        int dpi = (int) Math.max(72.0, (double) Math.round(72.0 * maxDimPx / longer));
-        try (PdfPage page = doc.page(pageIndex);
-             RenderedPageView view = JpdfiumLib.renderPageView(page.nativeHandle(), dpi)) {
-            return VipsEncoder.encodeToBytes(view, VipsEncodeOptions.defaults(format));
+        if (maxDimPx <= 0) {
+            throw new IllegalArgumentException("maxDimPx must be > 0, got " + maxDimPx);
+        }
+        if (format == null) {
+            throw new IllegalArgumentException("format must not be null");
+        }
+        try (PdfPage page = doc.page(pageIndex)) {
+            PageSize size = page.size();
+            float longer = Math.max(size.width(), size.height());
+            if (!(longer > 0.0f) || !Float.isFinite(longer)) {
+                throw new IllegalArgumentException("Invalid page dimensions: " + size.width() + "x" + size.height());
+            }
+            int dpi = (int) Math.max(72.0, (double) Math.round(72.0 * maxDimPx / longer));
+            try (RenderedPageView view = JpdfiumLib.renderPageView(page.nativeHandle(), dpi)) {
+                return VipsEncoder.encodeToBytes(view, VipsEncodeOptions.defaults(format));
+            }
         }
     }
 
@@ -247,11 +259,27 @@ public final class VipsImageConverter {
      * Thumbnail an image file using libvips shrink-on-load (vips_thumbnail).
      */
     public static byte[] thumbnailImage(Path imagePath, int maxDimPx, VipsFormat format, int quality) {
+        if (imagePath == null) {
+            throw new IllegalArgumentException("imagePath must not be null");
+        }
+        if (maxDimPx <= 0) {
+            throw new IllegalArgumentException("maxDimPx must be > 0, got " + maxDimPx);
+        }
+        if (format == null) {
+            throw new IllegalArgumentException("format must not be null");
+        }
+        VipsEncodeOptions encodeOptions = VipsEncodeOptions.builder(format).quality(quality).build();
         VipsAvailability.require(format);
         byte[][] result = new byte[1][];
         Vips.run(arena -> {
-            VImage thumb = VImage.thumbnail(arena, imagePath.toAbsolutePath().toString(), maxDimPx);
-            result[0] = VipsEncoder.encodeToBlob(thumb, VipsEncodeOptions.builder(format).quality(quality).build()).getBytes();
+            String absPath = imagePath.toAbsolutePath().toString();
+            if (VipsDecoder.MAX_IMAGE_DIMENSION > 0 || VipsDecoder.MAX_IMAGE_PIXELS > 0) {
+                VImage probe = VImage.newFromFile(arena, absPath,
+                        VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
+                VipsDecoder.checkDimensions(probe);
+            }
+            VImage thumb = VImage.thumbnail(arena, absPath, maxDimPx);
+            result[0] = VipsEncoder.encodeToBlob(thumb, encodeOptions).getBytes();
         });
         return result[0];
     }
@@ -260,12 +288,27 @@ public final class VipsImageConverter {
      * Thumbnail image bytes using libvips shrink-on-load (vips_thumbnail).
      */
     public static byte[] thumbnailImage(byte[] imageBytes, int maxDimPx, VipsFormat format, int quality) {
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IllegalArgumentException("imageBytes must be non-empty");
+        }
+        if (maxDimPx <= 0) {
+            throw new IllegalArgumentException("maxDimPx must be > 0, got " + maxDimPx);
+        }
+        if (format == null) {
+            throw new IllegalArgumentException("format must not be null");
+        }
+        VipsEncodeOptions encodeOptions = VipsEncodeOptions.builder(format).quality(quality).build();
         VipsAvailability.require(format);
         byte[][] result = new byte[1][];
         Vips.run(arena -> {
+            if (VipsDecoder.MAX_IMAGE_DIMENSION > 0 || VipsDecoder.MAX_IMAGE_PIXELS > 0) {
+                VImage probe = VImage.newFromBytes(arena, imageBytes,
+                        VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
+                VipsDecoder.checkDimensions(probe);
+            }
             VBlob blob = VBlob.newFromBytes(arena, imageBytes);
             VImage thumb = VImage.thumbnailBuffer(arena, blob, maxDimPx);
-            result[0] = VipsEncoder.encodeToBlob(thumb, VipsEncodeOptions.builder(format).quality(quality).build()).getBytes();
+            result[0] = VipsEncoder.encodeToBlob(thumb, encodeOptions).getBytes();
         });
         return result[0];
     }

@@ -4,7 +4,9 @@ import app.photofox.vipsffm.VImage;
 import app.photofox.vipsffm.Vips;
 import app.photofox.vipsffm.VipsOption;
 import app.photofox.vipsffm.enums.VipsAccess;
+import app.photofox.vipsffm.enums.VipsBandFormat;
 import app.photofox.vipsffm.enums.VipsInterpretation;
+import app.photofox.vipsffm.jextract.VipsRaw;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -39,7 +41,7 @@ public final class VipsDecoder {
 
     private VipsDecoder() {}
 
-    private static void checkDimensions(VImage image) {
+    static void checkDimensions(VImage image) {
         int w = image.getWidth();
         int h = image.getHeight();
         if (w <= 0 || h <= 0) {
@@ -78,7 +80,7 @@ public final class VipsDecoder {
             if (interlaced != null && interlaced != 0) {
                 image = image.copyMemory();
             }
-            holder[0] = toRgbaFrame(image);
+            holder[0] = toRgbaFrame(arena, image);
         });
         return holder[0];
     }
@@ -103,7 +105,7 @@ public final class VipsDecoder {
             if (interlaced != null && interlaced != 0) {
                 image = image.copyMemory();
             }
-            holder[0] = toRgbaFrame(image);
+            holder[0] = toRgbaFrame(arena, image);
         });
         return holder[0];
     }
@@ -131,7 +133,7 @@ public final class VipsDecoder {
                 if (interlaced != null && interlaced != 0) {
                     probe = probe.copyMemory();
                 }
-                frames.add(toRgbaFrame(probe));
+                frames.add(toRgbaFrame(arena, probe));
             } else {
                 if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
                     throw new IllegalArgumentException("Frame count " + nPages
@@ -143,17 +145,17 @@ public final class VipsDecoder {
                             VipsOption.Int("page", i),
                             VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
                     checkDimensions(pageImg);
-                    totalPixels += (long) pageImg.getWidth() * pageImg.getHeight();
-                    if (MAX_AGGREGATE_PIXELS > 0 && totalPixels > MAX_AGGREGATE_PIXELS) {
-                        throw new IllegalArgumentException("Aggregate pixel count " + totalPixels
-                                + " exceeds jpdfium.image.max_aggregate_pixels="
-                                + MAX_AGGREGATE_PIXELS);
+                    long pagePixels = (long) pageImg.getWidth() * pageImg.getHeight();
+                    if (MAX_AGGREGATE_PIXELS > 0 && pagePixels > MAX_AGGREGATE_PIXELS - totalPixels) {
+                        throw new IllegalArgumentException("Aggregate pixel count exceeds"
+                                + " jpdfium.image.max_aggregate_pixels=" + MAX_AGGREGATE_PIXELS);
                     }
+                    totalPixels += pagePixels;
                     Integer interlaced = pageImg.getInt("interlaced");
                     if (interlaced != null && interlaced != 0) {
                         pageImg = pageImg.copyMemory();
                     }
-                    frames.add(toRgbaFrame(pageImg));
+                    frames.add(toRgbaFrame(arena, pageImg));
                 }
             }
         });
@@ -182,7 +184,7 @@ public final class VipsDecoder {
                 if (interlaced != null && interlaced != 0) {
                     probe = probe.copyMemory();
                 }
-                frames.add(toRgbaFrame(probe));
+                frames.add(toRgbaFrame(arena, probe));
             } else {
                 if (MAX_FRAMES > 0 && nPages > MAX_FRAMES) {
                     throw new IllegalArgumentException("Frame count " + nPages
@@ -194,17 +196,17 @@ public final class VipsDecoder {
                             VipsOption.Int("page", i),
                             VipsOption.Enum("access", VipsAccess.ACCESS_SEQUENTIAL));
                     checkDimensions(pageImg);
-                    totalPixels += (long) pageImg.getWidth() * pageImg.getHeight();
-                    if (MAX_AGGREGATE_PIXELS > 0 && totalPixels > MAX_AGGREGATE_PIXELS) {
-                        throw new IllegalArgumentException("Aggregate pixel count " + totalPixels
-                                + " exceeds jpdfium.image.max_aggregate_pixels="
-                                + MAX_AGGREGATE_PIXELS);
+                    long pagePixels = (long) pageImg.getWidth() * pageImg.getHeight();
+                    if (MAX_AGGREGATE_PIXELS > 0 && pagePixels > MAX_AGGREGATE_PIXELS - totalPixels) {
+                        throw new IllegalArgumentException("Aggregate pixel count exceeds"
+                                + " jpdfium.image.max_aggregate_pixels=" + MAX_AGGREGATE_PIXELS);
                     }
+                    totalPixels += pagePixels;
                     Integer interlaced = pageImg.getInt("interlaced");
                     if (interlaced != null && interlaced != 0) {
                         pageImg = pageImg.copyMemory();
                     }
-                    frames.add(toRgbaFrame(pageImg));
+                    frames.add(toRgbaFrame(arena, pageImg));
                 }
             }
         });
@@ -212,7 +214,7 @@ public final class VipsDecoder {
     }
 
     /** Validates bounds against decompression bombs and writes to the bridge RGBA buffer. */
-    private static byte[] toRgbaFrame(VImage image) {
+    private static byte[] toRgbaFrame(Arena arena, VImage image) {
         int w = image.getWidth();
         int h = image.getHeight();
         if (w <= 0 || h <= 0) {
@@ -227,19 +229,46 @@ public final class VipsDecoder {
                     + " exceed jpdfium.image.max_pixels=" + MAX_IMAGE_PIXELS);
         }
         VImage srgb = image.colourspace(VipsInterpretation.INTERPRETATION_sRGB);
-        if (!srgb.hasAlpha()) {
+        if (VipsRaw.vips_image_get_format(srgb.getUnsafeStructAddress())
+                != VipsBandFormat.FORMAT_UCHAR.getRawValue()) {
+            srgb = srgb.cast(VipsBandFormat.FORMAT_UCHAR);
+        }
+        int bands = VipsRaw.vips_image_get_bands(srgb.getUnsafeStructAddress());
+        if (bands <= 0) {
+            throw new IllegalArgumentException("Invalid band count after sRGB conversion: " + bands);
+        }
+        if (bands > 4) {
+            int keep = srgb.hasAlpha() ? 4 : 3;
+            srgb = srgb.extractBand(0, VipsOption.Int("n", keep));
+            bands = keep;
+        } else if (bands == 1 || bands == 2) {
+            VImage gray = srgb.extractBand(0);
+            VImage rgb = VImage.bandjoin(arena, List.of(gray, gray, gray));
+            srgb = bands == 2 ? VImage.bandjoin(arena, List.of(rgb, srgb.extractBand(1))) : rgb;
+            bands = VipsRaw.vips_image_get_bands(srgb.getUnsafeStructAddress());
+        }
+        if (bands == 3) {
             srgb = srgb.bandjoinConst(List.of(255.0));
+            bands = VipsRaw.vips_image_get_bands(srgb.getUnsafeStructAddress());
+        }
+        if (bands != 4
+                || VipsRaw.vips_image_get_format(srgb.getUnsafeStructAddress())
+                        != VipsBandFormat.FORMAT_UCHAR.getRawValue()) {
+            throw new IllegalStateException("Expected 4-band uchar RGBA image, got bands=" + bands);
         }
         long pixelBytes = (long) w * h * 4L;
         if (pixelBytes > Integer.MAX_VALUE - 8L) {
             throw new IllegalStateException("Image too large to embed: " + w + "x" + h);
         }
         MemorySegment pixels = srgb.writeToMemory();
-        long n = Math.min(pixelBytes, pixels.byteSize());
-        byte[] rgba = new byte[8 + (int) n];
+        if (pixels.byteSize() != pixelBytes) {
+            throw new IllegalStateException(
+                    "Decoded RGBA byte count mismatch: expected " + pixelBytes + ", got " + pixels.byteSize());
+        }
+        byte[] rgba = new byte[8 + (int) pixelBytes];
         writeLeInt32(rgba, 0, w);
         writeLeInt32(rgba, 4, h);
-        MemorySegment.copy(pixels, 0L, MemorySegment.ofArray(rgba), 8L, n);
+        MemorySegment.copy(pixels, 0L, MemorySegment.ofArray(rgba), 8L, pixelBytes);
         return rgba;
     }
 

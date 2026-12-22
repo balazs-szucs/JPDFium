@@ -60,6 +60,8 @@ public final class VipsEncoder {
     private VipsEncoder() {}
 
     public static byte[] encodeToBytes(RenderedPageView view, VipsEncodeOptions opts) {
+        if (view == null) throw new IllegalArgumentException("view must not be null");
+        if (opts == null) throw new IllegalArgumentException("opts must not be null");
         VipsAvailability.require(opts.format());
         byte[][] result = new byte[1][];
         Vips.run(arena -> {
@@ -120,11 +122,12 @@ public final class VipsEncoder {
         }
         int bands = layout.bands;
         long pageBytes = (long) width * height * bands;
-        long totalBytes = pageBytes * images.size();
-        if (pageBytes > Integer.MAX_VALUE || totalBytes > Integer.MAX_VALUE) {
+        if (pageBytes <= 0 || pageBytes > Integer.MAX_VALUE
+                || images.size() > Integer.MAX_VALUE / pageBytes) {
             throw new IllegalArgumentException("Multi-page TIFF is too large: " + width + "x" + height
                     + " x " + images.size() + " pages");
         }
+        long totalBytes = pageBytes * images.size();
         int pageBytesInt = (int) pageBytes;
         TiffLayout selected = layout;
         IOException[] writeFailure = new IOException[1];
@@ -229,6 +232,9 @@ public final class VipsEncoder {
 
     public static void encodeToFile(RenderedPageView view, Path output, VipsEncodeOptions opts)
             throws IOException {
+        if (view == null) throw new IllegalArgumentException("view must not be null");
+        if (output == null) throw new IllegalArgumentException("output must not be null");
+        if (opts == null) throw new IllegalArgumentException("opts must not be null");
         VipsAvailability.require(opts.format());
         Vips.run(arena -> {
             VImage image = wrapView(arena, view);
