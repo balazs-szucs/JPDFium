@@ -444,20 +444,24 @@ jobs:
         run: |
           sudo apt-get update -o Acquire::Retries=5
           sudo apt-get install -y -o Acquire::Retries=5 --no-install-recommends \
-            libvips-dev libvips42 libheif-dev libwebp-dev
+            libvips-dev libvips42 libheif-dev libwebp-dev \
+            libjxl-dev libopenjp2-7-dev \
+            libheif-plugin-dav1d libheif-plugin-libde265 libheif-plugin-aomenc
 
-      - name: Run Jazzer target
+      - name: Run Jazzer targets
         env:
           INPUT_DURATION: ${{ inputs.duration_secs }}
           JPDFIUM_REQUIRE_VIPS: "true"
         run: |
+          SEED=()
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             DURATION=120s
+            SEED=(-Pjpdfium.fuzz.seed=1)
           else
             DURATION="${INPUT_DURATION:-1800}s"
           fi
-          ./gradlew :jpdfium-vips:fuzzVips \
-            -Pjpdfium.fuzz.duration="$DURATION" --no-daemon --stacktrace
+          ./gradlew :jpdfium-vips:fuzzVips :jpdfium-vips:fuzzVipsEncode :jpdfium-vips:fuzzVipsBundle \
+            -Pjpdfium.fuzz.duration="$DURATION" "${SEED[@]}" --no-daemon --stacktrace
 
       - name: Upload crash artifacts
         if: failure() || hashFiles('jpdfium-vips/build/fuzz/artifacts/*') != ''
