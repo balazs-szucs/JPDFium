@@ -157,14 +157,15 @@ static void markRedactionIncomplete(PageWrapper* pw, const std::vector<TextMatch
     markRedactionIncomplete(pw, areas);
 }
 
-static void maxStructMcid(FPDF_STRUCTELEMENT el, int depth, int& maxMcid) {
-    if (!el || depth > 512) return;
+static void maxStructMcid(FPDF_STRUCTELEMENT el, int depth, int& maxMcid,
+                          std::unordered_set<FPDF_STRUCTELEMENT>& visited) {
+    if (!el || depth > 512 || !visited.insert(el).second) return;
     const int ids = FPDF_StructElement_GetMarkedContentIdCount(el);
     for (int i = 0; i < ids; ++i)
         maxMcid = std::max(maxMcid, FPDF_StructElement_GetMarkedContentIdAtIndex(el, i));
     const int kids = FPDF_StructElement_CountChildren(el);
     for (int i = 0; i < kids; ++i)
-        maxStructMcid(FPDF_StructElement_GetChildAtIndex(el, i), depth + 1, maxMcid);
+        maxStructMcid(FPDF_StructElement_GetChildAtIndex(el, i), depth + 1, maxMcid, visited);
 }
 
 CoverAnchors snapshotCoverAnchors(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPAGE tp,
@@ -184,10 +185,19 @@ CoverAnchors snapshotCoverAnchors(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_TEXTPA
     anchors.pageObjNum = EPDFDoc_GetPageObjectNumberByIndex(doc, pageIndex);
     if (!anchors.pageObjNum) return anchors;
     if (FPDF_STRUCTTREE tree = FPDF_StructTree_GetForPage(page)) {
+        struct StructTreeOwner {
+            FPDF_STRUCTTREE t;
+            explicit StructTreeOwner(FPDF_STRUCTTREE p) noexcept : t(p) {}
+            ~StructTreeOwner() noexcept {
+                if (t) FPDF_StructTree_Close(t);
+            }
+            StructTreeOwner(const StructTreeOwner&) = delete;
+            StructTreeOwner& operator=(const StructTreeOwner&) = delete;
+        } treeOwner(tree);
+        std::unordered_set<FPDF_STRUCTELEMENT> visited;
         const int roots = FPDF_StructTree_CountChildren(tree);
         for (int i = 0; i < roots; ++i)
-            maxStructMcid(FPDF_StructTree_GetChildAtIndex(tree, i), 0, maxMcid);
-        FPDF_StructTree_Close(tree);
+            maxStructMcid(FPDF_StructTree_GetChildAtIndex(tree, i), 0, maxMcid, visited);
     }
     int& next = core->nextCoverMcid[anchors.pageObjNum];
     next = std::max(next, maxMcid == std::numeric_limits<int>::max() ? maxMcid : maxMcid + 1);
@@ -275,9 +285,59 @@ namespace {
 // redact entry points above that definition can fail closed on trap pages.
 bool pageAllowsGenerateContent(PageWrapper* pw);
 
+struct TextPageOwner {
+    FPDF_TEXTPAGE tp = nullptr;
+    explicit TextPageOwner(FPDF_TEXTPAGE p = nullptr) noexcept : tp(p) {}
+    ~TextPageOwner() noexcept {
+        if (tp) FPDFText_ClosePage(tp);
+    }
+    TextPageOwner(const TextPageOwner&) = delete;
+    TextPageOwner& operator=(const TextPageOwner&) = delete;
+    FPDF_TEXTPAGE get() const noexcept {
+        return tp;
+    }
+    explicit operator bool() const noexcept {
+        return tp != nullptr;
+    }
+    void reset(FPDF_TEXTPAGE p = nullptr) noexcept {
+        if (tp) FPDFText_ClosePage(tp);
+        tp = p;
+    }
+};
+
+struct AnnotOwner {
+    FPDF_ANNOTATION annot = nullptr;
+    explicit AnnotOwner(FPDF_ANNOTATION a = nullptr) noexcept : annot(a) {}
+    AnnotOwner(AnnotOwner&& other) noexcept : annot(other.annot) {
+        other.annot = nullptr;
+    }
+    AnnotOwner& operator=(AnnotOwner&& other) noexcept {
+        if (this != &other) {
+            reset();
+            annot = other.annot;
+            other.annot = nullptr;
+        }
+        return *this;
+    }
+    ~AnnotOwner() noexcept {
+        reset();
+    }
+    AnnotOwner(const AnnotOwner&) = delete;
+    AnnotOwner& operator=(const AnnotOwner&) = delete;
+    FPDF_ANNOTATION get() const noexcept {
+        return annot;
+    }
+    void reset() noexcept {
+        if (annot) {
+            FPDFPage_CloseAnnot(annot);
+            annot = nullptr;
+        }
+    }
+};
+
 // A REDACT annotation a commit applies, with the area it covers.
 struct CommitMark {
-    FPDF_ANNOTATION annot = nullptr;
+    AnnotOwner annot;
     RedactArea area;
 };
 }  // namespace
@@ -438,10 +498,10 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         // text page cannot be built there is no way to verify what survived:
         // a geometric bbox fallback for text is the banned degrade path, so
         // this is a loud unverifiable error instead.
-        FPDF_TEXTPAGE tp = FPDFText_LoadPage(pw->page);
+        TextPageOwner tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
 
-        int charCount = FPDFText_CountChars(tp);
+        int charCount = FPDFText_CountChars(tp.get());
 
         // One match per region: its bbox IS the region rect (so the
         // painted cover matches the requested area exactly), plus
@@ -453,7 +513,7 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         tm.bboxT = y + h;
         for (int ci = 0; ci < charCount; ++ci) {
             double l, r, b, t;
-            if (!FPDFText_GetCharBox(tp, ci, &l, &r, &b, &t)) continue;
+            if (!FPDFText_GetCharBox(tp.get(), ci, &l, &r, &b, &t)) continue;
             if (charInRect(l, b, r, t, x, y, x + w, y + h)) {
                 tm.charIndices.push_back(ci);
             }
@@ -464,9 +524,9 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         std::vector<FPDF_PAGEOBJECT> paintedCovers;
         bool refusedUnmodified = false;
         int32_t rc =
-            objectFissionRedact(pw->doc, pw->page, tp, matches, argb, pw->core, pw->pageIndex,
+            objectFissionRedact(pw->doc, pw->page, tp.get(), matches, argb, pw->core, pw->pageIndex,
                                 &paintedCovers, nullptr, false, &refusedUnmodified);
-        FPDFText_ClosePage(tp);
+        tp.reset();
         if (rc != JPDFIUM_OK) {
             // objectFissionRedact mutates the page before it audits, so a
             // half-finished region redaction has already destroyed content. A
@@ -480,7 +540,7 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         // Audit 1 (text): reload the text page and confirm no glyph box
         // still intersects the redaction region. An audit that cannot even
         // run is a loud unverifiable error - never a silent pass.
-        FPDF_TEXTPAGE audit = FPDFText_LoadPage(pw->page);
+        TextPageOwner audit(FPDFText_LoadPage(pw->page));
         if (!audit) return JPDFIUM_ERR_REDACT_UNVERIFIABLE;
         std::vector<FS_RECTF> regions;
         FS_RECTF r;
@@ -491,16 +551,16 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         regions.push_back(r);
 
         bool remaining = false;
-        int n = FPDFText_CountChars(audit);
+        int n = FPDFText_CountChars(audit.get());
         for (int ci = 0; ci < n; ++ci) {
             double l, r2, b, t;
-            if (!FPDFText_GetCharBox(audit, ci, &l, &r2, &b, &t)) continue;
+            if (!FPDFText_GetCharBox(audit.get(), ci, &l, &r2, &b, &t)) continue;
             if (charInRect(l, b, r2, t, x, y, x + w, y + h)) {
                 remaining = true;
                 break;
             }
         }
-        FPDFText_ClosePage(audit);
+        audit.reset();
         if (remaining) {
             // The fission engine already removed content in this region while
             // glyphs that must be gone are still extractable, so record the page
@@ -928,8 +988,10 @@ std::optional<std::vector<bool>> pageLeafPages(FPDF_DOCUMENT doc) {
         QPDFObjectHandle pages = root.isDictionary() ? root.getKey("/Pages") : QPDFObjectHandle();
         std::function<void(QPDFObjectHandle, int)> walk = [&](QPDFObjectHandle node, int depth) {
             if (depth > 1024 || !node.isDictionary()) return;
-            const std::string id = node.getObjGen().unparse();
-            if (!id.empty() && !visited.insert(id).second) return;
+            if (node.isIndirect()) {
+                const std::string id = node.getObjGen().unparse();
+                if (!visited.insert(id).second) return;
+            }
             const std::string type = node.hasKey("/Type") && node.getKey("/Type").isName()
                                          ? node.getKey("/Type").getName()
                                          : "";
@@ -1666,27 +1728,25 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         std::vector<int> redactIndices;
 
         for (int i = 0; i < total; ++i) {
-            FPDF_ANNOTATION a = FPDFPage_GetAnnot(pw->page, i);
-            if (!a) continue;
-            if (FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_REDACT) {
+            AnnotOwner a(FPDFPage_GetAnnot(pw->page, i));
+            if (!a.get()) continue;
+            if (FPDFAnnot_GetSubtype(a.get()) == FPDF_ANNOT_REDACT) {
                 FS_RECTF rect;
-                if (FPDFAnnot_GetRect(a, &rect)) {
+                if (FPDFAnnot_GetRect(a.get(), &rect)) {
                     CommitMark item;
-                    item.annot = a;
+                    item.annot = std::move(a);
                     item.area.rect = rect;
-                    size_t qc = FPDFAnnot_CountAttachmentPoints(a);
+                    size_t qc = FPDFAnnot_CountAttachmentPoints(item.annot.get());
                     for (size_t qi = 0; qi < qc; ++qi) {
                         FS_QUADPOINTSF qp;
-                        if (FPDFAnnot_GetAttachmentPoints(a, qi, &qp)) {
+                        if (FPDFAnnot_GetAttachmentPoints(item.annot.get(), qi, &qp)) {
                             item.area.quads.push_back(qp);
                         }
                     }
                     redactAnnots.push_back(std::move(item));
                     redactIndices.push_back(i);
-                    continue;
                 }
             }
-            FPDFPage_CloseAnnot(a);
         }
 
         if (commitCount) *commitCount = static_cast<int32_t>(redactAnnots.size());
@@ -1715,10 +1775,9 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         }
 
         CoverAnchors anchors;
-        if (FPDF_TEXTPAGE before = FPDFText_LoadPage(pw->page)) {
-            anchors =
-                snapshotCoverAnchors(pw->doc, pw->page, before, pw->pageIndex, pw->core.get());
-            FPDFText_ClosePage(before);
+        if (TextPageOwner before(FPDFText_LoadPage(pw->page)); before) {
+            anchors = snapshotCoverAnchors(pw->doc, pw->page, before.get(), pw->pageIndex,
+                                           pw->core.get());
         }
         bool epdfOk = true;
         std::vector<FPDF_ANNOTATION> marks;
@@ -1726,8 +1785,8 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         for (auto& item : redactAnnots) {
             // Drop Acrobat's pre-baked /RO overlay: EmbedPDF ignores its /Matrix and
             // repaints it near the origin, while JPDFium draws its own cover below.
-            EPDFAnnot_RemoveKey(item.annot, "RO");
-            marks.push_back(item.annot);
+            EPDFAnnot_RemoveKey(item.annot.get(), "RO");
+            marks.push_back(item.annot.get());
         }
         for (size_t start = 0; start < marks.size(); start += kRedactApplyChunk) {
             const int n = static_cast<int>(std::min(kRedactApplyChunk, marks.size() - start));
@@ -1737,7 +1796,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
                 break;
             }
         }
-        for (FPDF_ANNOTATION mark : marks) FPDFPage_CloseAnnot(mark);
+        for (auto& item : redactAnnots) item.annot.reset();
         if (epdfOk) {
             for (const RedactArea& area : redactAreas)
                 paintCover(pw->page, area, argb, anchors, pw->core.get());
@@ -1863,6 +1922,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
 // redaction; use jpdfium_doc_save / jpdfium_doc_save_bytes (full save,
 // which drops orphaned revisions) instead.
 int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) noexcept {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     // A redaction that stopped half-way is not savable at all (see
@@ -1900,7 +1960,7 @@ int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) 
     size_t sz = bw.buf.size();
     uint8_t* out = static_cast<uint8_t*>(malloc(sz ? sz : 1));
     if (!out) return JPDFIUM_ERR_NATIVE;
-    memcpy(out, bw.buf.data(), sz);
+    if (sz) memcpy(out, bw.buf.data(), sz);
     *data = out;
     *len = static_cast<int64_t>(sz);
     return JPDFIUM_OK;

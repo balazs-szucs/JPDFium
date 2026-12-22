@@ -433,8 +433,9 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
     for (int i = 0; i < size.getArrayNItems(); ++i) {
         if (!size.getArrayItem(i).isInteger() || size.getArrayItem(i).getIntValue() < 1)
             return false;
-        samples *= size.getArrayItem(i).getIntValue();
-        if (samples > (1 << 22)) return false;
+        const int64_t dim = size.getArrayItem(i).getIntValue();
+        if (dim > (1 << 22) / samples) return false;
+        samples *= dim;
     }
     double decode[6];
     QPDFObjectHandle decode_obj = dict.getKey("/Decode");
@@ -444,6 +445,7 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
                                    : range.getArrayItem(i);
         if (!src.isNumber()) return false;
         decode[i] = src.getNumericValue();
+        if (!std::isfinite(decode[i])) return false;
     }
     std::shared_ptr<Buffer> data = fn.getStreamData(qpdf_dl_all);
     const size_t bytes_per = bits / 8;
@@ -465,6 +467,7 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
         ColourSpaceInfo cs = base;
         cs.kind = kind;
         std::vector<double> cmyk = ConvertComponents(cs, in, false);
+        if (cmyk.size() != 4) return false;
         for (double v : cmyk) out.push_back(static_cast<char>(std::lround(Clamp01(v) * 255.0)));
     }
     QPDFObjectHandle unit = QPDFObjectHandle::newArray();
@@ -856,9 +859,14 @@ void ColourFilter::FlushInline() {
                 tmp.getDict().replaceKey("/DecodeParms", dict.getKey("/DecodeParms"));
             }
             std::shared_ptr<Buffer> decoded = tmp.getStreamData(qpdf_dl_all);
-            const int w = dict.getKey("/Width").getIntValueAsInt();
-            const int h = dict.getKey("/Height").getIntValueAsInt();
-            if (decoded && w > 0 && h > 0 &&
+            const QPDFObjectHandle wObj = dict.getKey("/Width");
+            const QPDFObjectHandle hObj = dict.getKey("/Height");
+            const bool validDims = wObj.isInteger() && hObj.isInteger();
+            const int w = validDims ? wObj.getIntValueAsInt() : 0;
+            const int h = validDims ? hObj.getIntValueAsInt() : 0;
+            constexpr uint64_t kMaxInlinePixels = uint64_t{16} * uint64_t{1024} * uint64_t{1024};
+            if (decoded && validDims && w > 0 && h > 0 &&
+                static_cast<uint64_t>(w) * static_cast<uint64_t>(h) <= kMaxInlinePixels &&
                 decoded->getSize() >= static_cast<size_t>(w) * static_cast<size_t>(h) * 3) {
                 const uint8_t* p = decoded->getBuffer();
                 std::string hex;
@@ -1324,6 +1332,7 @@ void Converter::ProcessResources(Resources& res, int depth) {
                 if (!proc.isStream()) continue;
                 if (proc.isIndirect() && !done_streams_.insert(proc.getObjGen()).second) continue;
                 std::shared_ptr<Buffer> data = proc.getStreamData(qpdf_dl_all);
+                if (!data) continue;
                 std::string content(reinterpret_cast<const char*>(data->getBuffer()),
                                     data->getSize());
                 bool changed = false;
@@ -1351,11 +1360,21 @@ void Converter::ProcessResources(Resources& res, int depth) {
                     (gcs.kind == Kind::Rgb || gcs.kind == Kind::Lab)) {
                     std::vector<double> v;
                     v.reserve(3);
-                    for (int i = 0; i < 3; ++i) v.push_back(bc.getArrayItem(i).getNumericValue());
-                    std::vector<double> c = ConvertComponents(gcs, v, false);
-                    QPDFObjectHandle arr = QPDFObjectHandle::newArray();
-                    for (double x : c) arr.appendItem(QPDFObjectHandle::newReal(x, 4));
-                    smask.replaceKey("/BC", arr);
+                    bool allNums = true;
+                    for (int i = 0; i < 3; ++i) {
+                        const QPDFObjectHandle item = bc.getArrayItem(i);
+                        if (!item.isNumber()) {
+                            allNums = false;
+                            break;
+                        }
+                        v.push_back(item.getNumericValue());
+                    }
+                    if (allNums) {
+                        std::vector<double> c = ConvertComponents(gcs, v, false);
+                        QPDFObjectHandle arr = QPDFObjectHandle::newArray();
+                        for (double x : c) arr.appendItem(QPDFObjectHandle::newReal(x, 4));
+                        smask.replaceKey("/BC", arr);
+                    }
                 }
                 ProcessContentHolder(group, res.dict, depth + 1);
             }
@@ -1377,6 +1396,7 @@ void Converter::ProcessContentHolder(QPDFObjectHandle stream, const QPDFObjectHa
     } catch (std::exception&) {
         return;
     }
+    if (!data) return;
     std::string content(reinterpret_cast<const char*>(data->getBuffer()), data->getSize());
     bool changed = false;
     bool sets_font = true;
@@ -1410,7 +1430,9 @@ void Converter::Run() {
         QPDFObjectHandle annots = dict.getKey("/Annots");
         if (annots.isArray()) {
             for (int i = 0; i < annots.getArrayNItems(); ++i) {
-                QPDFObjectHandle ap = annots.getArrayItem(i).getKey("/AP");
+                QPDFObjectHandle annot = annots.getArrayItem(i);
+                if (!annot.isDictionary()) continue;
+                QPDFObjectHandle ap = annot.getKey("/AP");
                 if (!ap.isDictionary()) continue;
                 for (const std::string& which : ap.getKeys()) {
                     QPDFObjectHandle entry = ap.getKey(which);

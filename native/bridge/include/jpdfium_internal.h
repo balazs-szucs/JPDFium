@@ -590,6 +590,7 @@ inline DocWrapper* decodeDoc(int64_t h) {
 // freed PDFium state. jpdfium_page_close still deletes the wrapper, so the
 // stale check must not be duplicated there.
 inline PageWrapper* decodePage(int64_t h) {
+    if (h <= 0) return nullptr;
     PageWrapper* pw = reinterpret_cast<PageWrapper*>(static_cast<uintptr_t>(h));
     return pageAlive(pw) ? pw : nullptr;
 }

@@ -277,6 +277,59 @@ void runBoundaryChecks() {
     CHECK(jpdfium_doc_page_count(0, nullptr) != JPDFIUM_OK, "doc_page_count null args");
 }
 
+void runRawRgbaGuardChecks() {
+    int64_t doc = 0;
+    CHECK(jpdfium_doc_open_bytes(reinterpret_cast<const uint8_t*>(kMinimalPdf),
+                                 static_cast<int64_t>(sizeof(kMinimalPdf) - 1), &doc) == JPDFIUM_OK,
+          "raw rgba open doc");
+    if (!doc) return;
+
+    // 1x1 RGBA payload: little-endian width=1, height=1, plus 4 pixel bytes.
+    const uint8_t rgba1x1[12] = {1, 0, 0, 0, 1, 0, 0, 0, 255, 0, 0, 255};
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), 100.0f, 100.0f, 0.0f, 0, 3,
+                                     -1) == JPDFIUM_OK,
+          "raw rgba 1x1 valid");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, 11, 100.0f, 100.0f, 0.0f, 0, 3, -1) ==
+              JPDFIUM_ERR_INVALID,
+          "raw rgba truncated 11 bytes");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), 100.0f, 100.0f, NAN, 0, 3,
+                                     -1) == JPDFIUM_ERR_INVALID,
+          "raw rgba NaN margin");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), NAN, 100.0f, 0.0f, 0, 3, -1) ==
+              JPDFIUM_ERR_INVALID,
+          "raw rgba NaN page width");
+    CHECK(jpdfium_doc_add_image_page(doc, rgba1x1, sizeof(rgba1x1), 100.0f, NAN, 0.0f, 0, 3, -1) ==
+              JPDFIUM_ERR_INVALID,
+          "raw rgba NaN page height");
+
+    jpdfium_doc_close(doc);
+}
+
+void runFlashTextBudgetChecks() {
+    constexpr size_t kMaxBytes = size_t{64} * size_t{1024} * size_t{1024};
+    // "[" + {"start":0,"end":1,"keyword":"a","label":"<L>"} + "]" = 46 + L
+    constexpr size_t kExactLabelLen = kMaxBytes - 46u;
+    int64_t ft = 0;
+    CHECK(jpdfium_flashtext_create(&ft) == JPDFIUM_OK && ft != 0, "flashtext create");
+    if (!ft) return;
+    std::string exactLabel(kExactLabelLen, 'x');
+    CHECK(jpdfium_flashtext_add_keyword(ft, "a", exactLabel.c_str()) == JPDFIUM_OK,
+          "flashtext add exact label");
+    char* out = nullptr;
+    CHECK(jpdfium_flashtext_find(ft, "a", &out) == JPDFIUM_OK && out != nullptr &&
+              std::strlen(out) == kMaxBytes,
+          "flashtext exact 64 MiB allowed");
+    jpdfium_free_string(out);
+
+    std::string overLabel(kExactLabelLen + 1u, 'x');
+    CHECK(jpdfium_flashtext_add_keyword(ft, "a", overLabel.c_str()) == JPDFIUM_OK,
+          "flashtext add over label");
+    char* overOut = nullptr;
+    CHECK(jpdfium_flashtext_find(ft, "a", &overOut) == JPDFIUM_ERR_TOO_LARGE && overOut == nullptr,
+          "flashtext 64 MiB + 1 rejected");
+    jpdfium_flashtext_free(ft);
+}
+
 }  // namespace
 
 int main() {
@@ -287,6 +340,8 @@ int main() {
     if (isRealBridge()) {
         std::puts("native_smoke: real bridge detected, running boundary checks too");
         runBoundaryChecks();
+        runRawRgbaGuardChecks();
+        runFlashTextBudgetChecks();
     } else {
         std::puts("native_smoke: stub bridge detected");
     }
