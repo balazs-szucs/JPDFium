@@ -127,6 +127,18 @@ publishing workflows, not library releases, so they are not listed here.
   return a page's characters in a packed binary layout. `PdfTextExtractor` uses it
   when the native bundle exports it, instead of formatting and parsing JSON, which
   was most of the cost of text extraction.
+- `PdfiumRuntime.GuardLatencyStats`, `PdfiumRuntime.latencyStats()`, and
+  `PdfiumRuntime.drainLatencyStats()` expose zero-allocation 156-bucket log2
+  histograms (4 sub-buckets per octave, max 25 percent error), window-resettable
+  max values, and p50, p95, p99, and p99.9 estimates for domain wait and hold
+  times when `-Djpdfium.nativeGuard.telemetry=true` is enabled.
+- `:jpdfium:jmh` accepts `-Pjmh.mode=sample` (or `avgt`, `thrpt`, `ss`, `all`)
+  so benchmarks can report tail latency percentiles alongside means, and
+  `PdfProcessPool.Builder.size(int)` documents explicit sizing in containers.
+- `ArchitectureTest` enforces ArchUnit rules keeping raw `JpdfiumH` access
+  (outside the three pre-existing callers) and `Arena.ofAuto()`/`Arena.global()`
+  calls inside `panama`, and keeping `exception` free of `panama`, `doc`, and
+  `redact` dependencies.
 
 ### Changed
 

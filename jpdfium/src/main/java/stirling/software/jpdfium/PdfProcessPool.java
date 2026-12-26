@@ -449,7 +449,13 @@ public final class PdfProcessPool implements AutoCloseable {
             }
         }
 
-        /** Number of worker processes to keep warm. Defaults to the CPU count. */
+        /**
+         * Number of worker processes to keep warm. Defaults to {@code availableProcessors()}.
+         * Each worker is a full JVM with its own PDFium instance, and on x86 hosts or
+         * containers without CPU limits {@code availableProcessors()} counts hyperthreads
+         * or host cores. Set this explicitly in containerized deployments to bound memory
+         * and avoid CFS throttling.
+         */
         public Builder size(int size) {
             if (size < 1) {
                 throw new IllegalArgumentException("size must be >= 1");

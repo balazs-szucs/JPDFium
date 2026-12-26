@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.atomic.AtomicReference;
@@ -63,6 +64,8 @@ public final class PdfiumRuntime {
     private static final LongAdder ACQUISITIONS = new LongAdder();
     private static final LongAdder WAIT_NANOS = new LongAdder();
     private static final LongAdder HOLD_NANOS = new LongAdder();
+    private static final LatencyHistogram WAIT_HISTOGRAM = new LatencyHistogram();
+    private static final LatencyHistogram HOLD_HISTOGRAM = new LatencyHistogram();
     private static final ThreadLocal<long[]> HOLD_START = ThreadLocal.withInitial(() -> new long[1]);
 
     /** Names the domain holder on stuck shutdown hooks when enabled. Off by default. */
@@ -510,6 +513,240 @@ public final class PdfiumRuntime {
     }
 
     /**
+     * Snapshot of domain serialization latency, including tail percentiles and
+     * fixed-size log2 histograms with 4 linear sub-buckets per octave (at most
+     * 25 percent quantization error). Buckets 0..7 map exact single-nanosecond
+     * values; higher octaves span {@code [2^e, 2^(e+1) - 1]} in 4 quarters up
+     * to {@code 2^40 - 1} nanoseconds (~18.3 minutes), clamping larger samples.
+     *
+     * @param acquisitions cumulative domain admissions
+     * @param waitNanos cumulative wait time in nanoseconds
+     * @param holdNanos cumulative hold time in nanoseconds
+     * @param maxWaitNanos largest observed wait in nanoseconds
+     * @param maxHoldNanos largest observed hold in nanoseconds
+     * @param waitP50Nanos estimated 50th percentile wait in nanoseconds
+     * @param waitP95Nanos estimated 95th percentile wait in nanoseconds
+     * @param waitP99Nanos estimated 99th percentile wait in nanoseconds
+     * @param waitP999Nanos estimated 99.9th percentile wait in nanoseconds
+     * @param holdP50Nanos estimated 50th percentile hold in nanoseconds
+     * @param holdP95Nanos estimated 95th percentile hold in nanoseconds
+     * @param holdP99Nanos estimated 99th percentile hold in nanoseconds
+     * @param holdP999Nanos estimated 99.9th percentile hold in nanoseconds
+     * @param waitBuckets defensive copy of the 156 wait bucket counts
+     * @param holdBuckets defensive copy of the 156 hold bucket counts
+     */
+    public record GuardLatencyStats(
+            long acquisitions,
+            long waitNanos,
+            long holdNanos,
+            long maxWaitNanos,
+            long maxHoldNanos,
+            long waitP50Nanos,
+            long waitP95Nanos,
+            long waitP99Nanos,
+            long waitP999Nanos,
+            long holdP50Nanos,
+            long holdP95Nanos,
+            long holdP99Nanos,
+            long holdP999Nanos,
+            long[] waitBuckets,
+            long[] holdBuckets) {
+
+        /** Copies bucket snapshots so callers cannot mutate runtime state. */
+        public GuardLatencyStats {
+            waitBuckets = waitBuckets.clone();
+            holdBuckets = holdBuckets.clone();
+        }
+
+        @Override
+        public long[] waitBuckets() {
+            return waitBuckets.clone();
+        }
+
+        @Override
+        public long[] holdBuckets() {
+            return holdBuckets.clone();
+        }
+    }
+
+    /** Current cumulative latency snapshot with defensive bucket copies. */
+    public static GuardLatencyStats latencyStats() {
+        long[] waitBuckets = WAIT_HISTOGRAM.snapshot();
+        long[] holdBuckets = HOLD_HISTOGRAM.snapshot();
+        return new GuardLatencyStats(
+                ACQUISITIONS.sum(),
+                WAIT_NANOS.sum(),
+                HOLD_NANOS.sum(),
+                WAIT_HISTOGRAM.max(),
+                HOLD_HISTOGRAM.max(),
+                LatencyHistogram.percentile(waitBuckets, 0.50),
+                LatencyHistogram.percentile(waitBuckets, 0.95),
+                LatencyHistogram.percentile(waitBuckets, 0.99),
+                LatencyHistogram.percentile(waitBuckets, 0.999),
+                LatencyHistogram.percentile(holdBuckets, 0.50),
+                LatencyHistogram.percentile(holdBuckets, 0.95),
+                LatencyHistogram.percentile(holdBuckets, 0.99),
+                LatencyHistogram.percentile(holdBuckets, 0.999),
+                waitBuckets,
+                holdBuckets);
+    }
+
+    /**
+     * Atomically reads and resets both latency histograms and their max values
+     * so scrapers can observe per-interval tail latency instead of a JVM-lifetime
+     * watermark. Cumulative {@code acquisitions}, {@code waitNanos}, and
+     * {@code holdNanos} counters are unchanged.
+     */
+    public static GuardLatencyStats drainLatencyStats() {
+        long waitMax = WAIT_HISTOGRAM.drainMax();
+        long[] waitBuckets = WAIT_HISTOGRAM.drainBuckets();
+        long holdMax = HOLD_HISTOGRAM.drainMax();
+        long[] holdBuckets = HOLD_HISTOGRAM.drainBuckets();
+        return new GuardLatencyStats(
+                ACQUISITIONS.sum(),
+                WAIT_NANOS.sum(),
+                HOLD_NANOS.sum(),
+                waitMax,
+                holdMax,
+                LatencyHistogram.percentile(waitBuckets, 0.50),
+                LatencyHistogram.percentile(waitBuckets, 0.95),
+                LatencyHistogram.percentile(waitBuckets, 0.99),
+                LatencyHistogram.percentile(waitBuckets, 0.999),
+                LatencyHistogram.percentile(holdBuckets, 0.50),
+                LatencyHistogram.percentile(holdBuckets, 0.95),
+                LatencyHistogram.percentile(holdBuckets, 0.99),
+                LatencyHistogram.percentile(holdBuckets, 0.999),
+                waitBuckets,
+                holdBuckets);
+    }
+
+    /**
+     * Zero-allocation fixed-size latency histogram with 4 linear sub-buckets
+     * per log2 octave (156 buckets, max 25 percent quantization error).
+     * Recording uses lock-free atomics; snapshots allocate only on read.
+     */
+    static final class LatencyHistogram {
+
+        /** Four exact/sub-octave buckets per power of two up to 2^40 - 1 nanos (~18.3 min). */
+        static final int SUB_BUCKETS = 4;
+        static final int MAX_EXPONENT = 39;
+        static final int BUCKET_COUNT = (MAX_EXPONENT - 1) * SUB_BUCKETS + SUB_BUCKETS;
+
+        private final AtomicLongArray buckets = new AtomicLongArray(BUCKET_COUNT);
+        private final AtomicLong max = new AtomicLong();
+
+        /** Records one sample. Performs no allocation. */
+        void record(long nanos) {
+            buckets.incrementAndGet(bucketIndex(nanos));
+            updateMax(max, nanos);
+        }
+
+        /** Maps a sample to its histogram bucket, clamping non-positive and very large values. */
+        static int bucketIndex(long nanos) {
+            if (nanos <= 0) {
+                return 0;
+            }
+            if (nanos < 4) {
+                return (int) nanos;
+            }
+            int exp = 63 - Long.numberOfLeadingZeros(nanos);
+            if (exp > MAX_EXPONENT) {
+                return BUCKET_COUNT - 1;
+            }
+            int sub = (int) ((nanos >>> (exp - 2)) & 3L);
+            return (exp - 1) * SUB_BUCKETS + sub;
+        }
+
+        /** Upper bound of a bucket in nanoseconds; buckets 0..7 are exact single nanoseconds. */
+        static long bucketUpperBound(int bucket) {
+            if (bucket <= 0) {
+                return 0;
+            }
+            if (bucket < 4) {
+                return bucket;
+            }
+            int clamped = Math.min(bucket, BUCKET_COUNT - 1);
+            int exp = (clamped / SUB_BUCKETS) + 1;
+            int sub = clamped & 3;
+            long step = 1L << (exp - 2);
+            return (1L << exp) + ((sub + 1L) * step) - 1L;
+        }
+
+        long max() {
+            return max.get();
+        }
+
+        long drainMax() {
+            return max.getAndSet(0);
+        }
+
+        long[] snapshot() {
+            long[] out = new long[BUCKET_COUNT];
+            for (int i = 0; i < BUCKET_COUNT; i++) {
+                out[i] = buckets.get(i);
+            }
+            return out;
+        }
+
+        long[] drainBuckets() {
+            long[] out = new long[BUCKET_COUNT];
+            for (int i = 0; i < BUCKET_COUNT; i++) {
+                out[i] = buckets.getAndSet(i, 0);
+            }
+            return out;
+        }
+
+        long percentile(double percentile) {
+            return percentile(snapshot(), percentile);
+        }
+
+        /**
+         * Upper-bound quantile estimate from bucket counts. Uses a zero-based
+         * rank of {@code floor(percentile * sampleCount)} clamped to the last
+         * sample, so a 1-in-1000 spike at 1000 samples is visible at p99.9.
+         */
+        static long percentile(long[] snapshot, double percentile) {
+            if (percentile < 0.0 || percentile > 1.0) {
+                throw new IllegalArgumentException(
+                        "percentile must be in [0, 1]: " + percentile);
+            }
+            long total = 0;
+            for (long count : snapshot) {
+                total += count;
+            }
+            if (total == 0) {
+                return 0;
+            }
+            long rank = (long) Math.floor(percentile * total);
+            if (rank >= total) {
+                rank = total - 1;
+            }
+            long cumulative = 0;
+            for (int i = 0; i < snapshot.length; i++) {
+                long count = snapshot[i];
+                if (count == 0) {
+                    continue;
+                }
+                cumulative += count;
+                if (cumulative > rank) {
+                    return bucketUpperBound(i);
+                }
+            }
+            return bucketUpperBound(snapshot.length - 1);
+        }
+
+        private static void updateMax(AtomicLong target, long value) {
+            long current = target.get();
+            while (value > current) {
+                if (target.compareAndSet(current, value)) {
+                    return;
+                }
+                current = target.get();
+            }
+        }
+    }
+
+    /**
      * Package-private for the deprecated compatibility facade in this package
      * only: it is the one caller that must acquire and release the domain
      * across separate statements. Everything else goes through {@code execute}.
@@ -522,7 +759,9 @@ public final class PdfiumRuntime {
             ACQUISITIONS.increment();
             return;
         }
-        WAIT_NANOS.add(System.nanoTime() - t0);
+        long waitNanos = System.nanoTime() - t0;
+        WAIT_NANOS.add(waitNanos);
+        WAIT_HISTOGRAM.record(waitNanos);
         ACQUISITIONS.increment();
         if (DOMAIN.getHoldCount() == 1) {
             HOLD_START.get()[0] = System.nanoTime();
@@ -584,7 +823,9 @@ public final class PdfiumRuntime {
         }
         try {
             if (DOMAIN.getHoldCount() == 1) {
-                HOLD_NANOS.add(System.nanoTime() - HOLD_START.get()[0]);
+                long holdNanos = System.nanoTime() - HOLD_START.get()[0];
+                HOLD_NANOS.add(holdNanos);
+                HOLD_HISTOGRAM.record(holdNanos);
             }
         } finally {
             DOMAIN.unlock();

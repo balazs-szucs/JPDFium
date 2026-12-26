@@ -7,6 +7,7 @@ reachability-metadata = "1.1.12"
 jmh = "1.37"
 jmh-plugin = "0.7.4"
 xz = "1.12"
+archunit = "1.5.1"
 
 [libraries]
 vips-ffm       = { module = "com.lopcode.vips-ffm:vips-ffm-core",              version = "1.11.1" }
@@ -18,6 +19,7 @@ imageio-tiff   = { module = "com.twelvemonkeys.imageio:imageio-tiff",           
 jmh-core       = { module = "org.openjdk.jmh:jmh-core",                         version.ref = "jmh" }
 jmh-annproc    = { module = "org.openjdk.jmh:jmh-generator-annprocess",         version.ref = "jmh" }
 xz              = { module = "org.tukaani:xz",                                   version.ref = "xz" }
+archunit-junit5 = { module = "com.tngtech.archunit:archunit-junit5",             version.ref = "archunit" }
 
 [plugins]
 graalvm-native = { id = "org.graalvm.buildtools.native", version.ref = "graalvm-buildtools" }

@@ -191,6 +191,7 @@ dependencies {
     // the bundled-pack path, so keep it on the test runtime only.
     testRuntimeOnly(project(":jpdfium-fonts"))
     testImplementation(libs.pdfbox)
+    testImplementation(libs.archunit.junit5)
     jmhImplementation(libs.jmh.core)
     jmhAnnotationProcessor(libs.jmh.annproc)
     jmhRuntimeOnly(project(":jpdfium-vips"))
@@ -208,9 +209,23 @@ jmh {
     //   ./gradlew :jpdfium:jmh -Pjmh.include=PdfOperationBenchmark \
     //     -Pjmh.forks=3 -Pjmh.warmupIterations=5 -Pjmh.iterations=10
     //   ./gradlew :jpdfium:jmh -Pjmh.include=PdfOperationBenchmark -Pjmh.profilers=gc
+    //   ./gradlew :jpdfium:jmh -Pjmh.include=PdfOperationBenchmark -Pjmh.mode=sample
     // Ranking rule: do not claim X faster than Y when 99.9% CIs overlap. With
     // Cnt=3 the CI is mostly noise (t-distribution); Cnt>=15 is the minimum
     // for a comparison, Cnt=30 (3x10) is the trustworthy default.
+    findProperty("jmh.mode")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+        val modes = raw.split(",").map { token ->
+            when (token.trim().lowercase()) {
+                "avgt", "averagetime" -> "avgt"
+                "sample", "sampletime" -> "sample"
+                "thrpt", "throughput" -> "thrpt"
+                "ss", "singleshot", "singleshottime" -> "ss"
+                "all" -> "all"
+                else -> throw GradleException("Unknown jmh.mode '$token' (use avgt, sample, thrpt, ss, or all)")
+            }
+        }
+        benchmarkMode.set(modes)
+    }
     warmupIterations.set((findProperty("jmh.warmupIterations") as String? ?: "2").toInt())
     iterations.set((findProperty("jmh.iterations") as String? ?: "3").toInt())
     fork.set((findProperty("jmh.forks") as String? ?: findProperty("jmh.fork") as String? ?: "1").toInt())
