@@ -654,7 +654,25 @@ bool recompressFlateStreamsLibdeflate(QPDF& pdf, int32_t level) {
         if (!stream.isStream()) continue;
         auto dict = stream.getDict();
         QPDFObjectHandle filter = dict.getKey("/Filter");
-        if (!filter.isName() || filter.getName() != "/FlateDecode") continue;
+        if (filter.isArray()) {
+            for (const auto& item : filter.getArrayAsVector()) {
+                if (item.isName()) {
+                    const std::string& name = item.getName();
+                    if (name == "/FlateDecode" || name == "/Fl") {
+                        anySkipped = true;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if (!filter.isName()) continue;
+        const std::string& filterName = filter.getName();
+        if (filterName == "/Fl") {
+            anySkipped = true;
+            continue;
+        }
+        if (filterName != "/FlateDecode") continue;
 
         // Check the declared /Length before touching the stream data, then
         // still enforce the bound while piping in case /Length is wrong.
