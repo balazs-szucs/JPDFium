@@ -130,6 +130,10 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- `PdfLinkValidator` now runs HTTP HEAD link checks on virtual threads bounded
+  by a `Semaphore` matching the requested parallelism instead of allocating a
+  fixed platform thread pool per call.
+
 - Bundled fallback fonts moved out of the core `jpdfium` jar into the optional
   `jpdfium-fonts` artifact, cutting roughly 8.3 MB from the default jar. The
   pack itself is about 5.2 MiB after replacing Noto Sans SC with the broader,

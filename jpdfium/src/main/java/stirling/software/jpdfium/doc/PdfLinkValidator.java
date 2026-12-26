@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 
 /**
  * Enumerate all hyperlinks in a PDF and validate each URL via HTTP HEAD requests.
@@ -107,34 +108,54 @@ public final class PdfLinkValidator {
             return new LinkReport(Collections.emptyList());
         }
 
-        // Validate links in parallel
-        ExecutorService executor = Executors.newFixedThreadPool(
-                Math.min(parallelism, pageLinks.size()));
+        return new LinkReport(validateAll(pageLinks, timeout, parallelism, followRedirects));
+    }
 
+    static List<LinkResult> validateAll(List<PageLink> pageLinks, Duration timeout,
+                                          int parallelism, boolean followRedirects) {
+        if (parallelism <= 0) {
+            throw new IllegalArgumentException("parallelism must be > 0, was " + parallelism);
+        }
+        if (pageLinks.isEmpty()) {
+            return Collections.emptyList();
+        }
+        int limit = Math.min(parallelism, pageLinks.size());
+        Semaphore permits = new Semaphore(limit);
         HttpClient.Redirect redirectPolicy = followRedirects
                 ? HttpClient.Redirect.ALWAYS
                 : HttpClient.Redirect.NEVER;
 
-        try (HttpClient client = HttpClient.newBuilder()
-                .connectTimeout(timeout)
-                .followRedirects(redirectPolicy)
-                .executor(executor)
-                .build()) {
-
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+                HttpClient client = HttpClient.newBuilder()
+                        .connectTimeout(timeout)
+                        .followRedirects(redirectPolicy)
+                        .executor(executor)
+                        .build()) {
             List<CompletableFuture<LinkResult>> futures = new ArrayList<>(pageLinks.size());
-
             for (PageLink pl : pageLinks) {
                 futures.add(CompletableFuture.supplyAsync(
-                        () -> validateLink(client, pl.pageIndex, pl.url, timeout), executor));
+                        () -> validateWithPermit(client, permits, pl, timeout), executor));
             }
-
-            List<LinkResult> results = futures.stream()
+            return futures.stream()
                     .map(CompletableFuture::join)
                     .toList();
+        }
+    }
 
-            return new LinkReport(List.copyOf(results));
+    private static LinkResult validateWithPermit(HttpClient client, Semaphore permits,
+                                                 PageLink pl, Duration timeout) {
+        long start = System.currentTimeMillis();
+        try {
+            permits.acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new LinkResult(pl.pageIndex, pl.url, LinkStatus.ERROR, 0, null,
+                    System.currentTimeMillis() - start);
+        }
+        try {
+            return validateLink(client, pl.pageIndex, pl.url, timeout);
         } finally {
-            executor.shutdown();
+            permits.release();
         }
     }
 
@@ -204,5 +225,5 @@ public final class PdfLinkValidator {
         }
     }
 
-    private record PageLink(int pageIndex, String url) {}
+    record PageLink(int pageIndex, String url) {}
 }
