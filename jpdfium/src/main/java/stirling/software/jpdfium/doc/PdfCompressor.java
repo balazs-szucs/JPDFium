@@ -1060,6 +1060,8 @@ public final class PdfCompressor {
                 || sampleModel.getScanlineStride() != width
                 || img.getRaster().getMinX() != 0
                 || img.getRaster().getMinY() != 0
+                || img.getRaster().getSampleModelTranslateX() != 0
+                || img.getRaster().getSampleModelTranslateY() != 0
                 || buffer.getOffset() != 0) {
             return null;
         }
