@@ -1,0 +1,96 @@
+{
+  "groups": [
+    {
+      "name": "jpdfium",
+      "type": "stirling.software.jpdfium.spring.JPDFiumProperties",
+      "sourceType": "stirling.software.jpdfium.spring.JPDFiumProperties"
+    },
+    {
+      "name": "jpdfium.redact",
+      "type": "stirling.software.jpdfium.spring.JPDFiumProperties$RedactProperties",
+      "sourceType": "stirling.software.jpdfium.spring.JPDFiumProperties$RedactProperties"
+    }
+  ],
+  "properties": [
+    {
+      "name": "jpdfium.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Whether JPDFium auto-configuration is enabled.",
+      "defaultValue": true
+    },
+    {
+      "name": "jpdfium.native-path",
+      "type": "java.lang.String",
+      "description": "Directory containing the PDFium and JPDFium bridge native libraries. When unset, the natives are resolved from the classpath."
+    },
+    {
+      "name": "jpdfium.default-dpi",
+      "type": "java.lang.Integer",
+      "description": "Default render DPI used when building redaction options.",
+      "defaultValue": 150
+    },
+    {
+      "name": "jpdfium.warmup-on-startup",
+      "type": "java.lang.Boolean",
+      "description": "Preload the native libraries during application context startup.",
+      "defaultValue": false
+    },
+    {
+      "name": "jpdfium.shutdown-on-close",
+      "type": "java.lang.Boolean",
+      "description": "Destroy the process-wide PDFium runtime when the application context closes.",
+      "defaultValue": false
+    },
+    {
+      "name": "jpdfium.max-render-pixels",
+      "type": "java.lang.Long",
+      "description": "Maximum pixels for a render target: -1 leaves jpdfium.maxRenderPixels unset, 0 means unlimited, and a positive value caps render dimensions.",
+      "defaultValue": -1
+    },
+    {
+      "name": "jpdfium.max-save-result-bytes",
+      "type": "java.lang.Long",
+      "description": "Maximum bytes accepted for a generated save result: -1 leaves jpdfium.maxSaveResultBytes unset, 0 means unlimited, and a positive value caps result size.",
+      "defaultValue": -1
+    },
+    {
+      "name": "jpdfium.qpdf-max-concurrency",
+      "type": "java.lang.Integer",
+      "description": "Maximum concurrent QPDF jobs: -1 leaves QpdfLib unchanged, 0 means unlimited, and a positive value caps concurrency.",
+      "defaultValue": -1
+    },
+    {
+      "name": "jpdfium.redact.default-color",
+      "type": "java.lang.String",
+      "description": "Default redaction box color as #RRGGBB or #AARRGGBB.",
+      "defaultValue": "#000000"
+    },
+    {
+      "name": "jpdfium.redact.default-padding",
+      "type": "java.lang.Float",
+      "description": "Default redaction box padding in PDF points.",
+      "defaultValue": 0.0
+    },
+    {
+      "name": "jpdfium.redact.convert-to-image",
+      "type": "java.lang.Boolean",
+      "description": "Convert redacted pages to images by default.",
+      "defaultValue": false
+    }
+  ],
+  "hints": [
+    {
+      "name": "jpdfium.redact.default-color",
+      "values": [
+        {
+          "value": "#000000",
+          "description": "Opaque black."
+        },
+        {
+          "value": "#FFFFFFFF",
+          "description": "Opaque white."
+        }
+      ]
+    }
+  ]
+}

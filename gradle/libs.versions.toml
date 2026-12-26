@@ -7,6 +7,9 @@ reachability-metadata = "1.1.12"
 jmh = "1.37"
 jmh-plugin = "0.7.4"
 xz = "1.12"
+spring-boot = "4.1.2"
+micrometer = "1.17.2"
+jspecify = "1.0.1"
 
 [libraries]
 vips-ffm       = { module = "com.lopcode.vips-ffm:vips-ffm-core",              version = "1.11.1" }
@@ -18,6 +21,11 @@ imageio-tiff   = { module = "com.twelvemonkeys.imageio:imageio-tiff",           
 jmh-core       = { module = "org.openjdk.jmh:jmh-core",                         version.ref = "jmh" }
 jmh-annproc    = { module = "org.openjdk.jmh:jmh-generator-annprocess",         version.ref = "jmh" }
 xz              = { module = "org.tukaani:xz",                                   version.ref = "xz" }
+spring-boot-autoconfigure = { module = "org.springframework.boot:spring-boot-autoconfigure", version.ref = "spring-boot" }
+spring-boot-health = { module = "org.springframework.boot:spring-boot-health",    version.ref = "spring-boot" }
+spring-boot-test = { module = "org.springframework.boot:spring-boot-test",        version.ref = "spring-boot" }
+micrometer-core = { module = "io.micrometer:micrometer-core",                     version.ref = "micrometer" }
+jspecify        = { module = "org.jspecify:jspecify",                            version.ref = "jspecify" }
 
 [plugins]
 graalvm-native = { id = "org.graalvm.buildtools.native", version.ref = "graalvm-buildtools" }

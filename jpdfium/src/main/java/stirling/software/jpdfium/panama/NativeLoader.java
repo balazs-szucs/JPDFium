@@ -349,6 +349,14 @@ public final class NativeLoader {
     }
 
     /**
+     * True once the native libraries have loaded successfully in this class
+     * loader. Does not trigger loading.
+     */
+    public static boolean isLoaded() {
+        return loaded;
+    }
+
+    /**
      * Address this class loader's bindings resolve {@code symbol} to, or 0 if they do not. Lets a
      * caller check which loaded copy of PDFium a class loader is bound to.
      */

@@ -1,10 +1,15 @@
 /**
- * JPDFium configuration properties for Spring Boot applications.
+ * Spring Boot auto-configuration, health, lifecycle, and metrics integration for JPDFium.
  *
- * <p>The types here are plain property holders. Binding them to the container is
- * left to the application: the module ships no auto-configuration yet, so the
- * values are read by application code rather than injected by Spring.
+ * <p>Importing this package into a Spring Boot application pulls in
+ * {@link JPDFiumAutoConfiguration} through
+ * {@code META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports}.
+ * The property model lives in {@link JPDFiumProperties}.
  *
  * @see JPDFiumProperties
+ * @see JPDFiumAutoConfiguration
  */
+@NullMarked
 package stirling.software.jpdfium.spring;
+
+import org.jspecify.annotations.NullMarked;

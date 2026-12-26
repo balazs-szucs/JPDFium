@@ -127,6 +127,14 @@ publishing workflows, not library releases, so they are not listed here.
   return a page's characters in a packed binary layout. `PdfTextExtractor` uses it
   when the native bundle exports it, instead of formatting and parsing JSON, which
   was most of the cost of text extraction.
+- `jpdfium-spring` now ships Spring Boot 4 auto-configuration
+  (`JPDFiumAutoConfiguration`), JSpecify `@NullMarked` package metadata,
+  property validation and `RedactProperties.toOptionsBuilder(int)`,
+  `JPDFiumLifecycle` for optional native-path validation, startup warmup, and
+  shutdown-on-close, `JPDFiumHealthIndicator` (without forcing lazy native
+  loads), and `JPDFiumMetrics` (7 Micrometer gauges). All integration
+  dependencies remain optional (`compileOnly`). `NativeLoader.isLoaded()` reports
+  load state without triggering extraction.
 
 ### Changed
 
