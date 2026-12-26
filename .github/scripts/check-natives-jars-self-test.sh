@@ -74,6 +74,12 @@ payloads = {
              at("native-libs.txt", 128), at("native-libs.sha256", 64)],
     "core-xz": [at(BRIDGE + ".xz", 4096), at(COMPONENT + ".xz", 8192),
                 at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle": [at("bundle.xz", 4096),
+                    at("bundle.sizes", f"{BRIDGE}\t4096\n{COMPONENT}\t8192\n"),
+                    at("native-libs.txt", 128), at("native-libs.sha256", 64)],
+    "core-bundle-no-bridge": [at("bundle.xz", 4096),
+                              at("bundle.sizes", f"{COMPONENT}\t8192\n"),
+                              at("native-libs.txt", 128), at("native-libs.sha256", 64)],
     "vips": [at(BRIDGE, 4096), at("libvips.so", 8192),
              at("native-libs.txt", 128), at("native-libs.sha256", 64)],
     "vips-plain": [at("libvips.so", 8192),
@@ -93,8 +99,9 @@ payloads = {
 }
 
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-    for path, size in payloads[mode]:
-        archive.writestr(path, b"x" * size)
+    for path, value in payloads[mode]:
+        data = value.encode("utf-8") if isinstance(value, str) else b"x" * value
+        archive.writestr(path, data)
 PY
 }
 
@@ -210,6 +217,14 @@ expect "$jar" 0 "ships 2 libraries for windows-x64" "windows jar uses its own br
 jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
 make_jar "$jar" fake-lib linux-x64
 expect "$jar" 0 "ships 1 library for linux-x64" "a name that only looks like a library does not count"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle linux-x64
+expect "$jar" 0 "ships 1 library for linux-x64" "core solid bundle jar with bridge"
+
+jar="$WORK/jpdfium-natives-linux-x64-1.2.1.jar"
+make_jar "$jar" core-bundle-no-bridge linux-x64
+expect "$jar" 1 "no bridge library" "core solid bundle jar missing bridge"
 
 echo "Native jar checker regression tests: $PASSED passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

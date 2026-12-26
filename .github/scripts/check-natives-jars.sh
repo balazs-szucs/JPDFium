@@ -68,9 +68,10 @@ list_entries() {
 # bridge counts only when the platform's exact bridge filename is present and
 # non-empty too.
 summarise() {
-  local entries="$1" platform="$2" dir="natives/${2}/" bridge_name
+  local jar="$1" entries="$2" platform="$3" dir="natives/${3}/" bridge_name
   bridge_name="$(bridge_for "$platform")"
-  printf '%s\n' "$entries" | awk -v dir="$dir" -v bridge="$bridge_name" '
+  local summary payload manifest hashes found bundle_flag
+  summary="$(printf '%s\n' "$entries" | awk -v dir="$dir" -v bridge="$bridge_name" '
     index($2, dir) == 1 {
       rest = substr($2, length(dir) + 1)
       if (rest == "") next
@@ -82,10 +83,18 @@ summarise() {
       if ($1 > 0 && (rest == bridge || rest == bridge ".xz")) found = 1
     }
     END {
-      if (payload == 0 && bundle_xz == 1 && bundle_sizes == 1 && dir ~ /^natives\/vips-/) payload = 1
-      printf "%d %d %d %d\n", payload, manifest, hashes, found
+      solid = (bundle_xz == 1 && bundle_sizes == 1) ? 1 : 0
+      if (payload == 0 && solid == 1) payload = 1
+      printf "%d %d %d %d %d\n", payload, manifest, hashes, found, solid
     }
-  '
+  ')"
+  read -r payload manifest hashes found bundle_flag <<< "$summary"
+  if [ "$bundle_flag" = "1" ] && [ "$found" = "0" ] && command -v unzip >/dev/null 2>&1; then
+    if unzip -p "$jar" "${dir}bundle.sizes" 2>/dev/null | awk -F '\t' -v b="$bridge_name" '$1 == b && $2 > 0 { ok=1 } END { exit !ok }'; then
+      found=1
+    fi
+  fi
+  printf '%d %d %d %d\n' "$payload" "$manifest" "$hashes" "$found"
 }
 
 JARS=()
@@ -154,7 +163,7 @@ for jar in "${JARS[@]}"; do
 
   while IFS= read -r platform; do
     [ -n "$platform" ] || continue
-    read -r payload manifest hashes bridge < <(summarise "$entries" "$platform")
+    read -r payload manifest hashes bridge < <(summarise "$jar" "$entries" "$platform")
 
     # Only the core modules ship the bridge; the vips modules add codecs on
     # top of a core module that already provides it.

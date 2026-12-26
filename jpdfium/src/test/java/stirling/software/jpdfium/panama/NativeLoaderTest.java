@@ -94,9 +94,19 @@ class NativeLoaderTest {
             }
             Map<String, String> checksums = NativeCache.parseChecksums(manifest);
             assertFalse(checksums.isEmpty(), "natives jar ships libraries without checksums");
+            List<String> bundleEntries;
+            try (InputStream sizes = NativeLoader.class.getResourceAsStream(base + "bundle.sizes")) {
+                bundleEntries = sizes == null || NativeLoader.class.getResource(base + "bundle.xz") == null
+                        ? List.of()
+                        : readLines(sizes).stream()
+                                .map(line -> line.substring(0, line.indexOf('\t')))
+                                .toList();
+            }
             for (String lib : libs) {
                 assertTrue(checksums.containsKey(lib), "library not in checksum manifest: " + lib);
-                assertNotNull(NativeLoader.findResource(base + lib), "missing: " + lib);
+                assertTrue(
+                        NativeLoader.findResource(base + lib) != null || bundleEntries.contains(lib),
+                        "missing: " + lib);
             }
         }
     }

@@ -204,16 +204,18 @@ val compressStagedNatives = tasks.register("compressStagedNatives") {
             ?: emptyList()
         if (libs.isEmpty()) return@doLast
 
-        if (platform.startsWith("vips-")) {
+        if (libs.size > 1 || platform.startsWith("vips-")) {
             // Solid 16-byte-aligned BCJ+LZMA2 pack shares a 32 MiB dictionary
-            // across all libvips/codec libraries (saves ~1.49 MB across 6 jars).
+            // across all libraries in the jar (measured -0.57 MB on core
+            // darwin-arm64 and -1.49 MB across the 6 vips jars).
             val lzma = LZMA2Options(9).apply {
                 dictSize = 32 shl 20
                 niceLen = 273
                 depthLimit = 0
                 when {
-                    platform.endsWith("-arm64") -> { setLcLp(2, 2); setPb(2) }
-                    platform.endsWith("-x64") -> { setLcLp(4, 0); setPb(1) }
+                    platform == "darwin-x64" -> { setLcLp(3, 0); setPb(1) }
+                    platform.endsWith("-arm64") -> { setLcLp(1, 2); setPb(2) }
+                    platform.endsWith("-x64") -> { setLcLp(3, 0); setPb(2) }
                 }
             }
             val filters = when {
@@ -286,8 +288,7 @@ tasks.matching {
         val nativePattern = Regex(""".*\.(so|dylib|dll)(\..*)?(\.xz)?$""")
         val hasRawOrXz = dir.listFiles()
             ?.any { it.isFile && nativePattern.matches(it.name) } == true
-        val hasSolidBundle = platform.startsWith("vips-")
-            && File(dir, "bundle.xz").let { it.isFile && it.length() > 0L }
+        val hasSolidBundle = File(dir, "bundle.xz").let { it.isFile && it.length() > 0L }
             && File(dir, "bundle.sizes").let { it.isFile && it.length() > 0L }
         val ok = hasRawOrXz || hasSolidBundle
         if (!ok) logger.warn("Skipping ${it.name}: no staged natives for $platform")
