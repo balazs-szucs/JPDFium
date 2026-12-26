@@ -3,6 +3,7 @@ package stirling.software.jpdfium;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -160,8 +161,18 @@ public final class PdfMerge {
      * FILE mode fails loudly when the native file-backed merge is unavailable
      * or fails.
      */
-    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
     public static PdfDocument mergeFiles(List<Path> paths, StorageOptions options) {
+        return mergeFiles(paths, options, true);
+    }
+
+    /**
+     * Shared file-merge implementation. {@code allowNativeFile = false} is used by
+     * {@link #mergeFilesToFile} after the native file merge already failed, so the
+     * fallback neither re-probes every input nor retries qpdf a second time.
+     */
+    @SuppressWarnings({"PMD.CloseResource", "PMD.UseTryWithResources"})
+    private static PdfDocument mergeFiles(List<Path> paths, StorageOptions options,
+                                          boolean allowNativeFile) {
         if (paths.isEmpty()) throw new IllegalArgumentException("At least one file path is required");
         if (paths.size() == 1) {
             try (PdfDocument singleDoc = PdfDocument.open(paths.getFirst())) {
@@ -169,7 +180,10 @@ public final class PdfMerge {
             }
         }
 
-        if (options.mode() != StorageOptions.Mode.MEMORY && QpdfLib.isMergeFilesSupported()) {
+        // 0 = not run, 1 = all inputs openable, 2 = default-fs regular file unopenable
+        int probeState = 0;
+        if (allowNativeFile && options.mode() != StorageOptions.Mode.MEMORY
+                && QpdfLib.isMergeFilesSupported()) {
             try {
                 int expectedPages = 0;
                 boolean allOpenable = true;
@@ -178,8 +192,20 @@ public final class PdfMerge {
                         expectedPages += doc.pageCount();
                     } catch (Exception _) {
                         allOpenable = false;
+                        // Native open only sees a pathname, so it cannot reach
+                        // files on non-default filesystems (e.g. ZIP filesystems)
+                        // even when Files.readAllBytes can. Only a failure on an
+                        // existing default-filesystem regular file proves the
+                        // bytes-based fallback would fail too.
+                        if (p.getFileSystem().equals(FileSystems.getDefault())
+                                && Files.isRegularFile(p)) {
+                            probeState = 2;
+                        }
                         break;
                     }
+                }
+                if (allOpenable && probeState == 0) {
+                    probeState = 1;
                 }
                 if (allOpenable && expectedPages > 0) {
                     Path tmp = options.createTempFile("jpdfium-merge", ".pdf");
@@ -188,6 +214,9 @@ public final class PdfMerge {
                         if (QpdfLib.mergeFiles(paths, tmp, false)) {
                             try (PdfDocument verify = PdfDocument.open(tmp)) {
                                 if (verify.pageCount() == expectedPages) {
+                                    // PdfDocument has no adoption helper for the already-open
+                                    // verify handle, so reopen with openTemp(tmp) to make it own
+                                    // and delete the temp file on close.
                                     PdfDocument owned = PdfDocument.openTemp(tmp);
                                     done = true;
                                     return owned;
@@ -209,7 +238,11 @@ public final class PdfMerge {
             throw new JPDFiumException("file-backed merge unavailable or failed");
         }
 
-        if (PdfMerger.isSupported()) {
+        // Skip the bytes-based qpdf fallback only when the probe actually ran
+        // and proved a default-filesystem regular file cannot be opened by
+        // PDFium. When allowNativeFile == false the probe did not run, so the
+        // fallback stays eligible for inputs whose pathname failed.
+        if (probeState != 2 && PdfMerger.isSupported()) {
             try {
                 List<byte[]> inputBytes = new ArrayList<>(paths.size());
                 int expectedPages = 0;
@@ -338,7 +371,7 @@ public final class PdfMerge {
         // Save through a staging file so the destination is replaced only after the
         // merge and the save both succeed; a failed save must not truncate it.
         try (OutputTransaction tx = OutputTransaction.begin(output, options.durable())) {
-            try (PdfDocument merged = mergeFiles(paths, options)) {
+            try (PdfDocument merged = mergeFiles(paths, options, false)) {
                 merged.saveTo(tx.staging(), SaveOptions.ephemeral());
             }
             tx.publish(SaveOptions.ephemeral());
