@@ -25,6 +25,15 @@ import org.tukaani.xz.XZInputStream;
 @SuppressWarnings("StaticAssignmentOfThrowable") // loadError caches the first failure for every caller
 public final class NativeLoader {
 
+    /** Memory cap for XZ decompression (covers 32 MiB BCJ+LZMA2 dicts with headroom). */
+    public static final int XZ_MEMORY_LIMIT_KB = 64 * 1024;
+
+    /** Opens a solid {@code bundle.xz} stream for {@link #prepareCachedSolidBundle}. */
+    @FunctionalInterface
+    public interface BundleStreamOpener {
+        InputStream open() throws IOException;
+    }
+
     private static volatile boolean loaded = false;
     private static volatile Path loadedDirectory;
     // Set once a prepared PDFium copy is loaded; it stays mapped even if the bridge then fails.
@@ -219,7 +228,58 @@ public final class NativeLoader {
         URL url = findResource(absolutePath, requireSupplemental);
         if (url == null) return null;
         InputStream in = url.openStream();
-        return url.getPath().endsWith(".xz") ? new XZInputStream(in) : in;
+        return url.getPath().endsWith(".xz") ? new XZInputStream(in, XZ_MEMORY_LIMIT_KB) : in;
+    }
+
+    private static boolean hasSolidBundle(String resourceBase, boolean requireSupplemental) {
+        return findRawResource(resourceBase + "bundle.xz", requireSupplemental) != null
+                && findRawResource(resourceBase + "bundle.sizes", requireSupplemental) != null;
+    }
+
+    /**
+     * Extracts and caches a verified solid {@code bundle.xz} native bundle
+     * (used by both core natives and {@code jpdfium-vips}). Returns {@code null}
+     * when caching is disabled or unavailable; throws on integrity failures.
+     */
+    public static Path prepareCachedSolidBundle(
+            String platform, List<String> libs, String checksumText,
+            List<String> sizeLines, BundleStreamOpener bundleOpener) throws IOException {
+        if ("false".equalsIgnoreCase(System.getProperty(NativeCache.CACHE_ENABLED_PROPERTY))) {
+            return null;
+        }
+        if (checksumText == null || checksumText.isBlank()) {
+            return null;
+        }
+        Map<String, String> checksums = NativeCache.parseChecksums(checksumText);
+        if (checksums.isEmpty()) {
+            throw new NativeLoadException("unreadable native checksum manifest for " + platform);
+        }
+        for (String lib : libs) {
+            if (!checksums.containsKey(lib)) {
+                throw new NativeLoadException("incomplete native checksum manifest for " + platform);
+            }
+        }
+        if (!"false".equalsIgnoreCase(System.getProperty(NativeCache.SWEEP_PROPERTY))) {
+            NativeCache.sweepTempDirs(Path.of(System.getProperty("java.io.tmpdir")),
+                    NativeCache.SWEEP_MIN_AGE_MILLIS, NativeCache.resolveCacheRoot());
+        }
+        try {
+            return NativeCache.prepareSolidBundle(
+                    platform, libs, checksums, sizeLines, bundleOpener::open, XZ_MEMORY_LIMIT_KB);
+        } catch (NativeCache.IntegrityException e) {
+            throw new NativeLoadException("native bundle integrity check failed for " + platform, e);
+        }
+    }
+
+    /**
+     * Extracts a solid 16-byte-aligned BCJ+LZMA2 {@code bundle.xz} stream into
+     * {@code dir} with the shared {@link #XZ_MEMORY_LIMIT_KB} cap and cleanup
+     * on failure.
+     */
+    public static List<Path> extractSolidBundleStream(
+            List<String> sizeLines, InputStream packed, Path dir) throws IOException {
+        return NativeCache.extractSolidBundleStream(
+                sizeLines, packed, dir, null, XZ_MEMORY_LIMIT_KB);
     }
 
     private static void tryLoadFromClasspath() {
@@ -229,15 +289,19 @@ public final class NativeLoader {
         String pdfiumName  = nativeFilename("pdfium");
         String indexResource = resourceBase + "native-libs.txt";
 
-        if (findResource(resourceBase + bridgeName) == null)
+        if (findResource(resourceBase + bridgeName) == null
+                && !hasSolidBundle(resourceBase, false))
             throw new NativeNotFoundException(platform);
         // Single-origin attempt: if the bridge resolved from the downloaded
         // jar, every other resource (manifests, checksums, binaries) must come
         // from that same jar. Mixing classpath manifests with a downloaded
         // bridge would reject valid downloads or load cross-bundle deps.
         boolean requireSupplemental = supplementalLoader != null
-                && supplementalLoader.getResource(
-                        (resourceBase + bridgeName).substring(1)) != null;
+                && (supplementalLoader.getResource(
+                        (resourceBase + bridgeName).substring(1)) != null
+                    || supplementalLoader.getResource(
+                        (resourceBase + bridgeName + ".xz").substring(1)) != null
+                    || hasSolidBundle(resourceBase, true));
 
         try {
             List<String> libs = readLibraryIndex(indexResource, requireSupplemental);
@@ -271,18 +335,41 @@ public final class NativeLoader {
             // The verified per-user cache avoids the Windows per-JVM temp leak.
             Path tmpDir = null;
             final boolean singleOrigin = requireSupplemental;
+            List<String> solidSizes = hasSolidBundle(resourceBase, singleOrigin)
+                    ? readLibraryIndex(resourceBase + "bundle.sizes", singleOrigin)
+                    : List.of();
             if (!"false".equalsIgnoreCase(System.getProperty(NativeCache.CACHE_ENABLED_PROPERTY))
                     && !libs.isEmpty() && !checksums.isEmpty()) {
-                tmpDir = NativeCache.prepare(platform, libs, checksums,
-                        name -> openResource(resourceBase + name, singleOrigin));
+                if (!solidSizes.isEmpty()) {
+                    tmpDir = NativeCache.prepareSolidBundle(platform, libs, checksums, solidSizes,
+                            () -> openRawStream(resourceBase + "bundle.xz", singleOrigin),
+                            XZ_MEMORY_LIMIT_KB);
+                } else {
+                    tmpDir = NativeCache.prepare(platform, libs, checksums,
+                            name -> openResource(resourceBase + name, singleOrigin));
+                }
             }
             if (tmpDir == null) {
                 tmpDir = NativeCache.createFallbackDir();
 
-                // Extract all libraries from the manifest to tmpDir so the dynamic
-                // linker can resolve NEEDED dependencies via RUNPATH=$ORIGIN
-                for (String lib : libs) {
-                    extractToDir(resourceBase + lib, tmpDir, checksums.get(lib), singleOrigin);
+                if (!solidSizes.isEmpty()) {
+                    try (InputStream packed = openRawStream(resourceBase + "bundle.xz", singleOrigin)) {
+                        if (packed == null) {
+                            throw new IOException("missing bundle.xz for " + platform);
+                        }
+                        List<Path> extracted = NativeCache.extractSolidBundleStream(
+                                solidSizes, packed, tmpDir,
+                                checksums.isEmpty() ? null : checksums, XZ_MEMORY_LIMIT_KB);
+                        for (Path p : extracted) {
+                            p.toFile().deleteOnExit();
+                        }
+                    }
+                } else {
+                    // Extract all libraries from the manifest to tmpDir so the dynamic
+                    // linker can resolve NEEDED dependencies via RUNPATH=$ORIGIN
+                    for (String lib : libs) {
+                        extractToDir(resourceBase + lib, tmpDir, checksums.get(lib), singleOrigin);
+                    }
                 }
 
                 // If no manifest was found, fall back to extracting just libpdfium
@@ -387,6 +474,12 @@ public final class NativeLoader {
         if (Files.exists(pdfiumPath)) {
             System.load(pdfiumPath.toAbsolutePath().toString());
         }
+    }
+
+    private static InputStream openRawStream(String absolutePath, boolean requireSupplemental)
+            throws IOException {
+        URL url = findRawResource(absolutePath, requireSupplemental);
+        return url == null ? null : url.openStream();
     }
 
     private static List<String> readLibraryIndex(String resource, boolean requireSupplemental)

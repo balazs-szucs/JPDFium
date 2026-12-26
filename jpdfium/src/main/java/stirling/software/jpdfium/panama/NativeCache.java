@@ -26,9 +26,11 @@ import java.nio.file.attribute.UserPrincipal;
 import java.nio.file.attribute.UserPrincipalLookupService;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -40,6 +42,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.tukaani.xz.XZInputStream;
 
 /**
  * Per-user native cache, one verified extraction per content hash. Windows cannot delete a
@@ -374,9 +377,198 @@ final class NativeCache {
         }
     }
 
+    /** Opens the solid {@code bundle.xz} resource stream, or returns null when absent. */
+    interface BundleOpener {
+        InputStream open() throws IOException;
+    }
+
+    /**
+     * Extracted dir for a solid 16-byte-aligned {@code bundle.xz} pack, or null
+     * when the cache cannot be used. Integrity failures propagate.
+     */
+    static Path prepareSolidBundle(String platform, List<String> names, Map<String, String> hashes,
+                                   List<String> sizeLines, BundleOpener bundleOpener,
+                                   int xzMemoryLimitKb) throws IOException {
+        if (names.isEmpty() || sizeLines.isEmpty()) return null;
+        for (String name : names) {
+            if (!isSafeName(name)) throw new IntegrityException("unsafe native entry: " + name);
+            if (!hashes.containsKey(name)) return null;
+        }
+        Path root = resolveCacheRoot();
+        if (root == null) return null;
+        try {
+            Path platformDir = root.resolve(platform);
+            Files.createDirectories(platformDir);
+            requireOwnerOnly(platformDir, true);
+            return prepareSolidIn(platformDir, names, hashes, cacheKey(hashes),
+                    sizeLines, bundleOpener, xzMemoryLimitKb, verifyFull());
+        } catch (IntegrityException e) {
+            throw e;
+        } catch (IOException | RuntimeException _) {
+            // Cache is an optimization: failures must not stop the native load.
+            return null;
+        }
+    }
+
+    static Path prepareSolidIn(Path platformDir, List<String> names, Map<String, String> hashes,
+                               String key, List<String> sizeLines, BundleOpener bundleOpener,
+                               int xzMemoryLimitKb, boolean verifyFull) throws IOException {
+        for (String name : names) {
+            if (!isSafeName(name)) throw new IntegrityException("unsafe native entry: " + name);
+        }
+        requireOwnerOnly(platformDir, true);
+        reclaimStaleStaging(platformDir, SWEEP_MIN_AGE_MILLIS);
+        Path finalDir = platformDir.resolve(key);
+
+        FileLock reader = acquireReaderLock(platformDir, key, false);
+        if (reader != null && isValidEntry(finalDir, names, hashes, key, verifyFull)) {
+            return finalDir;
+        }
+        releaseReaderLock(platformDir, key, reader);
+
+        Path keyLock = platformDir.resolve(".lock-" + key);
+        try (FileChannel channel = FileChannel.open(keyLock,
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock _ = channel.lock()) {
+            reader = acquireReaderLock(platformDir, key, false);
+            if (reader != null && isValidEntry(finalDir, names, hashes, key, verifyFull)) {
+                return finalDir;
+            }
+            releaseReaderLock(platformDir, key, reader);
+            if (!deleteEntryIfUnused(platformDir, key, finalDir)) {
+                throw new IOException("cache entry is being loaded by another JVM");
+            }
+            Path staging = Files.createTempDirectory(platformDir, STAGING_PREFIX);
+            try {
+                requireOwnerOnly(staging, true);
+                List<Path> extracted;
+                try (InputStream packed = bundleOpener.open()) {
+                    if (packed == null) {
+                        throw new IOException("missing bundle.xz");
+                    }
+                    extracted = extractSolidBundleStream(
+                            sizeLines, packed, staging, hashes, xzMemoryLimitKb);
+                }
+                Set<String> seen = new HashSet<>();
+                for (Path file : extracted) {
+                    String name = Objects.requireNonNull(file.getFileName()).toString();
+                    seen.add(name);
+                    requireOwnerOnly(file, false);
+                }
+                if (seen.size() != names.size() || !seen.containsAll(names)) {
+                    throw new IntegrityException("bundle.sizes does not match native-libs.txt");
+                }
+                createOwnerOnlyFile(staging.resolve(VERIFIED_MARKER));
+                Files.writeString(staging.resolve(VERIFIED_MARKER), key);
+                publish(staging, finalDir);
+            } finally {
+                deleteRecursively(staging);
+            }
+        }
+        if (!isValidEntry(finalDir, names, hashes, key, verifyFull)) {
+            throw new IOException("cache entry invalid after publish");
+        }
+        acquireReaderLock(platformDir, key, false);
+        removeObsoleteEntries(platformDir, key, OBSOLETE_MIN_AGE_MILLIS);
+        return finalDir;
+    }
+
+    /**
+     * Extracts a solid 16-byte-aligned BCJ+LZMA2 {@code bundle.xz} stream into
+     * {@code dir}, enforcing safe names, exact padding, EOF, and optional
+     * per-file SHA-256 verification.
+     */
+    static List<Path> extractSolidBundleStream(
+            List<String> sizeLines, InputStream packed, Path dir,
+            Map<String, String> expectedHashes, int xzMemoryLimitKb) throws IOException {
+        List<Path> extracted = new ArrayList<>(sizeLines.size());
+        byte[] buf = new byte[64 * 1024];
+        MessageDigest digest = expectedHashes == null ? null : sha256();
+        try (XZInputStream xz = new XZInputStream(packed, xzMemoryLimitKb)) {
+            for (String line : sizeLines) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0) {
+                    throw new IOException("Malformed bundle.sizes line: " + line);
+                }
+                String name = line.substring(0, tab);
+                if (!isSafeName(name)) {
+                    throw new IOException("Unsafe library name in bundle.sizes: " + name);
+                }
+                long remaining;
+                try {
+                    remaining = Long.parseLong(line.substring(tab + 1).trim());
+                } catch (NumberFormatException e) {
+                    throw new IOException("Malformed size in bundle.sizes for " + name, e);
+                }
+                if (remaining < 0) {
+                    throw new IOException("Negative size in bundle.sizes for " + name);
+                }
+                String expected = expectedHashes == null ? null : expectedHashes.get(name);
+                if (expectedHashes != null && expected == null) {
+                    throw new IntegrityException("unlisted bundle entry: " + name);
+                }
+                if (digest != null) digest.reset();
+                long totalSize = remaining;
+                Path target = dir.resolve(name);
+                try {
+                    try (var out = Files.newOutputStream(target,
+                            StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                        while (remaining > 0) {
+                            int want = (int) Math.min(buf.length, remaining);
+                            int read = xz.read(buf, 0, want);
+                            if (read < 0) {
+                                throw new IOException("Unexpected EOF in bundle.xz for " + name);
+                            }
+                            if (digest != null) digest.update(buf, 0, read);
+                            out.write(buf, 0, read);
+                            remaining -= read;
+                        }
+                    }
+                    if (digest != null) {
+                        String actual = HexFormat.of().formatHex(digest.digest());
+                        if (!actual.equalsIgnoreCase(expected)) {
+                            throw new IntegrityException("checksum mismatch for " + name);
+                        }
+                    }
+                    long pad = -totalSize & 15L;
+                    while (pad > 0) {
+                        int want = (int) Math.min(buf.length, pad);
+                        int skipped = xz.read(buf, 0, want);
+                        if (skipped < 0) {
+                            throw new IOException(
+                                    "Unexpected EOF in bundle.xz padding for " + name);
+                        }
+                        pad -= skipped;
+                    }
+                } catch (IOException | RuntimeException e) {
+                    try {
+                        Files.deleteIfExists(target);
+                    } catch (IOException suppressed) {
+                        e.addSuppressed(suppressed);
+                    }
+                    throw e;
+                }
+                extracted.add(target);
+            }
+            if (xz.read() != -1) {
+                throw new IOException("Unexpected trailing data in bundle.xz");
+            }
+            return extracted;
+        } catch (IOException | RuntimeException e) {
+            for (Path prev : extracted) {
+                try {
+                    Files.deleteIfExists(prev);
+                } catch (IOException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+            }
+            throw e;
+        }
+    }
+
     static String sha256Hex(Path file) throws IOException {
         MessageDigest digest = sha256();
-        byte[] buffer = new byte[8192];
+        byte[] buffer = new byte[64 * 1024];
         try (InputStream in = Files.newInputStream(file)) {
             int read;
             while ((read = in.read(buffer)) >= 0) {
@@ -398,7 +590,7 @@ final class NativeCache {
         MessageDigest digest = sha256();
         try (var out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
                 StandardOpenOption.WRITE)) {
-            byte[] buffer = new byte[8192];
+            byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = in.read(buffer)) >= 0) {
                 digest.update(buffer, 0, read);
