@@ -336,7 +336,12 @@ final class NativeDownloader {
                 if (!NativeCache.isSafeName(name)) return false;
                 String expected = hashes.get(name);
                 if (expected == null) return false;
-                long remaining = Long.parseLong(line.substring(tab + 1).trim());
+                long remaining;
+                try {
+                    remaining = Long.parseLong(line.substring(tab + 1).trim());
+                } catch (NumberFormatException _) {
+                    return false;
+                }
                 if (remaining < 0) return false;
                 long totalSize = remaining;
                 sha.reset();
