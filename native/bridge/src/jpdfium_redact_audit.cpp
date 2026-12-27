@@ -37,6 +37,23 @@
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
+void transformRectBounds(float l, float b, float r, float t, const FS_MATRIX& m, float& outL,
+                         float& outB, float& outR, float& outT) {
+    const float corners[4][2] = {{l, b}, {r, b}, {r, t}, {l, t}};
+    outL = std::numeric_limits<float>::max();
+    outB = std::numeric_limits<float>::max();
+    outR = std::numeric_limits<float>::lowest();
+    outT = std::numeric_limits<float>::lowest();
+    for (const auto& c : corners) {
+        const float tx = m.a * c[0] + m.c * c[1] + m.e;
+        const float ty = m.b * c[0] + m.d * c[1] + m.f;
+        outL = std::min(outL, tx);
+        outB = std::min(outB, ty);
+        outR = std::max(outR, tx);
+        outT = std::max(outT, ty);
+    }
+}
+
 bool auditNoSurvivorsInRegion(FPDF_PAGE page, const std::vector<FS_RECTF>& regions,
                               const std::vector<FPDF_PAGEOBJECT>& exclude) {
     if (regions.empty()) return true;
@@ -75,21 +92,7 @@ bool auditNoSurvivorsInRegion(FPDF_PAGE page, const std::vector<FS_RECTF>& regio
         float ol, ob, or_, ot;
         if (!FPDFPageObj_GetBounds(obj, &ol, &ob, &or_, &ot)) return true;
         float tol = ol, tob = ob, tor = or_, tot = ot;
-        if (depth > 0) {
-            const float corners[4][2] = {{ol, ob}, {or_, ob}, {or_, ot}, {ol, ot}};
-            tol = std::numeric_limits<float>::max();
-            tob = std::numeric_limits<float>::max();
-            tor = std::numeric_limits<float>::lowest();
-            tot = std::numeric_limits<float>::lowest();
-            for (const auto& c : corners) {
-                float tx = toPage.a * c[0] + toPage.c * c[1] + toPage.e;
-                float ty = toPage.b * c[0] + toPage.d * c[1] + toPage.f;
-                tol = std::min(tol, tx);
-                tob = std::min(tob, ty);
-                tor = std::max(tor, tx);
-                tot = std::max(tot, ty);
-            }
-        }
+        if (depth > 0) transformRectBounds(ol, ob, or_, ot, toPage, tol, tob, tor, tot);
 
         for (auto& r : regions) {
             if (isFullyContained(tol, tob, tor, tot, r.left, r.bottom, r.right, r.top)) {
@@ -136,19 +139,8 @@ static bool pageContentInsideCrop(FPDF_PAGEOBJECT obj, const FS_MATRIX& toPage, 
     }
     float cl, cb, cr, ct;
     if (!FPDFPageObj_GetBounds(obj, &cl, &cb, &cr, &ct)) return false;
-    const float corners[4][2] = {{cl, cb}, {cr, cb}, {cr, ct}, {cl, ct}};
-    float tl = std::numeric_limits<float>::max();
-    float tb = std::numeric_limits<float>::max();
-    float tr = std::numeric_limits<float>::lowest();
-    float tt = std::numeric_limits<float>::lowest();
-    for (const auto& c : corners) {
-        float tx = toPage.a * c[0] + toPage.c * c[1] + toPage.e;
-        float ty = toPage.b * c[0] + toPage.d * c[1] + toPage.f;
-        tl = std::min(tl, tx);
-        tb = std::min(tb, ty);
-        tr = std::max(tr, tx);
-        tt = std::max(tt, ty);
-    }
+    float tl, tb, tr, tt;
+    transformRectBounds(cl, cb, cr, ct, toPage, tl, tb, tr, tt);
     return isFullyContained(tl, tb, tr, tt, l, b, r, t);
 }
 
@@ -292,19 +284,8 @@ static bool auditNoContentOutsideCrop(FPDF_PAGE page, const FS_RECTF& keep,
         // chars). The word audit above covers every real character.
         if (type == FPDF_PAGEOBJ_TEXT && ((r - l) <= 0.01f || (t - b) <= 0.01f)) return true;
         if (!((r - l) <= 0.01f && (t - b) <= 0.01f)) {
-            const float corners[4][2] = {{l, b}, {r, b}, {r, t}, {l, t}};
-            float tMinX = std::numeric_limits<float>::max();
-            float tMinY = std::numeric_limits<float>::max();
-            float tMaxX = std::numeric_limits<float>::lowest();
-            float tMaxY = std::numeric_limits<float>::lowest();
-            for (const auto& c : corners) {
-                float tx = toPage.a * c[0] + toPage.c * c[1] + toPage.e;
-                float ty = toPage.b * c[0] + toPage.d * c[1] + toPage.f;
-                if (tx < tMinX) tMinX = tx;
-                if (ty < tMinY) tMinY = ty;
-                if (tx > tMaxX) tMaxX = tx;
-                if (ty > tMaxY) tMaxY = ty;
-            }
+            float tMinX, tMinY, tMaxX, tMaxY;
+            transformRectBounds(l, b, r, t, toPage, tMinX, tMinY, tMaxX, tMaxY);
             if (!rectsOverlap(tMinX, tMinY, tMaxX, tMaxY, keep.left, keep.bottom, keep.right,
                               keep.top)) {
                 return false;
