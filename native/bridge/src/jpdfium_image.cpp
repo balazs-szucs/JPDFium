@@ -6,6 +6,7 @@
 #include <fpdf_edit.h>
 #include <fpdfview.h>
 
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -49,7 +50,9 @@ static bool is_jpeg(const uint8_t* data, size_t len) {
 
 // Read little-endian int32 from 4 bytes
 static int32_t read_le_i32(const uint8_t* p) {
-    return (int32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
+    const uint32_t v = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                       (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    return static_cast<int32_t>(v);
 }
 
 // Create a new PDF page with an image embedded.
@@ -77,8 +80,11 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
         img_width = read_le_i32(image_data);
         img_height = read_le_i32(image_data + 4);
         if (img_width <= 0 || img_height <= 0) return JPDFIUM_ERR_INVALID;
-        size_t pixel_bytes = static_cast<size_t>(img_width) * img_height * 4;
-        if (static_cast<size_t>(image_len) < 8 + pixel_bytes) return JPDFIUM_ERR_INVALID;
+        const size_t uw = static_cast<size_t>(img_width);
+        const size_t uh = static_cast<size_t>(img_height);
+        if (uw > SIZE_MAX / uh / 4) return JPDFIUM_ERR_INVALID;
+        const size_t pixel_bytes = uw * uh * 4;
+        if (image_len - 8 < pixel_bytes) return JPDFIUM_ERR_INVALID;
         // Use the pixel data in-place (no copy needed here)
         pixels = const_cast<uint8_t*>(image_data + 8);
         pixels_owned = false;
@@ -115,8 +121,15 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
     // PDFium bitmaps are always BGRA, so swap R/B when publishing raw RGBA frames.
     void* bmp_buf = FPDFBitmap_GetBuffer(bmp);
     int stride = FPDFBitmap_GetStride(bmp);
+    const int64_t row_bytes_wide = static_cast<int64_t>(img_width) * channels;
+    if (!bmp_buf || stride <= 0 || static_cast<int64_t>(stride) < row_bytes_wide ||
+        row_bytes_wide > INT_MAX) {
+        if (pixels_owned) free(pixels);
+        FPDFBitmap_Destroy(bmp);
+        return JPDFIUM_ERR_NATIVE;
+    }
+    const int row_bytes = static_cast<int>(row_bytes_wide);
 
-    int row_bytes = img_width * channels;
     for (int row = 0; row < img_height; ++row) {
         uint8_t* dst = static_cast<uint8_t*>(bmp_buf) + static_cast<std::ptrdiff_t>(row) * stride;
         const uint8_t* src = pixels + static_cast<std::ptrdiff_t>(row) * row_bytes;

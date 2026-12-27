@@ -113,9 +113,9 @@ static const auto kUnpremulTable = [] {
 }();
 
 inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride) {
-    if (stride == w * 4) {
-        int total = w * h;
-        int i = 0;
+    if (static_cast<int64_t>(w) * 4 == stride) {
+        const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
+        size_t i = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
         for (; i + 16 <= total; i += 16) {
             uint8x16x4_t pixels = vld4q_u8(buf + static_cast<std::ptrdiff_t>(i) * 4);
@@ -159,10 +159,10 @@ inline void bgraToRgbaInPlace(uint8_t* __restrict buf, int w, int h, int stride)
 
 inline void unpremulAndSwapBgraInPlace(uint8_t* __restrict buf, int w, int h, int stride,
                                        bool reverse_byte_order) {
-    if (stride == w * 4) {
-        int total = w * h;
+    if (static_cast<int64_t>(w) * 4 == stride) {
+        const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
         uint8_t* __restrict r = buf;
-        for (int i = 0; i < total; ++i, r += 4) {
+        for (size_t i = 0; i < total; ++i, r += 4) {
             uint8_t a = r[3];
             if (a == 255) {
                 if (reverse_byte_order) {
@@ -660,7 +660,7 @@ int flattenJpegQuality() {
 // FPDF_FILEACCESS reader over an in-memory JPEG buffer.
 int jpegGetBlock(void* param, unsigned long position, unsigned char* buffer, unsigned long size) {
     const auto* jpeg = static_cast<const std::vector<unsigned char>*>(param);
-    if (position + size > jpeg->size()) {
+    if (position > jpeg->size() || size > jpeg->size() - position) {
         return 0;
     }
     memcpy(buffer, jpeg->data() + position, size);

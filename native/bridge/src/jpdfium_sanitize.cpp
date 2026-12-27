@@ -246,10 +246,11 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
         if (pendingHex.size() >= 2) {
             const std::string& codeBytes = pendingHex[0];
             const std::string& uniBytes = pendingHex[1];
-            if (!codeBytes.empty()) {
-                int code = 0;
-                for (unsigned char c : codeBytes) code = (code << 8) | c;
-                out.push_back(CmapEntry{code, static_cast<int>(codeBytes.size()), uniBytes});
+            if (!codeBytes.empty() && codeBytes.size() <= 4 && uniBytes.size() <= 4) {
+                uint32_t code = 0;
+                for (unsigned char c : codeBytes) code = (code << 8) | static_cast<uint32_t>(c);
+                out.push_back(CmapEntry{static_cast<int>(code), static_cast<int>(codeBytes.size()),
+                                        uniBytes});
             }
         }
         pendingHex.clear();
@@ -260,27 +261,37 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
             const std::string& loBytes = pendingHex[0];
             const std::string& hiBytes = pendingHex[1];
             const std::string& uniBytes = pendingHex[2];
-            if (!loBytes.empty() && loBytes.size() == hiBytes.size() && !uniBytes.empty()) {
-                int lo = 0, hi = 0;
-                for (unsigned char c : loBytes) lo = (lo << 8) | c;
-                for (unsigned char c : hiBytes) hi = (hi << 8) | c;
-                if (pendingHex.size() == 3) {
-                    // consecutive form: lo..hi -> u..u+n
-                    int unicode = 0;
-                    for (unsigned char c : uniBytes) unicode = (unicode << 8) | c;
-                    for (int code = lo; code <= hi; code++) {
-                        std::string ub(2, '\0');
-                        ub[0] = static_cast<char>((unicode >> 8) & 0xFF);
-                        ub[1] = static_cast<char>(unicode & 0xFF);
-                        out.push_back(CmapEntry{code, static_cast<int>(loBytes.size()), ub});
-                        unicode++;
-                    }
-                } else {
-                    // list form: pendingHex[2..] are the unicodes
-                    for (int code = lo, k = 2;
-                         code <= hi && k < static_cast<int>(pendingHex.size()); code++, k++) {
-                        out.push_back(
-                            CmapEntry{code, static_cast<int>(loBytes.size()), pendingHex[k]});
+            if (!loBytes.empty() && loBytes.size() == hiBytes.size() && loBytes.size() <= 4 &&
+                !uniBytes.empty() && uniBytes.size() <= 4) {
+                uint32_t lo = 0, hi = 0;
+                for (unsigned char c : loBytes) lo = (lo << 8) | static_cast<uint32_t>(c);
+                for (unsigned char c : hiBytes) hi = (hi << 8) | static_cast<uint32_t>(c);
+                if (lo <= hi) {
+                    if (pendingHex.size() == 3) {
+                        // consecutive form: lo..hi -> u..u+n, capped so a
+                        // crafted range cannot expand without bound
+                        constexpr uint32_t kMaxCmapRangeEntries = 1u << 16;
+                        if (hi - lo < kMaxCmapRangeEntries) {
+                            uint32_t unicode = 0;
+                            for (unsigned char c : uniBytes)
+                                unicode = (unicode << 8) | static_cast<uint32_t>(c);
+                            for (uint64_t code = lo; code <= hi; code++) {
+                                std::string ub(2, '\0');
+                                ub[0] = static_cast<char>((unicode >> 8) & 0xFF);
+                                ub[1] = static_cast<char>(unicode & 0xFF);
+                                out.push_back(CmapEntry{static_cast<int>(code),
+                                                        static_cast<int>(loBytes.size()), ub});
+                                unicode++;
+                            }
+                        }
+                    } else {
+                        // list form: pendingHex[2..] are the unicodes
+                        for (uint64_t code = lo, k = 2; code <= hi && k < pendingHex.size();
+                             code++, k++) {
+                            out.push_back(CmapEntry{static_cast<int>(code),
+                                                    static_cast<int>(loBytes.size()),
+                                                    pendingHex[static_cast<size_t>(k)]});
+                        }
                     }
                 }
             }

@@ -91,7 +91,10 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t* compressed, int64_
         uint8_t* raw = nullptr;
         int64_t rawLen = 0;
         int rc = jpdfium_brotli_decode(compressed, compressedLen, &raw, &rawLen);
-        if (rc != JPDFIUM_OK || !raw || rawLen <= 0) return JPDFIUM_ERR_INVALID;
+        if (rc != JPDFIUM_OK || !raw || rawLen <= 0) {
+            free(raw);
+            return JPDFIUM_ERR_INVALID;
+        }
 
         // Step 2: Flate (zlib) recompress
         uLongf destLen = compressBound(static_cast<uLong>(rawLen));

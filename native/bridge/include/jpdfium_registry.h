@@ -35,6 +35,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -47,16 +49,18 @@ class HandleRegistry {
     // 1024 slots holds far more live handles than any realistic document set;
     // the overflow path exists so the limit is never a correctness cliff.
     static constexpr size_t kSlots = 1024;
-
-    static HandleRegistry& instance() {
-        static HandleRegistry registry;
-        return registry;
-    }
+    static_assert(kSlots > 0 && (kSlots & (kSlots - 1)) == 0,
+                  "HandleRegistry slot count must be a power of two");
+    static_assert(std::atomic<const void*>::is_always_lock_free,
+                  "HandleRegistry requires lock-free pointer atomics");
+    static_assert(std::atomic<size_t>::is_always_lock_free,
+                  "HandleRegistry requires lock-free size_t atomics");
 
     void add(const void* w) {
         if (!w || w == tombstone()) return;
+        const size_t base = hash(w);
         for (size_t i = 0; i < kSlots; i++) {
-            size_t idx = (i + hash(w)) % kSlots;
+            size_t idx = (i + base) % kSlots;
             const void* cur = slots_[idx].load(std::memory_order_acquire);
             // CAS, not load-then-store: two concurrent adds could otherwise
             // claim the same slot and the second store would overwrite (leak)
@@ -75,8 +79,9 @@ class HandleRegistry {
         if (!w || w == tombstone()) return;
         // Erase from every slot holding w. See the duplicate-registration note
         // above: stopping at the first hit is a use-after-free.
+        const size_t base = hash(w);
         for (size_t i = 0; i < kSlots; i++) {
-            size_t idx = (i + hash(w)) % kSlots;
+            size_t idx = (i + base) % kSlots;
             const void* cur = slots_[idx].load(std::memory_order_acquire);
             if (cur == nullptr) break;
             if (cur == w) {
@@ -100,8 +105,9 @@ class HandleRegistry {
 
     bool contains(const void* w) const {
         if (!w || w == tombstone()) return false;
+        const size_t base = hash(w);
         for (size_t i = 0; i < kSlots; i++) {
-            size_t idx = (i + hash(w)) % kSlots;
+            size_t idx = (i + base) % kSlots;
             const void* cur = slots_[idx].load(std::memory_order_acquire);
             if (cur == nullptr) return false;
             if (cur == w) return true;
@@ -132,8 +138,8 @@ class HandleRegistry {
         return static_cast<size_t>(x) % kSlots;
     }
 
-    mutable std::atomic<const void*> slots_[kSlots]{};
-    mutable std::atomic<size_t> count_{0};
+    std::array<std::atomic<const void*>, kSlots> slots_{};
+    std::atomic<size_t> count_{0};
     mutable std::mutex overflow_mutex_;
     std::unordered_set<const void*> overflow_;
 };

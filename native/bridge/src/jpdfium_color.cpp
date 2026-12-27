@@ -339,7 +339,7 @@ bool ImageUsesDct(FPDF_PAGEOBJECT obj) {
 struct PendingImage {
     FPDF_PAGE page = nullptr;
     FPDF_PAGEOBJECT object = nullptr;
-    uint8_t* jpeg = nullptr;
+    std::unique_ptr<uint8_t, decltype(&std::free)> jpeg{nullptr, &std::free};
     int64_t length = 0;
 };
 
@@ -411,7 +411,9 @@ int32_t ConvertImageToCmykJpeg(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJEC
     if (rc != JPDFIUM_OK) return -1;
 
     if (pending) {
-        pending->push_back({page, obj, jpeg, jpeg_len});
+        pending->push_back({page, obj,
+                            std::unique_ptr<uint8_t, decltype(&std::free)>(jpeg, &std::free),
+                            jpeg_len});
         return 1;
     }
 
@@ -1314,6 +1316,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_document_images_to_cmyk_ex(int64_t doc_hand
         if (!pageTreeGenerateSafe(wrapper->core.get())) return JPDFIUM_ERR_NATIVE;
 
         const int page_count = FPDF_GetPageCount(wrapper->core->doc);
+        if (page_count < 0) return JPDFIUM_ERR_NOT_FOUND;
         std::vector<UniquePage> pages;
         std::vector<FPDF_PAGE> page_handles;
         pages.reserve(static_cast<size_t>(page_count));
@@ -1343,20 +1346,17 @@ JPDFIUM_EXPORT int32_t jpdfium_color_document_images_to_cmyk_ex(int64_t doc_hand
             }
         }
         if (failure != JPDFIUM_OK) {
-            for (PendingImage& image : pending) std::free(image.jpeg);
             return failure;
         }
 
         std::unordered_set<FPDF_PAGE> changed_pages;
         for (PendingImage& image : pending) {
             FPDF_PAGE page = image.page;
-            if (!EPDFImageObj_SetJpeg(&page, 1, image.object, image.jpeg,
+            if (!EPDFImageObj_SetJpeg(&page, 1, image.object, image.jpeg.get(),
                                       static_cast<size_t>(image.length))) {
-                for (PendingImage& remaining : pending) std::free(remaining.jpeg);
                 return JPDFIUM_ERR_NATIVE;
             }
-            std::free(image.jpeg);
-            image.jpeg = nullptr;
+            image.jpeg.reset();
             changed_pages.insert(image.page);
         }
         // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)

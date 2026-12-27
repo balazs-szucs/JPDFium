@@ -325,10 +325,6 @@ void deduplicateImages(QPDF& pdf) {
     }
 }
 
-extern "C" int32_t jpdfium_rust_encode_ccitt_g4(const uint8_t*, int64_t, int32_t, int32_t, int32_t,
-                                                uint8_t**, int64_t*);
-extern "C" void jpdfium_rust_free(uint8_t*);
-
 struct RustBuffer {
     uint8_t* ptr = nullptr;
     ~RustBuffer() {
@@ -1690,7 +1686,9 @@ bool splitType1(std::span<const uint8_t> in, FontProgram& out) {
             int hi = -1;
             for (char c : body) {
                 if (!std::isxdigit(uint8_t(c))) continue;
-                int v = std::isdigit(uint8_t(c)) ? c - '0' : (std::tolower(c) - 'a' + 10);
+                int v = std::isdigit(uint8_t(c))
+                            ? c - '0'
+                            : (std::tolower(static_cast<unsigned char>(c)) - 'a' + 10);
                 if (hi < 0)
                     hi = v;
                 else
@@ -1996,9 +1994,9 @@ std::map<uint32_t, uint32_t> parseToUnicode(QPDFObjectHandle const& font) {
         ++pos;
         std::string digits;
         while (pos < text.size() && text[pos] != '>') {
-            unsigned char c = uint8_t(text[pos++]);
-            if (std::isspace(c)) continue;
-            if (!std::isxdigit(c) || digits.size() >= 8) return false;
+            unsigned char c = static_cast<unsigned char>(text[pos++]);
+            if (std::isspace(static_cast<unsigned char>(c))) continue;
+            if (!std::isxdigit(static_cast<unsigned char>(c)) || digits.size() >= 8) return false;
             digits += char(c);
         }
         if (pos >= text.size() || digits.empty()) return false;
@@ -2461,7 +2459,7 @@ EmbedFontsResult embedFonts(std::function<void(QPDF&)> const& load,
                                 : targetName == "Symbol" || targetName == "ZapfDingbats";
             if (explicitCidMapping) {
                 for (auto const& [gid, unicode] : unicodeByGlyph(program.face, symbolic))
-                    cidUnicode[gid] = unicode;
+                    cidUnicode[static_cast<uint32_t>(gid)] = static_cast<uint32_t>(unicode);
             }
             if (!descriptor.isDictionary()) {
                 descriptor = newDescriptor(*qpdf, target, program.face, symbolic);

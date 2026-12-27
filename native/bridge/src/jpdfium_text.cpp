@@ -22,7 +22,7 @@
 // Bound JSON text extraction output. Per-char JSON size varies with font
 // name length, so the loops below check the accumulated size periodically
 // and fail instead of growing the string without limit on hostile inputs.
-constexpr size_t kMaxTextJsonBytes = 256u * 1024u * 1024u;
+constexpr size_t kMaxTextJsonBytes = size_t{256} * 1024 * 1024;
 // Append JSON scalars without std::ostringstream, which formats through the
 // locale facet and allocates on every value.
 static void appendJsonInt(std::string& out, int value) {
@@ -34,9 +34,11 @@ static void appendJsonInt(std::string& out, int value) {
 // Cursor variants write into a caller-sized stack buffer, so a char costs
 // one string append instead of about thirteen.
 template <size_t N>
-static char* putJsonLit(char* cur, const char (&lit)[N]) {
-    std::memcpy(cur, lit, N - 1);
-    return cur + N - 1;
+static char* putJsonLit(char* cur, char* end, const char (&lit)[N]) {
+    constexpr size_t len = N - 1;
+    if (cur > end || static_cast<size_t>(end - cur) < len) return end;
+    std::memcpy(cur, lit, len);
+    return cur + len;
 }
 
 static char* putJsonInt(char* cur, char* end, int value) {
@@ -53,8 +55,13 @@ static char* putJsonDouble(char* cur, char* end, double value) {
     // Precision 6 general format matches the previous "%g" output.
     auto result = std::to_chars(cur, end, value, std::chars_format::general, 6);
     if (result.ec == std::errc()) return result.ptr;
-    int n = std::snprintf(cur, static_cast<size_t>(end - cur), "%g", value);
-    return n > 0 ? cur + n : cur;
+    if (cur >= end) return cur;
+    const size_t avail = static_cast<size_t>(end - cur);
+    int n = std::snprintf(cur, avail, "%g", value);
+    if (n <= 0) return cur;
+    const size_t written =
+        std::min(static_cast<size_t>(n), avail - 1);  // snprintf may report a truncated length
+    return cur + written;
 }
 
 // UTF-8 -> UTF-16LE for FPDFText_FindStart (PDFium expects UTF-16LE, not wchar_t).
@@ -169,23 +176,23 @@ int32_t jpdfium_text_get_char_positions(int64_t page, char** json) {
             char* const tmpEnd = tmp + sizeof(tmp);
             if (!first) out.push_back(',');
             first = false;
-            cur = putJsonLit(cur, "{\"i\":");
+            cur = putJsonLit(cur, tmpEnd, "{\"i\":");
             cur = putJsonInt(cur, tmpEnd, i);
-            cur = putJsonLit(cur, ",\"u\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"u\":");
             cur = putJsonUint(cur, tmpEnd, uni);
-            cur = putJsonLit(cur, ",\"ox\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"ox\":");
             cur = putJsonDouble(cur, tmpEnd, ox);
-            cur = putJsonLit(cur, ",\"oy\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"oy\":");
             cur = putJsonDouble(cur, tmpEnd, oy);
-            cur = putJsonLit(cur, ",\"l\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"l\":");
             cur = putJsonDouble(cur, tmpEnd, l);
-            cur = putJsonLit(cur, ",\"r\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"r\":");
             cur = putJsonDouble(cur, tmpEnd, r);
-            cur = putJsonLit(cur, ",\"b\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"b\":");
             cur = putJsonDouble(cur, tmpEnd, b);
-            cur = putJsonLit(cur, ",\"t\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"t\":");
             cur = putJsonDouble(cur, tmpEnd, t);
-            *cur++ = '}';
+            if (cur < tmpEnd) *cur++ = '}';
             out.append(tmp, static_cast<size_t>(cur - tmp));
         }
         out.push_back(']');
@@ -249,26 +256,30 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             char* const tmpEnd = tmp + sizeof(tmp);
             if (!first) out.push_back(',');
             first = false;
-            cur = putJsonLit(cur, "{\"i\":");
+            cur = putJsonLit(cur, tmpEnd, "{\"i\":");
             cur = putJsonInt(cur, tmpEnd, i);
-            cur = putJsonLit(cur, ",\"u\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"u\":");
             cur = putJsonUint(cur, tmpEnd, uni);
-            cur = putJsonLit(cur, ",\"x\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"x\":");
             cur = putJsonDouble(cur, tmpEnd, l);
-            cur = putJsonLit(cur, ",\"y\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"y\":");
             cur = putJsonDouble(cur, tmpEnd, b);
-            cur = putJsonLit(cur, ",\"w\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"w\":");
             cur = putJsonDouble(cur, tmpEnd, r - l);
-            cur = putJsonLit(cur, ",\"h\":");
+            cur = putJsonLit(cur, tmpEnd, ",\"h\":");
             cur = putJsonDouble(cur, tmpEnd, t - b);
-            cur = putJsonLit(cur, ",\"font\":\"");
+            cur = putJsonLit(cur, tmpEnd, ",\"font\":\"");
             for (const char* c = fontbuf; *c; ++c) {
-                if (*c == '"' || *c == '\\') *cur++ = '\\';
+                if (*c == '"' || *c == '\\') {
+                    if (cur >= tmpEnd) break;
+                    *cur++ = '\\';
+                }
+                if (cur >= tmpEnd) break;
                 *cur++ = *c;
             }
-            cur = putJsonLit(cur, "\",\"size\":");
+            cur = putJsonLit(cur, tmpEnd, "\",\"size\":");
             cur = putJsonDouble(cur, tmpEnd, static_cast<double>(size));
-            *cur++ = '}';
+            if (cur < tmpEnd) *cur++ = '}';
             out.append(tmp, static_cast<size_t>(cur - tmp));
         }
         out.push_back(']');

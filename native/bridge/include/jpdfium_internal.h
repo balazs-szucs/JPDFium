@@ -1,8 +1,13 @@
 #pragma once
 #include <fpdf_annot.h>
 #include <fpdf_edit.h>
+#include <fpdf_save.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <cstddef>
@@ -23,6 +28,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "jpdfium.h"
 #include "jpdfium_registry.h"
 
 // True when regenerating content on `doc` cannot make PDFium enumerate a
@@ -46,18 +52,6 @@ struct TransparentStringEqual {
         return a == b;
     }
 };
-
-#define JPDFIUM_OK (0)
-#define JPDFIUM_ERR_INVALID (-1)
-#define JPDFIUM_ERR_IO (-2)
-#define JPDFIUM_ERR_PASSWORD (-3)
-#define JPDFIUM_ERR_NOT_FOUND (-4)
-#define JPDFIUM_ERR_REDACTED_SAVE (-5)        // incremental save refused after redaction
-#define JPDFIUM_ERR_UNCOMMITTED_MARKS (-6)    // save refused: uncommitted REDACT annotations
-#define JPDFIUM_ERR_REDACT_INCOMPLETE (-7)    // post-redaction audit found remaining text
-#define JPDFIUM_ERR_REDACT_UNVERIFIABLE (-8)  // redaction could not run/verify (no silent degrade)
-#define JPDFIUM_ERR_CONTENT_MUTATED (-10)     // operation modified content, then failed
-#define JPDFIUM_ERR_NATIVE (-99)
 
 inline int translatePdfiumError() {
     switch (FPDF_GetLastError()) {
@@ -90,7 +84,7 @@ constexpr int kMaxRedactionCoverMcid = 1 << 16;
 // returned to Java land in a byte[], so nothing larger than INT32_MAX is usable.
 // Fuzz builds cap lower so a single input cannot exhaust the fuzzer's RSS limit.
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-constexpr size_t kMaxInMemorySaveBytes = 256u * 1024u * 1024u;  // 256 MiB
+constexpr size_t kMaxInMemorySaveBytes = size_t{256} * 1024 * 1024;  // 256 MiB
 #else
 constexpr size_t kMaxInMemorySaveBytes = static_cast<size_t>(INT32_MAX);
 #endif
@@ -100,6 +94,46 @@ constexpr size_t kMaxInMemorySaveBytes = static_cast<size_t>(INT32_MAX);
 constexpr bool inMemorySaveFits(size_t buffered, size_t more) {
     return more <= kMaxInMemorySaveBytes && buffered <= kMaxInMemorySaveBytes - more;
 }
+
+// FPDF_FILEWRITE sink appending to an in-memory byte vector with the shared
+// save budget (and an optional tighter caller budget).
+struct VectorFileWriter : FPDF_FILEWRITE {
+    std::vector<uint8_t>* out = nullptr;
+    bool overflowed = false;
+    bool budgetExceeded = false;
+    uint64_t maxBytes = 0;  // 0 = only kMaxInMemorySaveBytes applies
+
+    VectorFileWriter() = default;
+    explicit VectorFileWriter(std::vector<uint8_t>& target, uint64_t max_bytes = 0) {
+        init(target, max_bytes);
+    }
+    void init(std::vector<uint8_t>& target, uint64_t max_bytes = 0) {
+        version = 1;
+        WriteBlock = Write;
+        out = &target;
+        maxBytes = max_bytes;
+    }
+
+    static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
+        auto* writer = static_cast<VectorFileWriter*>(self);
+        if (!writer->out || !inMemorySaveFits(writer->out->size(), size)) {
+            writer->overflowed = true;
+            return 0;
+        }
+        if (writer->maxBytes > 0 &&
+            (size > writer->maxBytes || writer->out->size() > writer->maxBytes - size)) {
+            writer->budgetExceeded = true;
+            return 0;
+        }
+        try {
+            const auto* bytes = static_cast<const uint8_t*>(data);
+            writer->out->insert(writer->out->end(), bytes, bytes + size);
+            return 1;
+        } catch (...) {
+            return 0;  // never let exceptions cross the C callback
+        }
+    }
+};
 
 struct RedactionCoverTag {
     int mcid = -1;
@@ -171,6 +205,10 @@ struct RedactArea {
 
 // Shared document state.
 struct DocCore {
+    DocCore() = default;
+    DocCore(const DocCore&) = delete;
+    DocCore& operator=(const DocCore&) = delete;
+
     FPDF_DOCUMENT doc = nullptr;
     bool contentRedacted = false;
     bool formContentRedacted = false;
@@ -235,16 +273,22 @@ struct DocCore {
     // The borrow is exclusive because callers serialize on the PDFium domain.
     RasterFrame rasterFrame{};
 
-    // NOLINTNEXTLINE(bugprone-exception-escape)
     ~DocCore() {
         clearRedactPatternCache();
         if (!ownedPath.empty()) {
-            std::error_code ec;
-            std::filesystem::remove(
-                std::filesystem::path(std::u8string(
-                    reinterpret_cast<const char8_t*>(ownedPath.data()),
-                    reinterpret_cast<const char8_t*>(ownedPath.data()) + ownedPath.size())),
-                ec);
+#if defined(_WIN32)
+            try {
+                std::error_code ec;
+                std::filesystem::remove(
+                    std::filesystem::path(std::u8string(
+                        reinterpret_cast<const char8_t*>(ownedPath.data()),
+                        reinterpret_cast<const char8_t*>(ownedPath.data()) + ownedPath.size())),
+                    ec);
+            } catch (...) {
+            }
+#else
+            ::unlink(ownedPath.c_str());
+#endif
         }
     }
 
@@ -339,6 +383,9 @@ struct DocWrapper {
 };
 
 struct PageWrapper {
+    PageWrapper(const PageWrapper&) = delete;
+    PageWrapper& operator=(const PageWrapper&) = delete;
+
     FPDF_PAGE page = nullptr;
     FPDF_DOCUMENT doc = nullptr;  // non-owning reference; needed by page-level APIs that also
                                   // require the document
@@ -479,31 +526,6 @@ class FlashTextHandleRegistry {
    public:
     static FlashTextHandleRegistry& instance() {
         static FlashTextHandleRegistry r;
-        return r;
-    }
-    void add(const void* w) {
-        registry().add(w);
-    }
-    void remove(const void* w) {
-        registry().remove(w);
-    }
-    bool contains(const void* w) const {
-        return registry().contains(w);
-    }
-
-   private:
-    static HandleRegistry& registry() {
-        static HandleRegistry r;
-        return r;
-    }
-};
-
-// Backwards-compatible alias for call sites that only need "aux, not doc/page".
-// New code uses the kind-specific registries above.
-class AuxHandleRegistry {
-   public:
-    static AuxHandleRegistry& instance() {
-        static AuxHandleRegistry r;
         return r;
     }
     void add(const void* w) {
@@ -699,3 +721,13 @@ enum Position : std::uint8_t {
     POSITION_BOTTOM_CENTER = 7,
     POSITION_BOTTOM_RIGHT = 8
 };
+
+static_assert(POSITION_TOP_LEFT == JPDFIUM_POSITION_TOP_LEFT);
+static_assert(POSITION_TOP_CENTER == JPDFIUM_POSITION_TOP_CENTER);
+static_assert(POSITION_TOP_RIGHT == JPDFIUM_POSITION_TOP_RIGHT);
+static_assert(POSITION_MIDDLE_LEFT == JPDFIUM_POSITION_MIDDLE_LEFT);
+static_assert(POSITION_CENTER == JPDFIUM_POSITION_CENTER);
+static_assert(POSITION_MIDDLE_RIGHT == JPDFIUM_POSITION_MIDDLE_RIGHT);
+static_assert(POSITION_BOTTOM_LEFT == JPDFIUM_POSITION_BOTTOM_LEFT);
+static_assert(POSITION_BOTTOM_CENTER == JPDFIUM_POSITION_BOTTOM_CENTER);
+static_assert(POSITION_BOTTOM_RIGHT == JPDFIUM_POSITION_BOTTOM_RIGHT);

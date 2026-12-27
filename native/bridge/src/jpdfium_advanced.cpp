@@ -24,6 +24,7 @@
 #endif
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -277,8 +278,10 @@ struct FlashTextProcessor {
                 node = it->second.get();
                 if (!node->keyword.empty()) {
                     // Check word boundary: must be at start/end or adjacent to non-alphanumeric
-                    bool leftBound = (j - (j - i) == 0) || !isalnum(text[j - (j - i) - 1]);
-                    bool rightBound = (j + 1 >= textLen) || !isalnum(text[j + 1]);
+                    bool leftBound =
+                        (i == 0) || !std::isalnum(static_cast<unsigned char>(text[i - 1]));
+                    bool rightBound = (j + 1 >= textLen) ||
+                                      !std::isalnum(static_cast<unsigned char>(text[j + 1]));
                     if (leftBound && rightBound) {
                         matchEnd = j + 1;
                         matchKeyword = node->keyword;
@@ -410,9 +413,12 @@ void jpdfium_flashtext_free(int64_t handle) noexcept {
 #include "jpdfium_internal.h"
 
 static FT_Library ft_lib = nullptr;
+static std::once_flag ft_lib_once;
 
 static void ensure_freetype_init() {
-    if (!ft_lib) FT_Init_FreeType(&ft_lib);
+    std::call_once(ft_lib_once, [] {
+        if (!ft_lib) FT_Init_FreeType(&ft_lib);
+    });
 }
 
 int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, int64_t* len) {
@@ -736,27 +742,7 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 // Save an FPDF_DOCUMENT to a byte vector. Returns JPDFIUM_ERR_TOO_LARGE when the
 // output would pass kMaxInMemorySaveBytes, JPDFIUM_ERR_IO for any other failure.
 static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
-    struct BufWriter : FPDF_FILEWRITE {
-        std::vector<uint8_t>* buf = nullptr;
-        bool overflowed = false;
-        static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
-            auto* bw = static_cast<BufWriter*>(self);
-            if (!inMemorySaveFits(bw->buf->size(), size)) {
-                bw->overflowed = true;
-                return 0;
-            }
-            try {
-                const auto* src = static_cast<const uint8_t*>(data);
-                bw->buf->insert(bw->buf->end(), src, src + size);
-                return 1;
-            } catch (...) {
-                return 0;  // never let exceptions cross the C callback
-            }
-        }
-    } bw;
-    bw.version = 1;
-    bw.WriteBlock = BufWriter::Write;
-    bw.buf = &out;
+    VectorFileWriter bw(out);
     const bool ok = FPDF_SaveAsCopy(doc, &bw, FPDF_NO_INCREMENTAL) != 0;
     if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
     return ok ? JPDFIUM_OK : JPDFIUM_ERR_IO;
@@ -1864,23 +1850,27 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
         }
 
         UErrorCode status = U_ZERO_ERROR;
-        UBiDi* bidi = ubidi_open();
-        ubidi_setPara(bidi, utext.getBuffer(), length, UBIDI_DEFAULT_LTR, nullptr, &status);
+        UBiDi* rawBidi = ubidi_open();
+        if (!rawBidi) {
+            *result = strdup(text);
+            return JPDFIUM_OK;
+        }
+        std::unique_ptr<UBiDi, decltype(&ubidi_close)> bidi(rawBidi, &ubidi_close);
+        ubidi_setPara(bidi.get(), utext.getBuffer(), length, UBIDI_DEFAULT_LTR, nullptr, &status);
 
         if (U_FAILURE(status)) {
-            ubidi_close(bidi);
             *result = strdup(text);
             return JPDFIUM_OK;
         }
 
         // Get visual ordering
         icu::UnicodeString visual(length, 0, 0);
-        int32_t runCount = ubidi_countRuns(bidi, &status);
+        int32_t runCount = ubidi_countRuns(bidi.get(), &status);
         int32_t visPos = 0;
 
         for (int32_t i = 0; i < runCount; i++) {
             int32_t logStart, runLen;
-            UBiDiDirection dir = ubidi_getVisualRun(bidi, i, &logStart, &runLen);
+            UBiDiDirection dir = ubidi_getVisualRun(bidi.get(), i, &logStart, &runLen);
             if (dir == UBIDI_RTL) {
                 for (int32_t j = logStart + runLen - 1; j >= logStart; --j) {
                     visual.setCharAt(visPos++, utext.charAt(j));
@@ -1891,8 +1881,6 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
                 }
             }
         }
-
-        ubidi_close(bidi);
 
         std::string utf8;
         visual.toUTF8String(utf8);

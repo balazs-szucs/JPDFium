@@ -132,7 +132,7 @@ FPDF_BITMAP decodeWithExternalDecoder(FPDF_PAGEOBJECT imageObj, unsigned int src
     if (!bmp) return nullptr;
     auto* dst = static_cast<uint8_t*>(FPDFBitmap_GetBuffer(bmp));
     const int stride = FPDFBitmap_GetStride(bmp);
-    if (!dst || stride < static_cast<int>(srcW) * 4) {
+    if (!dst || stride <= 0 || static_cast<int64_t>(stride) < static_cast<int64_t>(srcW) * 4) {
         FPDFBitmap_Destroy(bmp);
         return nullptr;
     }
@@ -364,6 +364,10 @@ bool eraseImagePixels(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJECT imageOb
     } else if (fmt == FPDFBitmap_BGRx || fmt == FPDFBitmap_BGRA) {
         bpp = 4;
     } else {
+        FPDFBitmap_Destroy(bmp);
+        return false;
+    }
+    if (stride <= 0 || static_cast<int64_t>(stride) < static_cast<int64_t>(w) * bpp) {
         FPDFBitmap_Destroy(bmp);
         return false;
     }

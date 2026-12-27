@@ -22,7 +22,9 @@ struct DocCore;
 struct ErasedGrayImage;
 
 #ifdef JPDFIUM_HAS_PCRE2
+#ifndef PCRE2_CODE_UNIT_WIDTH
 #define PCRE2_CODE_UNIT_WIDTH 32
+#endif
 #include <pcre2.h>
 #endif
 
@@ -38,12 +40,12 @@ struct ErasedGrayImage;
 // (kMaxFormLevel in core/fpdfapi/page/cpdf_streamcontentparser.cpp), so deeper
 // nesting cannot appear in the page-object model either; mirror that limit to
 // stay safe against self-referential form streams.
-static constexpr int kMaxFormNesting = 40;
+inline constexpr int kMaxFormNesting = 40;
 inline bool isLineEndHyphen(FPDF_TEXTPAGE textPage, int index, unsigned int unicode) {
     return unicode == 0xFFFE || FPDFText_IsHyphen(textPage, index) == 1;
 }
 
-static constexpr FS_MATRIX kIdentityMatrix{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+inline constexpr FS_MATRIX kIdentityMatrix{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
 
 // One redaction box. A pattern match that wraps across lines or columns is
 // split into one TextMatch per line so each box covers only its own line;
@@ -81,13 +83,37 @@ struct Pcre2Pattern {
         o.jst = nullptr;
         o.ownsCode = false;
     }
+    Pcre2Pattern& operator=(Pcre2Pattern&& o) noexcept {
+        if (this != &o) {
+            release();
+            code = o.code;
+            md = o.md;
+            mctx = o.mctx;
+            jst = o.jst;
+            ownsCode = o.ownsCode;
+            o.code = nullptr;
+            o.md = nullptr;
+            o.mctx = nullptr;
+            o.jst = nullptr;
+            o.ownsCode = false;
+        }
+        return *this;
+    }
     ~Pcre2Pattern() {
+        release();
+    }
+    void release() noexcept {
         if (mctx) pcre2_match_context_free(mctx);
         if (md) pcre2_match_data_free(md);
         if (ownsCode) {
             if (jst) pcre2_jit_stack_free(jst);
             if (code) pcre2_code_free(code);
         }
+        code = nullptr;
+        md = nullptr;
+        mctx = nullptr;
+        jst = nullptr;
+        ownsCode = false;
     }
     bool valid() const {
         return code && md && mctx;
@@ -100,6 +126,9 @@ struct CachedPcre2Pattern {
     std::vector<pcre2_code*> codes;
     pcre2_jit_stack* jst = nullptr;
 
+    CachedPcre2Pattern() = default;
+    CachedPcre2Pattern(const CachedPcre2Pattern&) = delete;
+    CachedPcre2Pattern& operator=(const CachedPcre2Pattern&) = delete;
     ~CachedPcre2Pattern() {
         if (jst) pcre2_jit_stack_free(jst);
         for (pcre2_code* c : codes) {
@@ -143,6 +172,10 @@ std::vector<uint16_t> u32_to_utf16le(const std::u32string& us);
 std::u32string fpdfWcharBufToU32(const FPDF_WCHAR* buf, size_t n);
 bool isFullyContained(float al, float ab, float ar, float at, float bl, float bb, float br,
                       float bt);
+// Axis-aligned bounds of rect (l,b,r,t) under `m`, expanded to cover all four
+// transformed corners. Shared by crop bounds checks in audit and fission.
+void transformRectBounds(float l, float b, float r, float t, const FS_MATRIX& m, float& outL,
+                         float& outB, float& outR, float& outT);
 FS_RECTF makePageRect(float l, float b, float r, float t);
 bool rectsOverlap(float al, float ab, float ar, float at, float bl, float bb, float br, float bt);
 void markTouchedByRects(FPDF_TEXTPAGE textPage, int count, const std::vector<FS_RECTF>& rects,

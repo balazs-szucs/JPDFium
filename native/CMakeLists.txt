@@ -17,6 +17,14 @@ if(ENABLE_CLANG_TIDY)
   set(CMAKE_CXX_CLANG_TIDY "${CLANG_TIDY_EXE}")
 endif()
 
+# Native smoke tests (CTest). Exercises the bridge end-to-end without the
+# JVM: doc open -> page count -> page open -> render -> free -> close.
+option(JPDFIUM_BUILD_TESTS "Build native smoke tests (CTest)" ON)
+
+# libFuzzer harness for the bridge's untrusted-input boundary
+# (doc_open_bytes / render / text / save). Requires Clang.
+option(JPDFIUM_BUILD_FUZZERS "Build libFuzzer fuzz targets" OFF)
+
 # Sanitizer support (dev/CI builds). Usage:
 #   cmake -DJPDFIUM_SANITIZE=address,undefined
 # Applies -fsanitize=<san> + -fno-omit-frame-pointer to all native targets
@@ -60,19 +68,10 @@ if(JPDFIUM_SANITIZE AND NOT MSVC)
       endif()
     else()
       unset(_jpdfium_shared_san_flag)
-      unset(_jpdfium_shared_san_flag CACHE)
     endif()
     message(STATUS "Sanitizers enabled: ${JPDFIUM_SANITIZE}")
   endif()
 endif()
-
-# Native smoke tests (CTest). Exercises the bridge end-to-end without the
-# JVM: doc open -> page count -> page open -> render -> free -> close.
-option(JPDFIUM_BUILD_TESTS "Build native smoke tests (CTest)" ON)
-
-# libFuzzer harness for the bridge's untrusted-input boundary
-# (doc_open_bytes / render / text / save). Requires Clang.
-option(JPDFIUM_BUILD_FUZZERS "Build libFuzzer fuzz targets" OFF)
 
 # Platform detection
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -373,18 +372,16 @@ if(JPDFIUM_USE_PDFIUM)
             set_property(TARGET jpdfium APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bridge/jpdfium.map")
         endif()
         # PDFium static archives reference platform libs that we'd otherwise
-        # get transitively via libpdfium.so's NEEDED entries.
-        if(UNIX AND NOT APPLE)
-            target_link_libraries(jpdfium PRIVATE pthread ${CMAKE_DL_LIBS} m)
-            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-                execute_process(
-                    COMMAND ${CMAKE_CXX_COMPILER} --rtlib=compiler-rt --print-libgcc-file-name
-                    OUTPUT_VARIABLE _jpdfium_clang_builtins
-                    OUTPUT_STRIP_TRAILING_WHITESPACE
-                    ERROR_QUIET)
-                if(_jpdfium_clang_builtins AND EXISTS "${_jpdfium_clang_builtins}")
-                    target_link_options(jpdfium PRIVATE "--rtlib=compiler-rt" "--unwindlib=libgcc")
-                endif()
+        # get transitively via libpdfium.so's NEEDED entries. The Rust staticlib
+        # link line below adds the same system libraries on these platforms.
+        if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            execute_process(
+                COMMAND ${CMAKE_CXX_COMPILER} --rtlib=compiler-rt --print-libgcc-file-name
+                OUTPUT_VARIABLE _jpdfium_clang_builtins
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET)
+            if(_jpdfium_clang_builtins AND EXISTS "${_jpdfium_clang_builtins}")
+                target_link_options(jpdfium PRIVATE "--rtlib=compiler-rt" "--unwindlib=libgcc")
             endif()
         endif()
         if(APPLE)
@@ -1085,123 +1082,36 @@ if(JPDFIUM_BUILD_FUZZERS)
                                    -fno-omit-frame-pointer)
         endif()
     endif()
-    add_executable(jpdfium_fuzz bridge/fuzz/jpdfium_fuzz.cpp)
-    target_include_directories(jpdfium_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
-                           -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
-    if(JPDFIUM_USE_PDFIUM)
-        target_link_libraries(jpdfium_fuzz PRIVATE jpdfium)
-        if(PDFIUM_LINK_MODE STREQUAL "component")
-            target_link_options(jpdfium_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
-        endif()
-    else()
-        target_link_libraries(jpdfium_fuzz PRIVATE jpdfium_stub)
-    endif()
-
-    add_executable(jpdfium_lifecycle_fuzz bridge/fuzz/jpdfium_lifecycle_fuzz.cpp)
-    target_include_directories(jpdfium_lifecycle_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_lifecycle_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
-                           -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_lifecycle_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
-    if(JPDFIUM_USE_PDFIUM)
-        target_link_libraries(jpdfium_lifecycle_fuzz PRIVATE jpdfium)
-        if(PDFIUM_LINK_MODE STREQUAL "component")
-            target_link_options(jpdfium_lifecycle_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
-        endif()
-    else()
-        target_link_libraries(jpdfium_lifecycle_fuzz PRIVATE jpdfium_stub)
-    endif()
-
-    add_executable(jpdfium_codec_fuzz bridge/fuzz/jpdfium_codec_fuzz.cpp)
-    target_include_directories(jpdfium_codec_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_codec_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
-                           -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_codec_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
-    if(JPDFIUM_USE_PDFIUM)
-        target_link_libraries(jpdfium_codec_fuzz PRIVATE jpdfium)
-        if(PDFIUM_LINK_MODE STREQUAL "component")
-            target_link_options(jpdfium_codec_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
-        endif()
-    else()
-        target_link_libraries(jpdfium_codec_fuzz PRIVATE jpdfium_stub)
-    endif()
-
-    add_executable(jpdfium_font_fuzz bridge/fuzz/jpdfium_font_fuzz.cpp)
-    target_include_directories(jpdfium_font_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_font_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
-                           -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_font_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
-    if(JPDFIUM_USE_PDFIUM)
-        target_link_libraries(jpdfium_font_fuzz PRIVATE jpdfium)
-        if(PDFIUM_LINK_MODE STREQUAL "component")
-            target_link_options(jpdfium_font_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
-        endif()
-    else()
-        target_link_libraries(jpdfium_font_fuzz PRIVATE jpdfium_stub)
-    endif()
-
-    add_executable(jpdfium_stream_fuzz bridge/fuzz/jpdfium_stream_fuzz.cpp)
-    target_include_directories(jpdfium_stream_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_stream_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
-                           -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_stream_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
-    if(JPDFIUM_USE_PDFIUM)
-        target_link_libraries(jpdfium_stream_fuzz PRIVATE jpdfium)
-        if(PDFIUM_LINK_MODE STREQUAL "component")
-            target_link_options(jpdfium_stream_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
-        endif()
-    else()
-        target_link_libraries(jpdfium_stream_fuzz PRIVATE jpdfium_stub)
-    endif()
-
-    add_executable(jpdfium_filter_fuzz bridge/fuzz/jpdfium_filter_fuzz.cpp)
-    target_include_directories(jpdfium_filter_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_filter_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
-                           -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_filter_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
-    if(JPDFIUM_USE_PDFIUM)
-        target_link_libraries(jpdfium_filter_fuzz PRIVATE jpdfium)
-        if(PDFIUM_LINK_MODE STREQUAL "component")
-            target_link_options(jpdfium_filter_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
-        endif()
-    else()
-        target_link_libraries(jpdfium_filter_fuzz PRIVATE jpdfium_stub)
-    endif()
-
-    # Fast parse-only target. jpdfium_fuzz spends its budget on repair,
-    # zopfli and redact and runs at about 1-3 exec/s.
-    add_executable(jpdfium_parse_fuzz bridge/fuzz/jpdfium_parse_fuzz.cpp)
-    target_include_directories(jpdfium_parse_fuzz PRIVATE bridge/include)
-    target_compile_options(jpdfium_parse_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
-                           -fno-omit-frame-pointer -g)
-    target_link_options(jpdfium_parse_fuzz PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
-    if(JPDFIUM_USE_PDFIUM)
-        target_link_libraries(jpdfium_parse_fuzz PRIVATE jpdfium)
-        if(PDFIUM_LINK_MODE STREQUAL "component")
-            target_link_options(jpdfium_parse_fuzz PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
-        endif()
-    else()
-        target_link_libraries(jpdfium_parse_fuzz PRIVATE jpdfium_stub)
-    endif()
-
-    # Feature-level targets keep document mutation and redaction paths out of
-    # the parser target: split/merge/crop/sanitize and redaction/metadata each
-    # get a dedicated corpus and crash artifact.
-    foreach(feature_target IN ITEMS jpdfium_document_ops_fuzz jpdfium_redact_fuzz)
-        add_executable(${feature_target} bridge/fuzz/${feature_target}.cpp)
-        target_include_directories(${feature_target} PRIVATE bridge/include)
-        target_compile_options(${feature_target} PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
+    function(jpdfium_add_fuzzer target)
+        add_executable(${target} bridge/fuzz/${target}.cpp)
+        target_include_directories(${target} PRIVATE bridge/include)
+        target_compile_options(${target} PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE}
                                -fno-omit-frame-pointer -g)
-        target_link_options(${feature_target} PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
+        target_link_options(${target} PRIVATE -fsanitize=fuzzer,${JPDFIUM_FUZZ_SANITIZE})
         if(JPDFIUM_USE_PDFIUM)
-            target_link_libraries(${feature_target} PRIVATE jpdfium)
+            target_link_libraries(${target} PRIVATE jpdfium)
             if(PDFIUM_LINK_MODE STREQUAL "component")
-                target_link_options(${feature_target} PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
+                target_link_options(${target} PRIVATE "-Wl,-rpath,${PDFIUM_LIB_DIR}")
             endif()
         else()
-            target_link_libraries(${feature_target} PRIVATE jpdfium_stub)
+            target_link_libraries(${target} PRIVATE jpdfium_stub)
         endif()
+    endfunction()
+
+    # jpdfium_fuzz spends its budget on repair, zopfli and redact; the
+    # feature-level targets below keep document mutation and redaction paths
+    # out of the parse-only target (jpdfium_parse_fuzz).
+    foreach(fuzz_target IN ITEMS
+            jpdfium_fuzz
+            jpdfium_lifecycle_fuzz
+            jpdfium_codec_fuzz
+            jpdfium_font_fuzz
+            jpdfium_stream_fuzz
+            jpdfium_filter_fuzz
+            jpdfium_parse_fuzz
+            jpdfium_document_ops_fuzz
+            jpdfium_redact_fuzz)
+        jpdfium_add_fuzzer(${fuzz_target})
     endforeach()
 endif()
 
@@ -1211,4 +1121,4 @@ if(JPDFIUM_USE_PDFIUM)
         LIBRARY DESTINATION lib
         RUNTIME DESTINATION bin)
 endif()
-install(DIRECTORY bridge/include/ DESTINATION include)
+install(FILES bridge/include/jpdfium.h bridge/include/jpdfium_rust.h DESTINATION include)
