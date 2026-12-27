@@ -2,12 +2,13 @@ import com.diffplug.gradle.spotless.SpotlessExtension
 import com.github.spotbugs.snom.Confidence
 import com.github.spotbugs.snom.Effort
 import com.github.spotbugs.snom.SpotBugsTask
-import java.util.zip.Deflater
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
+import jpdfium.configureJpdfiumPom
+import jpdfium.configureJpdfiumRepositories
+import jpdfium.configureJpdfiumSigning
+import jpdfium.repackJar
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
+import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 
 plugins {
@@ -163,28 +164,7 @@ tasks.withType<Javadoc> {
 tasks.withType<Jar>().configureEach {
     doLast {
         if ((project.name == "jpdfium-fonts" && name == "jar") || name == "jmhJar") return@doLast
-        val jarFile = archiveFile.get().asFile
-        if (!jarFile.exists()) return@doLast
-        val tmp = File(jarFile.parentFile, jarFile.name + ".repack")
-        try {
-            ZipFile(jarFile).use { zip ->
-                ZipOutputStream(tmp.outputStream().buffered()).use { out ->
-                    out.setLevel(Deflater.BEST_COMPRESSION)
-                    zip.entries().asSequence().sortedBy { it.name }.forEach { entry ->
-                        val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                        val copy = ZipEntry(entry.name)
-                        copy.time = entry.time
-                        copy.method = ZipEntry.DEFLATED
-                        out.putNextEntry(copy)
-                        out.write(bytes)
-                        out.closeEntry()
-                    }
-                }
-            }
-            tmp.copyTo(jarFile, overwrite = true)
-        } finally {
-            tmp.delete()
-        }
+        repackJar(archiveFile.get().asFile)
     }
 }
 
@@ -207,7 +187,7 @@ tasks.withType<JavaCompile> {
         check("InlineMeSuggester", CheckSeverity.OFF)
         check("ArrayRecordComponent", CheckSeverity.OFF)
         check("MixedMutabilityReturnType", CheckSeverity.OFF)
-            check("StringSplitter", CheckSeverity.OFF)
+        check("StringSplitter", CheckSeverity.OFF)
     }
 }
 
@@ -217,13 +197,13 @@ tasks.matching { it.name.lowercase().contains("jmh") }.configureEach {
     }
 }
 
+val libs = extensions.getByType<VersionCatalogsExtension>().named("libs")
+
 dependencies {
-    // JUnit lives in buildSrc convention plugins; version catalogs don't expose
-    // accessors to precompiled script plugins in Gradle 9, so the coordinate
-    // stays a literal here. The version is the single source of truth in
-    // gradle/libs.versions.toml (`junit`) - keep the two in step.
+    // Version catalogs don't expose generated accessors to precompiled script
+    // plugins, so resolve the catalog entries through the extension instead.
     errorprone("com.google.errorprone:error_prone_core:2.52.0")
-    testImplementation(platform("org.junit:junit-bom:6.1.3"))
+    testImplementation(platform(libs.findLibrary("junit-bom").get()))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
@@ -259,77 +239,21 @@ publishing {
             from(components["java"])
 
             pom {
-                name.set("JPDFium")
-                description.set("PDF rendering, editing, and redaction for Java, powered by PDFium")
-                url.set("https://github.com/Stirling-Tools/JPDFium")
-
                 // The resource-only font pack is distributed under the font
                 // licenses, not the library's MIT license. Its module build
                 // declares those licenses itself.
-                if (project.name != "jpdfium-fonts") {
-                    licenses {
-                        license {
-                            name.set("MIT License")
-                            url.set("https://opensource.org/licenses/MIT")
-                        }
-                    }
-                }
-
-                developers {
-                    developer {
-                        id.set("stirling-tools")
-                        name.set("Stirling Tools")
-                        url.set("https://github.com/Stirling-Tools")
-                    }
-                }
-
-                scm {
-                    connection.set("scm:git:git://github.com/Stirling-Tools/JPDFium.git")
-                    developerConnection.set("scm:git:ssh://github.com/Stirling-Tools/JPDFium.git")
-                    url.set("https://github.com/Stirling-Tools/JPDFium")
-                }
+                configureJpdfiumPom(
+                    artifactName = "JPDFium",
+                    artifactDescription = "PDF rendering, editing, and redaction for Java, powered by PDFium",
+                    includeMitLicense = project.name != "jpdfium-fonts",
+                )
             }
         }
     }
-
-    repositories {
-        maven {
-            name = "centralPortal"
-            val releasesUrl = uri("https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/")
-            val snapshotsUrl = uri("https://central.sonatype.com/repository/maven-snapshots/")
-            url = if (version.toString().endsWith("SNAPSHOT")) snapshotsUrl else releasesUrl
-            credentials {
-                username = findProperty("centralPortalUsername")?.toString()
-                    ?: findProperty("ossrhUsername")?.toString()
-                    ?: System.getenv("CENTRAL_PORTAL_USERNAME")
-                    ?: System.getenv("OSSRH_USERNAME") ?: ""
-                password = findProperty("centralPortalPassword")?.toString()
-                    ?: findProperty("ossrhPassword")?.toString()
-                    ?: System.getenv("CENTRAL_PORTAL_PASSWORD")
-                    ?: System.getenv("OSSRH_PASSWORD") ?: ""
-            }
-        }
-        maven {
-            name = "githubPackages"
-            val targetRepo = (findProperty("githubPackagesRepo")?.toString()
-                ?: System.getenv("GITHUB_REPOSITORY")
-                ?: "Stirling-Tools/JPDFium")
-            url = uri("https://maven.pkg.github.com/$targetRepo")
-            credentials {
-                username = findProperty("githubActor")?.toString()
-                    ?: System.getenv("GITHUB_ACTOR") ?: ""
-                password = findProperty("githubToken")?.toString()
-                    ?: System.getenv("GITHUB_TOKEN") ?: ""
-            }
-        }
-    }
+    configureJpdfiumRepositories(project)
 }
 
+val mavenJavaPublication = publishing.publications["mavenJava"] as MavenPublication
 signing {
-    val signingKey = findProperty("signing.key")?.toString() ?: System.getenv("GPG_SIGNING_KEY")
-    val signingPassword = findProperty("signing.password")?.toString() ?: System.getenv("GPG_SIGNING_PASSWORD")
-    if (signingKey != null && signingPassword != null) {
-        useInMemoryPgpKeys(signingKey, signingPassword)
-        sign(publishing.publications["mavenJava"])
-    }
+    configureJpdfiumSigning(mavenJavaPublication)
 }

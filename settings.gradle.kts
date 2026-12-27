@@ -52,3 +52,9 @@ if (windowsVipsPin) {
         "jpdfium-natives:jpdfium-natives-vips-windows-arm64"
     )
 }
+
+// Expose the pin state to subproject build scripts (jpdfium-bom) without
+// re-reading native/vips.version.
+gradle.rootProject {
+    extra["windowsVipsPin"] = windowsVipsPin
+}
