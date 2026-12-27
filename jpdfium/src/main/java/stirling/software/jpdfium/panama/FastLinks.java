@@ -38,7 +38,6 @@ public final class FastLinks {
     public static final MethodHandle FREE_STRING;
     public static final MethodHandle PCRE2_FREE;
     public static final MethodHandle FLASHTEXT_FREE;
-    public static final MethodHandle FONT_FREE_INFO;
     public static final MethodHandle PAGE_FLATTEN;
 
     // Critical-suitability audit: critical downcalls must be short in all cases
@@ -57,7 +56,6 @@ public final class FastLinks {
         FREE_STRING     = link("jpdfium_free_string", FunctionDescriptor.ofVoid(ADDRESS), true);
         PCRE2_FREE      = link("jpdfium_pcre2_free", FunctionDescriptor.ofVoid(JAVA_LONG), true);
         FLASHTEXT_FREE  = link("jpdfium_flashtext_free", FunctionDescriptor.ofVoid(JAVA_LONG), false);
-        FONT_FREE_INFO  = link("jpdfium_font_free_info", FunctionDescriptor.ofVoid(ADDRESS), true);
         PAGE_FLATTEN    = link("jpdfium_page_flatten", FunctionDescriptor.of(JAVA_INT, JAVA_LONG), false);
     }
 

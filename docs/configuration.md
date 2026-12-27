@@ -21,9 +21,12 @@ All limits are opt-in. The default of `0` means unbounded.
 | Property | Default | Read | Description |
 |---|---|---|---|
 | `jpdfium.maxRenderPixels` | `0` (unlimited) | per call | Maximum pixels per rendered page. Exceeding it throws `JPDFiumException`. |
+| `jpdfium.maxRenderBytes` | `0` (disabled) | per call | Maximum byte size of a single shared render target allocation. Exceeding it throws `JPDFiumException`. |
 | `jpdfium.maxSaveResultBytes` | `0` (disabled) | per call | Maximum size of a saved document, in bytes. Exceeding it throws `JPDFiumException`. |
 | `jpdfium.image.max_pixels` | `0` (unlimited) | at startup | Maximum pixels accepted when decoding an image. |
 | `jpdfium.image.max_dimension` | `0` (unlimited) | at startup | Maximum width or height accepted when decoding an image. |
+| `jpdfium.image.max_frames` | `0` (unlimited) | at startup | Maximum frames accepted when decoding a multi-frame image. |
+| `jpdfium.image.max_aggregate_pixels` | `0` (unlimited) | at startup | Maximum total pixels across all frames when decoding a multi-frame image with the vips codec. |
 
 "per call" means the property is consulted on each operation and can be changed at runtime. "at startup" means it is read once during class initialization.
 
@@ -52,10 +55,12 @@ These bound concurrent admission, not memory. Two operations admitted together m
 | `jpdfium.native.verify` | Verifies each load | Set to `marker` to skip SHA-256 verification of cached files. |
 | `jpdfium.native.sweep` | `true` | Set to `false` to disable cleanup of stale cache entries. |
 | `jpdfium.native.download` | `false` | Set to `true` to download a missing native module at runtime. |
+| `jpdfium.native.download.disabled` | `false` | Set to `true` to disable runtime native downloads entirely, regardless of `jpdfium.native.download`. Read once at class initialization; embedded CLI native images set it at build time. |
 | `jpdfium.native.version` | Version stamped in the JAR | Version to download at runtime. |
 | `jpdfium.native.repo` | `https://maven.stirlingpdf.com` | Repository URL for runtime downloads. |
+| `jpdfium.natives.allowUnsigned` | `false` | Set to `true` to allow loading a natives jar that has no `native-libs.sha256` integrity manifest. For local development only; weakens integrity verification. |
 
-`jpdfium.native.verify=marker` weakens cache-integrity verification. See [native-loading.md](native-loading.md) for the trust model before using it.
+`jpdfium.native.verify=marker` weakens cache-integrity verification. See [native-loading.md](native-loading.md) for the trust model before using it. `jpdfium.natives.allowUnsigned=true` also weakens integrity verification and is intended only for local development against hand-built jars.
 
 ## Rendering
 
@@ -64,13 +69,21 @@ These bound concurrent admission, not memory. Two operations admitted together m
 | `jpdfium.flatten.dpi` | `150` | DPI used by full-page rasterization during `flatten()`. |
 | `JPDFIUM_FLATTEN_JPEG_QUALITY` | unset (lossless bitmap) | Environment-only, read once on the first `FlattenMode.FULL` pass. `1`-`100` embeds FULL rasters as baseline JPEG instead of the raw bitmap; any other value or an unset variable keeps the lossless raw embed. Requires a native build with TurboJPEG; without it the setting is ignored. |
 
+## Image codecs
+
+| Property | Default | Description |
+|---|---|---|
+| `jpdfium.vips.trellis` | `false` | Set to `true` to enable mozjpeg trellis quantization and overshoot deringing when encoding JPEG with libvips. Requires a libvips build linked against mozjpeg; ignored otherwise. Read per encode. |
+
 ## Diagnostics
 
 These are for troubleshooting JPDFium itself and may change between releases.
 
 | Property | Default | Description |
 |---|---|---|
+| `jpdfium.ffm.critical` | `true` | Uses FFM critical downcalls for eligible leaf functions in fast links; set to `false` to force plain downcalls. Read once at startup. |
 | `jpdfium.nativeGuard.telemetry` | `false` | Records native-call wait and hold times. Read through `PdfiumRuntime.stats()`. Read once at startup. |
+| `jpdfium.pool.debug` | `false` | Enables verbose debug logging for worker-process pool protocol traffic and worker failures. |
 | `jpdfium.traceDomain` | unset | JFR event domain for native tracing. Read once at startup. |
 
 ## Per-operation options

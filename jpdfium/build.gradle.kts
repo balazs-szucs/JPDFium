@@ -457,8 +457,11 @@ val patchBindingsForCrossPlatform = tasks.register("patchBindingsForCrossPlatfor
                 "jpdfium_qpdf_optimize_file", "jpdfium_qpdf_optimize_ex_file",
                 "jpdfium_qpdf_inspect", "jpdfium_qpdf_inspect_file",
                 "jpdfium_qpdf_set_docinfo", "jpdfium_qpdf_set_docinfo_file",
-                "jpdfium_qpdf_sanitize", "jpdfium_qpdf_merge",
-                "jpdfium_qpdf_extract_pages", "jpdfium_qpdf_encrypt", "jpdfium_qpdf_decrypt"
+                "jpdfium_qpdf_sanitize", "jpdfium_qpdf_sanitize_file",
+                "jpdfium_qpdf_merge", "jpdfium_qpdf_merge_files",
+                "jpdfium_qpdf_extract_pages", "jpdfium_qpdf_extract_pages_file",
+                "jpdfium_qpdf_encrypt", "jpdfium_qpdf_encrypt_file",
+                "jpdfium_qpdf_decrypt", "jpdfium_qpdf_decrypt_file"
             )
             for (fn in qpdfFuncs) {
                 text = text.replace(

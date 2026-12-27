@@ -601,6 +601,12 @@ JPDFIUM_EXPORT int32_t jpdfium_icu_bidi_reorder(const char* text, char** result)
 JPDFIUM_EXPORT int32_t jpdfium_repair_pdf(const uint8_t* input, int64_t inputLen, uint8_t** output,
                                           int64_t* outputLen, int32_t flags);
 
+// File-backed repair: repairs inputPath straight to outputPath without
+// materialising the document in Java or a native buffer. Returns a
+// JPDFIUM_REPAIR_* status.
+JPDFIUM_EXPORT int32_t jpdfium_repair_pdf_file(const char* inputPath, const char* outputPath,
+                                               int32_t flags);
+
 // Inspect a PDF for structural damage without modifying it.
 // Returns JSON diagnostic report via *diagnosticJson.
 // Caller must free *diagnosticJson with jpdfium_free_string.

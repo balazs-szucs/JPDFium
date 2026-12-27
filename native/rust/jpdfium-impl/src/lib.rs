@@ -808,7 +808,7 @@ pub extern "C" fn jpdfium_has_rust() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     svg: *const u8,
-    svg_len: usize,
+    svg_len: i64,
     width: i32,
     height: i32,
     out_ptr: *mut *mut u8,
@@ -816,10 +816,15 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> i32 {
-    if svg.is_null() || svg_len == 0 || out_ptr.is_null() || out_len.is_null() {
+    if svg.is_null()
+        || svg_len <= 0
+        || svg_len > isize::MAX as i64
+        || out_ptr.is_null()
+        || out_len.is_null()
+    {
         return JPDFIUM_ERR_GENERIC;
     }
-    let data = slice::from_raw_parts(svg, svg_len);
+    let data = slice::from_raw_parts(svg, svg_len as usize);
     // Untrusted SVG: allow only inline data: images. The default string
     // resolver reads image files from the local filesystem, which would let a
     // crafted document embed host files into the raster.

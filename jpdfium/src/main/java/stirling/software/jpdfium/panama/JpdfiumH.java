@@ -6272,9 +6272,9 @@ public class JpdfiumH extends JpdfiumH$shared {
             JpdfiumH.C_INT
         );
 
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_qpdf_sanitize_file");
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.find("jpdfium_qpdf_sanitize_file").orElse(null);
 
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+        public static final MethodHandle HANDLE = ADDR != null ? Linker.nativeLinker().downcallHandle(ADDR, DESC) : null;
     }
 
     /**
@@ -6398,9 +6398,9 @@ public class JpdfiumH extends JpdfiumH$shared {
             JpdfiumH.C_POINTER
         );
 
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_qpdf_merge_files");
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.find("jpdfium_qpdf_merge_files").orElse(null);
 
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+        public static final MethodHandle HANDLE = ADDR != null ? Linker.nativeLinker().downcallHandle(ADDR, DESC) : null;
     }
 
     /**
@@ -6526,9 +6526,9 @@ public class JpdfiumH extends JpdfiumH$shared {
             JpdfiumH.C_POINTER
         );
 
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_qpdf_extract_pages_file");
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.find("jpdfium_qpdf_extract_pages_file").orElse(null);
 
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+        public static final MethodHandle HANDLE = ADDR != null ? Linker.nativeLinker().downcallHandle(ADDR, DESC) : null;
     }
 
     /**
@@ -6722,9 +6722,9 @@ public class JpdfiumH extends JpdfiumH$shared {
             JpdfiumH.C_INT
         );
 
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_qpdf_encrypt_file");
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.find("jpdfium_qpdf_encrypt_file").orElse(null);
 
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+        public static final MethodHandle HANDLE = ADDR != null ? Linker.nativeLinker().downcallHandle(ADDR, DESC) : null;
     }
 
     /**
@@ -6784,9 +6784,9 @@ public class JpdfiumH extends JpdfiumH$shared {
             JpdfiumH.C_POINTER
         );
 
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("jpdfium_qpdf_decrypt_file");
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.find("jpdfium_qpdf_decrypt_file").orElse(null);
 
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+        public static final MethodHandle HANDLE = ADDR != null ? Linker.nativeLinker().downcallHandle(ADDR, DESC) : null;
     }
 
     /**
