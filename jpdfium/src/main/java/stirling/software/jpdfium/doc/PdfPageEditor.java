@@ -2,6 +2,7 @@ package stirling.software.jpdfium.doc;
 
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.panama.FfmHelper;
+import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
 
 import java.lang.foreign.Arena;
@@ -73,6 +74,7 @@ public final class PdfPageEditor {
             }
             return page;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_New failed", t);
         }
     }
@@ -89,6 +91,7 @@ public final class PdfPageEditor {
             int success = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPageSegment);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
         }
     }
@@ -100,6 +103,7 @@ public final class PdfPageEditor {
         try {
             return (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPageSegment);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -115,6 +119,7 @@ public final class PdfPageEditor {
         try {
             return (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPageSegment, index);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -128,6 +133,7 @@ public final class PdfPageEditor {
         try {
             return (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(pageObject);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -139,6 +145,7 @@ public final class PdfPageEditor {
         try {
             PageEditBindings.FPDFPage_InsertObject.invokeExact(rawPageSegment, pageObject);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -154,6 +161,7 @@ public final class PdfPageEditor {
             int success = (int) PageEditBindings.FPDFPage_RemoveObject.invokeExact(rawPageSegment, pageObject);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -179,6 +187,7 @@ public final class PdfPageEditor {
                 pageObject = (MemorySegment) PageEditBindings.FPDFPageObj_NewTextObj.invokeExact(
                         rawDocSegment, fontNameSegment, fontSize);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
             if (pageObject.equals(MemorySegment.NULL)) {
@@ -202,6 +211,7 @@ public final class PdfPageEditor {
             try {
                 success = (int) PageEditBindings.FPDFText_SetText.invokeExact(textObject, wideText);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
             return success != 0;
@@ -218,6 +228,7 @@ public final class PdfPageEditor {
         try {
             return (MemorySegment) PageEditBindings.FPDFPageObj_NewImageObj.invokeExact(rawDocSegment);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -236,6 +247,7 @@ public final class PdfPageEditor {
             return (MemorySegment) PageEditBindings.FPDFPageObj_CreateNewRect.invokeExact(
                     x, y, width, height);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -251,6 +263,7 @@ public final class PdfPageEditor {
         try {
             return (MemorySegment) PageEditBindings.FPDFPageObj_CreateNewPath.invokeExact(x, y);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -264,6 +277,7 @@ public final class PdfPageEditor {
                     path, fillMode.value(), stroke ? 1 : 0);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -274,6 +288,7 @@ public final class PdfPageEditor {
             int success = (int) PageEditBindings.FPDFPath_MoveTo.invokeExact(path, x, y);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -284,6 +299,7 @@ public final class PdfPageEditor {
             int success = (int) PageEditBindings.FPDFPath_LineTo.invokeExact(path, x, y);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -297,6 +313,7 @@ public final class PdfPageEditor {
                     path, x1, y1, x2, y2, x3, y3);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -307,6 +324,7 @@ public final class PdfPageEditor {
             int success = (int) PageEditBindings.FPDFPath_Close.invokeExact(path);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -327,6 +345,7 @@ public final class PdfPageEditor {
         try {
             PageEditBindings.FPDFPageObj_Transform.invokeExact(pageObject, a, b, c, d, e, f);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -349,6 +368,7 @@ public final class PdfPageEditor {
                 success = (int) PageEditBindings.FPDFPageObj_GetBounds.invokeExact(
                         pageObject, left, bottom, right, top);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
             if (success == 0) return null;
@@ -371,6 +391,7 @@ public final class PdfPageEditor {
             int success = (int) PageEditBindings.FPDFPageObj_SetFillColor.invokeExact(pageObject, r, g, b, a);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -384,6 +405,7 @@ public final class PdfPageEditor {
             int success = (int) PageEditBindings.FPDFPageObj_SetStrokeColor.invokeExact(pageObject, r, g, b, a);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
     }
@@ -406,6 +428,7 @@ public final class PdfPageEditor {
                 return (MemorySegment) PageEditBindings.FPDFText_LoadFont.invokeExact(
                         rawDocSegment, data, fontData.length, fontType, cid ? 1 : 0);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFText_LoadFont failed", t);
             }
         }
@@ -418,6 +441,7 @@ public final class PdfPageEditor {
         try {
             PageEditBindings.FPDFFont_Close.invokeExact(fontSegment);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFFont_Close failed", t);
         }
     }
@@ -432,6 +456,7 @@ public final class PdfPageEditor {
         try {
             PageEditBindings.FPDFPage_Delete.invokeExact(rawDocSegment, pageIndex);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_Delete failed", t);
         }
     }
@@ -446,6 +471,7 @@ public final class PdfPageEditor {
         try {
             return (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPageSegment);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_GetRotation failed", t);
         }
     }
@@ -460,6 +486,7 @@ public final class PdfPageEditor {
         try {
             PageEditBindings.FPDFPage_SetRotation.invokeExact(rawPageSegment, rotation);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_SetRotation failed", t);
         }
     }
@@ -481,6 +508,7 @@ public final class PdfPageEditor {
                 success = (int) PageEditBindings.FPDFPage_GetMediaBox.invokeExact(
                         rawPageSegment, left, bottom, right, top);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPage_GetMediaBox failed", t);
             }
             if (success == 0) return null;
@@ -507,6 +535,7 @@ public final class PdfPageEditor {
         try {
             PageEditBindings.FPDFPage_SetMediaBox.invokeExact(rawPageSegment, left, bottom, right, top);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_SetMediaBox failed", t);
         }
     }
@@ -528,6 +557,7 @@ public final class PdfPageEditor {
                 success = (int) PageEditBindings.FPDFPage_GetCropBox.invokeExact(
                         rawPageSegment, left, bottom, right, top);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPage_GetCropBox failed", t);
             }
             if (success == 0) return null;
@@ -554,6 +584,7 @@ public final class PdfPageEditor {
         try {
             PageEditBindings.FPDFPage_SetCropBox.invokeExact(rawPageSegment, left, bottom, right, top);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_SetCropBox failed", t);
         }
     }

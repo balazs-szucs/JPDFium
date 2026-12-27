@@ -40,7 +40,10 @@ public final class PdfSelectiveFlatten {
         int count;
         try {
             count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
-        } catch (Throwable t) { return 0; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return 0;
+        }
 
         int flattened = 0;
 
@@ -49,14 +52,20 @@ public final class PdfSelectiveFlatten {
             MemorySegment annot;
             try {
                 annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, i);
-            } catch (Throwable t) { continue; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (annot.equals(MemorySegment.NULL)) continue;
 
             try {
                 int subtype;
                 try {
                     subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 AnnotationType annType = AnnotationType.fromCode(subtype);
                 if (annType != null && types.contains(annType)) {
@@ -64,7 +73,10 @@ public final class PdfSelectiveFlatten {
                     try {
                         int ok = (int) AnnotationBindings.FPDFPage_RemoveAnnot.invokeExact(rawPage, i);
                         if (ok != 0) flattened++;
-                    } catch (Throwable t) { /* skip */ }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        /* skip */
+                    }
                 }
             } finally {
                 try { AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot); }

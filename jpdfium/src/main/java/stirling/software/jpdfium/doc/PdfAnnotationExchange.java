@@ -91,13 +91,19 @@ public final class PdfAnnotationExchange {
                 int count;
                 try {
                     count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 for (int i = 0; i < count; i++) {
                     MemorySegment annot;
                     try {
                         annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        continue;
+                    }
                     if (annot.equals(MemorySegment.NULL)) continue;
 
                     try {
@@ -139,13 +145,19 @@ public final class PdfAnnotationExchange {
                 int count;
                 try {
                     count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 for (int i = 0; i < count; i++) {
                     MemorySegment annot;
                     try {
                         annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        continue;
+                    }
                     if (annot.equals(MemorySegment.NULL)) continue;
 
                     try {
@@ -369,7 +381,10 @@ public final class PdfAnnotationExchange {
             int subtype;
             try {
                 subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
-            } catch (Throwable t) { return; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return;
+            }
 
             AnnotationType type = AnnotationType.fromCode(subtype);
             String xfdfTag = typeToXfdfTag(type);
@@ -380,7 +395,10 @@ public final class PdfAnnotationExchange {
             try {
                 int ok = (int) AnnotationBindings.FPDFAnnot_GetRect.invokeExact(annot, rect);
                 if (ok == 0) return;
-            } catch (Throwable t) { return; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return;
+            }
 
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
             float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
@@ -435,7 +453,10 @@ public final class PdfAnnotationExchange {
             int subtype;
             try {
                 subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
-            } catch (Throwable t) { return; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return;
+            }
 
             AnnotationType type = AnnotationType.fromCode(subtype);
             String subtypeName = typeToFdfName(type);
@@ -445,7 +466,10 @@ public final class PdfAnnotationExchange {
             try {
                 int ok = (int) AnnotationBindings.FPDFAnnot_GetRect.invokeExact(annot, rect);
                 if (ok == 0) return;
-            } catch (Throwable t) { return; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return;
+            }
 
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
             float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);
@@ -468,20 +492,29 @@ public final class PdfAnnotationExchange {
                 int count;
                 try {
                     count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 for (int i = 0; i < count; i++) {
                     MemorySegment annot;
                     try {
                         annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        continue;
+                    }
                     if (annot.equals(MemorySegment.NULL)) continue;
 
                     try {
                         int subtype;
                         try {
                             subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
-                        } catch (Throwable t) { continue; }
+                        } catch (Throwable t) {
+                            NativeRuntime.rethrowFatal(t);
+                            continue;
+                        }
 
                         if (subtype == AnnotationType.WIDGET.code()) {
                             String name = readAnnotString(annot, "T");
@@ -701,14 +734,20 @@ public final class PdfAnnotationExchange {
             try {
                 needed = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
                         annot, keySeg, MemorySegment.NULL, 0L);
-            } catch (Throwable t) { return null; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return null;
+            }
             if (needed <= 2) return null;
 
             MemorySegment buf = arena.allocate(needed);
             try {
                 long _ = (long) AnnotationBindings.FPDFAnnot_GetStringValue.invokeExact(
                         annot, keySeg, buf, needed);
-            } catch (Throwable t) { return null; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return null;
+            }
             return FfmHelper.fromWideString(buf, needed);
         }
     }

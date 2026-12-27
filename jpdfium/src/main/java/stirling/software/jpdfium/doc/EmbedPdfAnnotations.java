@@ -83,7 +83,10 @@ public final class EmbedPdfAnnotations {
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetColor.invokeExact(annot, type, r, g, b);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetColor failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -105,7 +108,10 @@ public final class EmbedPdfAnnotations {
                     gBuf.get(JAVA_INT, 0),
                     bBuf.get(JAVA_INT, 0)
             });
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -118,7 +124,10 @@ public final class EmbedPdfAnnotations {
             float opacity = Math.clamp(alpha, 0, 255) / 255.0f;
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetOpacity.invokeExact(annot, opacity);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetOpacity failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -132,7 +141,10 @@ public final class EmbedPdfAnnotations {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetOpacity.invokeExact(annot, buf);
             if (ok == 0) return 255;
             return Math.round(buf.get(ValueLayout.JAVA_FLOAT, 0) * 255.0f);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -145,7 +157,10 @@ public final class EmbedPdfAnnotations {
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GenerateAppearance.invokeExact(annot);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_GenerateAppearance failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -158,7 +173,10 @@ public final class EmbedPdfAnnotations {
         MemorySegment annot = openAnnot(page, index);
         try {
             return (int) EmbedPdfAnnotationBindings.EPDFAnnot_HasAppearanceStream.invokeExact(annot, mode) != 0;
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -170,7 +188,10 @@ public final class EmbedPdfAnnotations {
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetRotate.invokeExact(annot, degrees);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetRotate failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -184,7 +205,10 @@ public final class EmbedPdfAnnotations {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetRotate.invokeExact(annot, buf);
             if (ok == 0) return 0f;
             return buf.get(ValueLayout.JAVA_FLOAT, 0);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
     /**
@@ -196,7 +220,10 @@ public final class EmbedPdfAnnotations {
         MemorySegment annot = openAnnot(page, index);
         try {
             return (int) EmbedPdfAnnotationBindings.EPDFAnnot_GetReplyType.invokeExact(annot);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -210,7 +237,10 @@ public final class EmbedPdfAnnotations {
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetReplyType.invokeExact(annot, rt);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetReplyType failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -224,7 +254,10 @@ public final class EmbedPdfAnnotations {
             MemorySegment textSeg = text != null ? FfmHelper.toWideString(arena, text) : MemorySegment.NULL;
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetOverlayText.invokeExact(annot, textSeg);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetOverlayText failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -242,7 +275,10 @@ public final class EmbedPdfAnnotations {
             if (written <= 2) return Optional.empty();
             String value = FfmHelper.fromWideString(buf, written);
             return value.isEmpty() ? Optional.empty() : Optional.of(value);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -437,7 +473,10 @@ public final class EmbedPdfAnnotations {
                     throw new JPDFiumException("EPDFPage_FlattenAnnotations failed (rc=" + rc + ")");
                 }
             }
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -453,7 +492,10 @@ public final class EmbedPdfAnnotations {
             MemorySegment intentSeg = arena.allocateFrom(intent);
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetIntent.invokeExact(annot, intentSeg);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetIntent failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -469,7 +511,10 @@ public final class EmbedPdfAnnotations {
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetBorderStyle.invokeExact(annot, style, width);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetBorderStyle failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -513,7 +558,10 @@ public final class EmbedPdfAnnotations {
         try {
             int ok = (int) EmbedPdfAnnotationBindings.EPDFAnnot_SetTextAlignment.invokeExact(annot, alignment);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetTextAlignment failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -532,7 +580,10 @@ public final class EmbedPdfAnnotations {
             }
             int ok = (int) setIcon.invokeExact(annot, icon);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetIcon failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -548,7 +599,10 @@ public final class EmbedPdfAnnotations {
             MethodHandle getIcon = EmbedPdfAnnotationBindings.EPDFAnnot_GetIcon;
             if (getIcon == null) return -1;
             return (int) getIcon.invokeExact(annot);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -569,7 +623,10 @@ public final class EmbedPdfAnnotations {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment keySeg = arena.allocateFrom(key);
             return (int) removeKey.invokeExact(annot, keySeg) != 0;
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -597,7 +654,10 @@ public final class EmbedPdfAnnotations {
             rect.set(ValueLayout.JAVA_FLOAT, 12, bottom);
             int ok = (int) setRect.invokeExact(annot, rect);
             if (ok == 0) throw new JPDFiumException("EPDFAnnot_SetRect failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -616,7 +676,10 @@ public final class EmbedPdfAnnotations {
         MemorySegment annot = openAnnot(page, index);
         try {
             return (int) getObjNum.invokeExact(annot);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         finally { closeAnnot(annot); }
     }
 
@@ -634,7 +697,10 @@ public final class EmbedPdfAnnotations {
         }
         try {
             return (int) removeObj.invokeExact(page, objNum) != 0;
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 
     /**
@@ -653,14 +719,20 @@ public final class EmbedPdfAnnotations {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment fromSeg = arena.allocateFrom(JAVA_INT, fromIndices);
             return (int) move.invokeExact(page, fromSeg, fromIndices.length, toIndex) != 0;
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 
     private static MemorySegment openAnnot(MemorySegment page, int index) {
         MemorySegment annot;
         try {
             annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(page, index);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
         if (annot.equals(MemorySegment.NULL)) {
             throw new IndexOutOfBoundsException("Annotation index " + index + " not found");
         }
@@ -670,6 +742,9 @@ public final class EmbedPdfAnnotations {
     private static void closeAnnot(MemorySegment annot) {
         try {
             AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot);
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 }

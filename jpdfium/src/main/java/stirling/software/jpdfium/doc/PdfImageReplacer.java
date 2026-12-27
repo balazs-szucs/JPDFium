@@ -65,18 +65,27 @@ public final class PdfImageReplacer {
             int objCount;
             try {
                 objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-            } catch (Throwable t) { return 0; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return 0;
+            }
 
             int replaced = 0;
             for (int i = 0; i < objCount; i++) {
                 MemorySegment obj;
                 try {
                     obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 int type;
                 try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-                catch (Throwable t) { continue; }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 if (type == FPDF_PAGEOBJ_IMAGE
                         && replaceImageWithSolid(rawPage, obj, 64, 64, rgb)) {
@@ -100,18 +109,27 @@ public final class PdfImageReplacer {
             int objCount;
             try {
                 objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-            } catch (Throwable t) { return 0; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return 0;
+            }
 
             int imageCount = 0;
             for (int i = 0; i < objCount; i++) {
                 MemorySegment obj;
                 try {
                     obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 int type;
                 try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-                catch (Throwable t) { continue; }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 if (type == FPDF_PAGEOBJ_IMAGE) imageCount++;
             }
@@ -123,18 +141,27 @@ public final class PdfImageReplacer {
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-        } catch (Throwable t) { return null; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return null;
+        }
 
         int imageIdx = 0;
         for (int i = 0; i < objCount; i++) {
             MemorySegment obj;
             try {
                 obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-            } catch (Throwable t) { continue; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
 
             int type;
             try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-            catch (Throwable t) { continue; }
+            catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
 
             if (type == FPDF_PAGEOBJ_IMAGE) {
                 if (imageIdx == imageObjIdx) return obj;
@@ -157,11 +184,15 @@ public final class PdfImageReplacer {
                 }
             }.create();
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             // Fallback: use FPDFBitmap_Create from RenderBindings
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(
                         width, height, 0);
-            } catch (Throwable t2) { return false; }
+            } catch (Throwable t2) {
+                NativeRuntime.rethrowFatal(t2);
+                return false;
+            }
         }
 
         if (bitmap.equals(MemorySegment.NULL)) return false;
@@ -172,14 +203,20 @@ public final class PdfImageReplacer {
             try {
                 RenderBindings.FPDFBitmap_FillRect.invokeExact(
                         bitmap, 0, 0, width, height, color);
-            } catch (Throwable t) { return false; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return false;
+            }
 
             // Set the bitmap on the image object
             try {
                 int ok = (int) PageEditBindings.FPDFImageObj_SetBitmap.invokeExact(
                         MemorySegment.NULL, 0, imgObj, bitmap);
                 if (ok == 0) return false;
-            } catch (Throwable t) { return false; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return false;
+            }
 
             // Generate content
             try {
@@ -187,7 +224,10 @@ public final class PdfImageReplacer {
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPage_GenerateContent failed");
             }
-            } catch (Throwable t) { return false; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return false;
+            }
 
             return true;
         } finally {
