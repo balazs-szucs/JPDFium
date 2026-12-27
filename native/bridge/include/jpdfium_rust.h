@@ -6,10 +6,10 @@
 
 // Rust-powered PDF processing functions.
 //
-// When compiled with -DJPDFIUM_USE_RUST, these symbols are provided by the
-// linked libjpdfium_rust.a static library (built from native/rust/).
-// When Rust is NOT available, jpdfium_rust.cpp provides stub implementations
-// that return JPDFIUM_ERR_NATIVE (-99).
+// In the real bridge these symbols are provided by the linked
+// libjpdfium_rust.a static library (built from native/rust/).
+// In the stub bridge (native/bridge/src/jpdfium_stub.cpp), inline stubs return
+// JPDFIUM_ERR_NATIVE (-99) and jpdfium_has_rust() reports 0.
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,7 +23,7 @@ JPDFIUM_EXPORT int32_t jpdfium_has_rust(void);
 //
 // Loads the PDF with lopdf, decompresses all streams, then recompresses each
 // stream with zopfli (ZLib format) for 10-25% better compression than standard
-// DEFLATE. Also runs PNG image streams through oxipng.
+// DEFLATE. Non-Flate or multi-filter streams are left untouched.
 //
 // @param input          PDF bytes
 // @param input_len      Length of input
@@ -157,7 +157,7 @@ JPDFIUM_EXPORT char* jpdfium_rust_text_shape(const uint8_t* font_data, int64_t f
 
 // Packed shaped-glyph ABI: 24 bytes per glyph (glyph, cluster, ax, ay, dx,
 // dy as int32; advances/offsets in 26.6). `*out` is freed with
-// jpdfium_free_buffer. Avoids JSON encoding/parsing on the hot path.
+// jpdfium_rust_free. Avoids JSON encoding/parsing on the hot path.
 typedef struct jpdfium_shaped_glyph {
     int32_t glyph;
     int32_t cluster;

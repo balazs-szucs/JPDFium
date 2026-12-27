@@ -1,0 +1,2 @@
+# Keep lints aligned with the workspace's declared minimum Rust version.
+msrv = "1.90"

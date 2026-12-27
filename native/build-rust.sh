@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Build libjpdfium_rust.a - the Rust static library for JPDFium.
 #
-# Provides four C-ABI functions linked directly into libjpdfium.so:
-#   jpdfium_rust_compress_pdf  - lopdf + zopfli superior FlateDecode compression
-#   jpdfium_rust_repair_lopdf  - lopdf tolerant XRef rebuild (final repair stage)
-#   jpdfium_rust_resize_pixels - fast_image_resize SIMD pixel scaling (Lanczos3)
-#   jpdfium_rust_compress_png  - oxipng lossless PNG optimisation
+# Provides the Rust C-ABI bridge linked directly into libjpdfium.so (see
+# native/bridge/include/jpdfium_rust.h for the full export list):
+#   jpdfium_rust_compress_pdf / jpdfium_rust_compress_png - zopfli PDF + oxipng PNG
+#   jpdfium_rust_repair_lopdf   - lopdf tolerant XRef rebuild (final repair stage)
+#   jpdfium_rust_resize_pixels / jpdfium_rust_unpack_pixels - SIMD scaling + ARGB unpack
+#   jpdfium_rust_svg_to_rgba    - resvg SVG rasterization
+#   jpdfium_rust_encode_*       - CMYK/JPEG, CCITT G4, and JBIG2 encoders
+#   jpdfium_rust_text_shape* / jpdfium_rust_shape_* - harfrust shaping
+#   jpdfium_rust_font_subset*   - skera font subsetting
+#   jpdfium_rust_free / jpdfium_has_rust - buffer release and availability probe
 #
 # Called automatically by build-real.sh.
 set -euo pipefail
@@ -21,7 +26,7 @@ if ! command -v cargo &>/dev/null || ! cargo --version &>/dev/null; then
     # toolchain instead of piping an unpinned installer straight into sh.
     # The installer binary is downloaded, checksum-verified, then executed.
     RUSTUP_VERSION="1.29.0"
-    RUST_TOOLCHAIN="1.97.1"
+    RUST_TOOLCHAIN="1.100.1"
 
     case "$(uname -s 2>/dev/null)" in
         Linux)
