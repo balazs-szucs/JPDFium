@@ -3,27 +3,40 @@
 #include <epdf_signature.h>
 #include <fpdfview.h>
 
+#include <array>
+#include <concepts>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <sstream>
+#include <memory>
+#include <span>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_json.h"
 
 namespace {
 
-std::string utf16leToUtf8(const uint16_t* s, size_t count) {
+struct SigModelCloser {
+    void operator()(EPDF_SIGNATURE_MODEL model) const noexcept {
+        if (model) EPDFSig_CloseModel(model);
+    }
+};
+
+using UniqueSigModel = std::unique_ptr<std::remove_pointer_t<EPDF_SIGNATURE_MODEL>, SigModelCloser>;
+
+std::string utf16leToUtf8(std::span<const uint16_t> s) {
     std::string out;
-    out.reserve(count);
+    out.reserve(s.size());
     size_t i = 0;
-    while (i < count) {
+    while (i < s.size()) {
         uint32_t cp = s[i];
         size_t advance = 1;
-        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < count) {
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < s.size()) {
             uint32_t lo = s[i + 1];
             if (lo >= 0xDC00 && lo <= 0xDFFF) {
                 cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
@@ -50,55 +63,27 @@ std::string utf16leToUtf8(const uint16_t* s, size_t count) {
     return out;
 }
 
-std::string jsonEscape(const std::string& in) {
-    std::string out;
-    out.reserve(in.size());
-    for (char c : in) {
-        switch (c) {
-            case '"':
-                out += "\\\"";
-                break;
-            case '\\':
-                out += "\\\\";
-                break;
-            case '\n':
-                out += "\\n";
-                break;
-            case '\r':
-                out += "\\r";
-                break;
-            case '\t':
-                out += "\\t";
-                break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    char esc[7];
-                    snprintf(esc, sizeof(esc), "\\u%04x", static_cast<unsigned char>(c));
-                    out += esc;
-                } else {
-                    out.push_back(c);
-                }
-        }
-    }
-    return out;
-}
-
 template <typename Fn>
+    requires std::invocable<Fn&, FPDF_WCHAR*, unsigned long> &&
+             std::convertible_to<std::invoke_result_t<Fn&, FPDF_WCHAR*, unsigned long>,
+                                 unsigned long>
 std::string readUtf16(Fn&& fn) {
-    unsigned long need = fn(nullptr, 0);
+    unsigned long need = static_cast<unsigned long>(fn(nullptr, 0));
     if (need == 0) return {};
     std::vector<uint16_t> buf(need / sizeof(uint16_t) + 1, 0);
-    unsigned long got = fn(reinterpret_cast<FPDF_WCHAR*>(buf.data()), need);
+    unsigned long got =
+        static_cast<unsigned long>(fn(reinterpret_cast<FPDF_WCHAR*>(buf.data()), need));
     if (got == 0) return {};
     size_t chars = got / sizeof(uint16_t);
     while (chars > 0 && buf[chars - 1] == 0) --chars;
-    return utf16leToUtf8(buf.data(), chars);
+    return utf16leToUtf8(std::span<const uint16_t>(buf.data(), chars));
 }
 
-char* dupString(const std::string& s) {
-    char* out = static_cast<char*>(malloc(s.size() + 1));
+char* dupString(std::string_view s) {
+    char* out = static_cast<char*>(std::malloc(s.size() + 1));
     if (!out) return nullptr;
-    memcpy(out, s.c_str(), s.size() + 1);
+    if (!s.empty()) std::memcpy(out, s.data(), s.size());
+    out[s.size()] = '\0';
     return out;
 }
 
@@ -114,13 +99,12 @@ int32_t jpdfium_signature_count(int64_t doc, int32_t* count) {
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
     return jpdfium_guarded([&] {
-        EPDF_SIGNATURE_MODEL model = EPDFSig_LoadModel(w->core->doc);
+        UniqueSigModel model(EPDFSig_LoadModel(w->core->doc));
         if (!model) {
             *count = 0;
             return JPDFIUM_OK;
         }
-        int n = EPDFSig_Count(model);
-        EPDFSig_CloseModel(model);
+        int n = EPDFSig_Count(model.get());
         if (n < 0) return JPDFIUM_ERR_NATIVE;
         *count = n;
         return JPDFIUM_OK;
@@ -149,49 +133,74 @@ int32_t jpdfium_signature_info(int64_t doc, int32_t index, char** json) {
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
     return jpdfium_guarded([&] {
-        EPDF_SIGNATURE_MODEL model = EPDFSig_LoadModel(w->core->doc);
+        UniqueSigModel model(EPDFSig_LoadModel(w->core->doc));
         if (!model) return JPDFIUM_ERR_NATIVE;
-        int n = EPDFSig_Count(model);
+        int n = EPDFSig_Count(model.get());
         if (index < 0 || index >= n) {
-            EPDFSig_CloseModel(model);
             return JPDFIUM_ERR_NOT_FOUND;
         }
 
         std::string fieldName = readUtf16([&](FPDF_WCHAR* b, unsigned long l) {
-            return EPDFSig_GetFieldName(model, index, b, l);
+            return EPDFSig_GetFieldName(model.get(), index, b, l);
         });
-        bool signedFlag = EPDFSig_IsSigned(model, index) != 0;
+        bool signedFlag = EPDFSig_IsSigned(model.get(), index) != 0;
         unsigned long long range[4] = {0, 0, 0, 0};
-        bool hasRange = EPDFSig_GetByteRange(model, index, range) != 0;
-        unsigned long contentsLen = EPDFSig_GetContents(model, index, nullptr, 0);
-        bool chainValid = EPDFSig_IsRevisionChainValid(model) != 0;
+        bool hasRange = EPDFSig_GetByteRange(model.get(), index, range) != 0;
+        unsigned long contentsLen = EPDFSig_GetContents(model.get(), index, nullptr, 0);
+        bool chainValid = EPDFSig_IsRevisionChainValid(model.get()) != 0;
 
-        std::ostringstream os;
-        os << "{\"fieldName\":\"" << jsonEscape(fieldName)
-           << "\",\"signed\":" << (signedFlag ? "true" : "false")
-           << ",\"kind\":" << EPDFSig_GetKind(model, index)
-           << ",\"coverage\":" << EPDFSig_GetCoverage(model, index)
-           << ",\"revisionIndex\":" << EPDFSig_GetRevisionIndex(model, index)
-           << ",\"br0\":" << (hasRange ? static_cast<int64_t>(range[0]) : -1)
-           << ",\"br1\":" << (hasRange ? static_cast<int64_t>(range[1]) : -1)
-           << ",\"br2\":" << (hasRange ? static_cast<int64_t>(range[2]) : -1)
-           << ",\"br3\":" << (hasRange ? static_cast<int64_t>(range[3]) : -1)
-           << ",\"docMdpPermission\":" << EPDFSig_GetDocMDPPermission(model, index)
-           << ",\"catalogCertification\":"
-           << (EPDFSig_IsCatalogCertification(model, index) ? "true" : "false")
-           << ",\"revisionChainValid\":" << (chainValid ? "true" : "false") << ",\"filter\":\""
-           << jsonEscape(sigString(model, index, EPDF_SIG_STRING_FILTER)) << "\",\"subFilter\":\""
-           << jsonEscape(sigString(model, index, EPDF_SIG_STRING_SUBFILTER)) << "\",\"name\":\""
-           << jsonEscape(sigString(model, index, EPDF_SIG_STRING_NAME)) << "\",\"reason\":\""
-           << jsonEscape(sigString(model, index, EPDF_SIG_STRING_REASON)) << "\",\"location\":\""
-           << jsonEscape(sigString(model, index, EPDF_SIG_STRING_LOCATION))
-           << "\",\"contactInfo\":\""
-           << jsonEscape(sigString(model, index, EPDF_SIG_STRING_CONTACT_INFO))
-           << "\",\"signingTime\":\"" << jsonEscape(sigString(model, index, EPDF_SIG_STRING_M))
-           << "\",\"contentsLength\":" << static_cast<int64_t>(contentsLen) << '}';
+        std::string jsonText;
+        jsonText.reserve(512);
+        jsonText += "{\"fieldName\":\"";
+        jsonText += jpdfium_json::escape(fieldName);
+        jsonText += "\",\"signed\":";
+        jsonText += signedFlag ? "true" : "false";
+        jsonText += ",\"kind\":";
+        jsonText += std::to_string(EPDFSig_GetKind(model.get(), index));
+        jsonText += ",\"coverage\":";
+        jsonText += std::to_string(EPDFSig_GetCoverage(model.get(), index));
+        jsonText += ",\"revisionIndex\":";
+        jsonText += std::to_string(EPDFSig_GetRevisionIndex(model.get(), index));
+        const auto appendRange = [&](std::string_view key, unsigned long long value) {
+            jsonText += ",\"";
+            jsonText += key;
+            jsonText += "\":";
+            if (hasRange) {
+                jsonText += std::to_string(value);
+            } else {
+                jsonText += "-1";
+            }
+        };
+        appendRange("br0", range[0]);
+        appendRange("br1", range[1]);
+        appendRange("br2", range[2]);
+        appendRange("br3", range[3]);
+        jsonText += ",\"docMdpPermission\":";
+        jsonText += std::to_string(EPDFSig_GetDocMDPPermission(model.get(), index));
+        jsonText += ",\"catalogCertification\":";
+        jsonText += EPDFSig_IsCatalogCertification(model.get(), index) ? "true" : "false";
+        jsonText += ",\"revisionChainValid\":";
+        jsonText += chainValid ? "true" : "false";
+        jsonText += ",\"filter\":\"";
+        jsonText += jpdfium_json::escape(sigString(model.get(), index, EPDF_SIG_STRING_FILTER));
+        jsonText += "\",\"subFilter\":\"";
+        jsonText += jpdfium_json::escape(sigString(model.get(), index, EPDF_SIG_STRING_SUBFILTER));
+        jsonText += "\",\"name\":\"";
+        jsonText += jpdfium_json::escape(sigString(model.get(), index, EPDF_SIG_STRING_NAME));
+        jsonText += "\",\"reason\":\"";
+        jsonText += jpdfium_json::escape(sigString(model.get(), index, EPDF_SIG_STRING_REASON));
+        jsonText += "\",\"location\":\"";
+        jsonText += jpdfium_json::escape(sigString(model.get(), index, EPDF_SIG_STRING_LOCATION));
+        jsonText += "\",\"contactInfo\":\"";
+        jsonText +=
+            jpdfium_json::escape(sigString(model.get(), index, EPDF_SIG_STRING_CONTACT_INFO));
+        jsonText += "\",\"signingTime\":\"";
+        jsonText += jpdfium_json::escape(sigString(model.get(), index, EPDF_SIG_STRING_M));
+        jsonText += "\",\"contentsLength\":";
+        jsonText += std::to_string(contentsLen);
+        jsonText += '}';
 
-        EPDFSig_CloseModel(model);
-        char* out = dupString(os.str());
+        char* out = dupString(jsonText);
         if (!out) return JPDFIUM_ERR_NATIVE;
         *json = out;
         return JPDFIUM_OK;
@@ -209,26 +218,26 @@ int32_t jpdfium_signature_digest(int64_t doc, int32_t index, int32_t algorithm, 
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
     return jpdfium_guarded([&] {
-        EPDF_SIGNATURE_MODEL model = EPDFSig_LoadModel(w->core->doc);
+        UniqueSigModel model(EPDFSig_LoadModel(w->core->doc));
         if (!model) return JPDFIUM_ERR_NATIVE;
-        int n = EPDFSig_Count(model);
+        int n = EPDFSig_Count(model.get());
         if (index < 0 || index >= n) {
-            EPDFSig_CloseModel(model);
             return JPDFIUM_ERR_NOT_FOUND;
         }
         unsigned long long range[4] = {0, 0, 0, 0};
-        bool hasRange = EPDFSig_GetByteRange(model, index, range) != 0;
-        EPDFSig_CloseModel(model);
+        bool hasRange = EPDFSig_GetByteRange(model.get(), index, range) != 0;
+        model.reset();
         if (!hasRange) return JPDFIUM_ERR_NOT_FOUND;
 
-        unsigned char buf[64];
-        unsigned long bufLen = sizeof(buf);
-        if (!EPDFSig_DigestByteRange(w->core->doc, range, algorithm, buf, &bufLen)) {
+        std::array<unsigned char, 64> buf{};
+        unsigned long bufLen = static_cast<unsigned long>(buf.size());
+        if (!EPDFSig_DigestByteRange(w->core->doc, range, algorithm, buf.data(), &bufLen)) {
             return JPDFIUM_ERR_NATIVE;
         }
+        if (bufLen == 0) return JPDFIUM_ERR_NATIVE;
         auto* out = static_cast<uint8_t*>(malloc(bufLen));
         if (!out) return JPDFIUM_ERR_NATIVE;
-        memcpy(out, buf, bufLen);
+        memcpy(out, buf.data(), bufLen);
         *digest = out;
         *len = static_cast<int64_t>(bufLen);
         return JPDFIUM_OK;

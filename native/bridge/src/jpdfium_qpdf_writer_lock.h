@@ -5,11 +5,11 @@
 // requests an explicit level takes it exclusively and restores qpdf's default
 // afterwards. This keeps concurrent jobs from recompressing each other's
 // streams at the wrong level without serializing ordinary qpdf work.
-#ifndef JPDFIUM_QPDF_WRITER_LOCK_H
-#define JPDFIUM_QPDF_WRITER_LOCK_H
+#pragma once
 
 #ifdef JPDFIUM_HAS_QPDF
 
+#include <algorithm>
 #include <cstdint>
 #include <mutex>
 #include <qpdf/Pl_Flate.hh>
@@ -24,7 +24,9 @@ inline std::shared_mutex& writerMutex() {
 
 class WriterLock {
    public:
-    explicit WriterLock(int32_t compressionLevel) : level_(compressionLevel) {
+    explicit WriterLock(int32_t compressionLevel)
+        : level_(compressionLevel > 0 ? std::clamp<int32_t>(compressionLevel, 1, 9)
+                                      : compressionLevel) {
         // 0 is accepted as a legacy spelling of "default": older JPDFium
         // callers passed it because the level used to be ignored.
         if (level_ > 0) {
@@ -51,5 +53,3 @@ class WriterLock {
 }  // namespace jpdfium_qpdf_internal
 
 #endif  // JPDFIUM_HAS_QPDF
-
-#endif  // JPDFIUM_QPDF_WRITER_LOCK_H

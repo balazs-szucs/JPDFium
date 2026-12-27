@@ -1,5 +1,4 @@
-#ifndef JPDFIUM_STAGING_H
-#define JPDFIUM_STAGING_H
+#pragma once
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -7,11 +6,11 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #if defined(_WIN32)
 #include <io.h>
@@ -23,8 +22,24 @@
 
 namespace jpdfium_staging {
 
-inline std::filesystem::path NativePath(const std::string& utf8) {
-    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+inline void SetError(std::string* error, std::string_view message) {
+    if (error) error->assign(message);
+}
+
+inline std::filesystem::path NativePath(std::string_view utf8) {
+    if (utf8.empty()) return std::filesystem::path(std::u8string{});
+    const auto* begin = reinterpret_cast<const char8_t*>(utf8.data());
+    return std::filesystem::path(std::u8string(begin, begin + utf8.size()));
+}
+
+inline uint64_t NextRandomToken() {
+    static thread_local std::mt19937_64 engine = [] {
+        std::random_device rd;
+        const uint64_t high = static_cast<uint64_t>(rd()) << 32;
+        const uint64_t low = static_cast<uint64_t>(rd());
+        return std::mt19937_64(high | low);
+    }();
+    return engine();
 }
 
 inline std::string Utf8(const std::filesystem::path& path) {
@@ -39,14 +54,13 @@ struct StagedFile {
 
 // Creates a unique sibling of out_path with an exclusive, owner-only create that
 // refuses a symlink, and keeps it open so it is never reopened by name.
-inline void OpenUniqueSibling(const std::string& out_path, StagedFile* staged) {
+inline void OpenUniqueSibling(std::string_view out_path, StagedFile* staged) {
     const std::filesystem::path target = NativePath(out_path);
     const std::filesystem::path dir =
         target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
     const std::u8string stem = target.filename().u8string();
-    std::random_device rd;
     for (int attempt = 0; attempt < 64; ++attempt) {
-        const uint64_t token = (static_cast<uint64_t>(rd()) << 32) | rd();
+        const uint64_t token = NextRandomToken();
         const std::string suffix = "." + std::to_string(token) + ".jpdfium-tmp";
         const std::filesystem::path candidate =
             dir / (stem + std::u8string(suffix.begin(), suffix.end()));
@@ -99,17 +113,15 @@ inline void DiscardStaged(StagedFile* staged) {
 // That is measured on a throwaway file rather than by reading the umask, because
 // reading the umask means setting it process-wide while other threads create files.
 inline mode_t NewFileMode(const std::filesystem::path& dir) {
-    std::random_device rd;
     for (int attempt = 0; attempt < 64; ++attempt) {
-        const uint64_t token = (static_cast<uint64_t>(rd()) << 32) | rd();
+        const uint64_t token = NextRandomToken();
         const std::filesystem::path probe = dir / (".jpdfium-mode." + std::to_string(token));
         const int fd = ::open(probe.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0664);
         if (fd < 0) {
             if (errno == EEXIST) continue;
             break;
         }
-        struct stat st;
-        std::memset(&st, 0, sizeof(st));
+        struct stat st{};
         const bool measured = ::fstat(fd, &st) == 0;
         ::close(fd);
         ::unlink(probe.c_str());
@@ -120,8 +132,7 @@ inline mode_t NewFileMode(const std::filesystem::path& dir) {
 }
 
 inline mode_t PublishMode(const char* destination) {
-    struct stat st;
-    std::memset(&st, 0, sizeof(st));
+    struct stat st{};
     if (::stat(destination, &st) == 0) return st.st_mode & 07777;
     const std::filesystem::path target = NativePath(destination);
     return NewFileMode(target.has_parent_path() ? target.parent_path()
@@ -144,50 +155,50 @@ inline bool PublishStagedFile(StagedFile* staged, const char* destination, std::
     staged->file = nullptr;
     if (std::fflush(file) != 0) {
         std::fclose(file);
-        *error = "cannot flush the staging file";
+        SetError(error, "cannot flush the staging file");
         return false;
     }
 #if defined(_WIN32)
-    struct _stat64 own;
+    struct _stat64 own{};
     const bool sized = ::_fstat64(::_fileno(file), &own) == 0 && own.st_size > 0;
     std::fclose(file);
     if (!sized) {
-        *error = "the staging file is empty";
+        SetError(error, "the staging file is empty");
         return false;
     }
     // MoveFileEx replaces an existing destination atomically; std::rename cannot.
     if (!::MoveFileExW(NativePath(staged->path).c_str(), NativePath(destination).c_str(),
                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        *error = "cannot publish the staging file";
+        SetError(error, "cannot publish the staging file");
         return false;
     }
     return true;
 #else
-    struct stat own;
-    struct stat entry;
-    struct stat after;
+    struct stat own{};
+    struct stat entry{};
+    struct stat after{};
     const int fd = ::fileno(file);
     if (::fstat(fd, &own) != 0 || own.st_size == 0) {
         std::fclose(file);
-        *error = "the staging file is empty";
+        SetError(error, "the staging file is empty");
         return false;
     }
     if (::lstat(staged->path.c_str(), &entry) != 0 || !S_ISREG(entry.st_mode) ||
         entry.st_dev != own.st_dev || entry.st_ino != own.st_ino) {
         std::fclose(file);
-        *error = "the staging file was replaced before publication";
+        SetError(error, "the staging file was replaced before publication");
         return false;
     }
     if (std::rename(staged->path.c_str(), destination) != 0) {
         std::fclose(file);
-        *error = "cannot publish the staging file";
+        SetError(error, "cannot publish the staging file");
         return false;
     }
     const bool same = ::lstat(destination, &after) == 0 && after.st_dev == own.st_dev &&
                       after.st_ino == own.st_ino;
     std::fclose(file);
     if (!same) {
-        *error = "the destination was replaced during publication";
+        SetError(error, "the destination was replaced during publication");
         return false;
     }
     return true;
@@ -218,5 +229,3 @@ bool WriteAndPublish(const char* destination, Write&& write, std::string* error)
 }
 
 }  // namespace jpdfium_staging
-
-#endif  // JPDFIUM_STAGING_H

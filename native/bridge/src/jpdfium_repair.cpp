@@ -22,22 +22,36 @@
 #include <unistd.h>
 #endif
 
+#include <array>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_json.h"
 
 // File helpers shared by the in-memory and file-backed repair entry points.
 // Defined outside the qpdf guard so both builds expose the file route.
 namespace {
+
+struct FileCloser {
+    void operator()(FILE* file) const noexcept {
+        if (file) std::fclose(file);
+    }
+};
+
+using UniqueFile = std::unique_ptr<FILE, FileCloser>;
 
 // Sibling staging file for an atomic publish: a refused repair leaves an existing destination
 // byte-for-byte untouched. The pid + counter suffix keeps concurrent repairs from colliding.
@@ -108,8 +122,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
     std::remove(staging.c_str());
     return false;
 #else
-    struct stat st;
-    std::memset(&st, 0, sizeof(st));
+    struct stat st{};
     if (::stat(destination, &st) == 0) {
         // Keep the destination's mode. chmod on the staging file should not
         // fail; if it does, publishing would silently change the destination's
@@ -136,7 +149,7 @@ bool publish_staged(const std::string& staging, const char* destination) {
     // The size is read as a 64-bit offset on every platform: ftell returns a 32-bit long under
     // Windows' LLP64 model, so a file at or above 2 GiB would overflow and the repair would
     // silently fail. _ftelli64/_fseeki64 (and fseeko/ftello elsewhere) return 64-bit offsets.
-    std::unique_ptr<FILE, int (*)(FILE*)> f(std::fopen(path, "rb"), &std::fclose);
+    UniqueFile f(std::fopen(path, "rb"));
     if (!f) return false;
 #if defined(_WIN32)
     if (_fseeki64(f.get(), 0, SEEK_END) != 0) return false;
@@ -190,19 +203,7 @@ static std::string warnings_to_json(const std::vector<QPDFExc>& warnings) {
         if (!first) os << ",";
         first = false;
         // Escape the warning message for JSON
-        std::string msg = w.what();
-        std::string escaped;
-        escaped.reserve(msg.size());
-        for (char c : msg) {
-            if (c == '"' || c == '\\') escaped += '\\';
-            if (c == '\n') {
-                escaped += "\\n";
-                continue;
-            }
-            if (c == '\r') continue;
-            escaped += c;
-        }
-        os << "{\"message\":\"" << escaped << "\"}";
+        os << "{\"message\":\"" << jpdfium_json::escape(w.what()) << "\"}";
     }
     os << "]";
     return os.str();
@@ -247,10 +248,7 @@ static int try_qpdf_repair(const uint8_t* input, int64_t inputLen, uint8_t** out
         memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
 
         return warnings.empty() ? JPDFIUM_REPAIR_CLEAN : JPDFIUM_REPAIR_FIXED;
-    } catch (QPDFExc& e) {
-        errorMsg = e.what();
-        return JPDFIUM_REPAIR_FAILED;
-    } catch (std::exception& e) {
+    } catch (const std::exception& e) {
         errorMsg = e.what();
         return JPDFIUM_REPAIR_FAILED;
     }
@@ -266,7 +264,7 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
     // name (setOutputFilename) would let another principal in a writable
     // directory swap the entry before qpdf opens it.
     std::string staging;
-    FILE* probe = open_staging_sibling(outputPath, staging);
+    UniqueFile probe(open_staging_sibling(outputPath, staging));
     if (!probe) return JPDFIUM_REPAIR_FAILED;
 
     int result = JPDFIUM_REPAIR_FAILED;
@@ -278,7 +276,7 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
 
             QPDFWriter writer(pdf);
             // qpdf writes to the fd and leaves closure to the caller (close_file=false).
-            writer.setOutputFile(staging.c_str(), probe, false);
+            writer.setOutputFile(staging.c_str(), probe.get(), false);
 
             if (flags & JPDFIUM_REPAIR_NORMALIZE_XREF) {
                 writer.setObjectStreamMode(qpdf_o_disable);
@@ -291,27 +289,16 @@ static int try_qpdf_repair_file(const char* inputPath, const char* outputPath, i
 
             jpdfium_qpdf_internal::WriterLock lock{-1};
             writer.write();
-            const bool closed = std::fclose(probe) == 0;
-            probe = nullptr;
+            const bool closed = std::fclose(probe.release()) == 0;
             result = !closed                     ? JPDFIUM_REPAIR_FAILED
                      : pdf.getWarnings().empty() ? JPDFIUM_REPAIR_CLEAN
                                                  : JPDFIUM_REPAIR_FIXED;
         }
-    } catch (QPDFExc& e) {
-        if (probe) {
-            std::fclose(probe);
-            probe = nullptr;
-        }
-        errorMsg = e.what();
-        result = JPDFIUM_REPAIR_FAILED;
-    } catch (std::exception& e) {
-        if (probe) {
-            std::fclose(probe);
-            probe = nullptr;
-        }
+    } catch (const std::exception& e) {
         errorMsg = e.what();
         result = JPDFIUM_REPAIR_FAILED;
     }
+    probe.reset();
     if (result == JPDFIUM_REPAIR_FAILED || !publish_staged(staging, outputPath)) {
         std::remove(staging.c_str());
         return JPDFIUM_REPAIR_FAILED;
@@ -331,13 +318,13 @@ struct StartXrefSpan {
 
 static StartXrefSpan find_startxref_span(const uint8_t* data, int64_t len) {
     StartXrefSpan span;
-    const char* needle = "startxref";
-    const size_t needleLen = 9;
+    constexpr std::string_view kNeedle = "startxref";
+    constexpr size_t needleLen = kNeedle.size();
 
     int64_t pos = -1;
     // NOLINTNEXTLINE(bugprone-narrowing-conversions) - bounded by input size
     for (int64_t i = len - static_cast<int64_t>(needleLen) - 1; i >= 0; --i) {
-        if (memcmp(data + i, needle, needleLen) == 0) {
+        if (memcmp(data + i, kNeedle.data(), needleLen) == 0) {
             pos = i;
             break;
         }
@@ -354,8 +341,12 @@ static StartXrefSpan find_startxref_span(const uint8_t* data, int64_t len) {
     while (numEnd < n && data[numEnd] >= '0' && data[numEnd] <= '9') numEnd++;
     if (numEnd == numStart) return span;
 
-    std::string offsetStr(reinterpret_cast<const char*>(data) + numStart, numEnd - numStart);
-    span.offset = std::stoll(offsetStr);
+    long long offset = 0;
+    const char* first = reinterpret_cast<const char*>(data) + numStart;
+    const char* last = reinterpret_cast<const char*>(data) + numEnd;
+    const auto [ptr, ec] = std::from_chars(first, last, offset);
+    if (ec != std::errc{} || ptr != last) return span;
+    span.offset = offset;
     span.numStart = numStart;
     span.numEnd = numEnd;
     span.ok = true;
@@ -377,19 +368,28 @@ static int32_t repair_pipeline(const uint8_t* input, int64_t inputLen, uint8_t**
 
         // Stage 2: startxref offset brute-force (if enabled)
         if (flags & JPDFIUM_REPAIR_FIX_STARTXREF) {
-            static const int deltas[] = {1, -1, 2, -2, 3, -3, 4, -4, 8, -8, 16, -16};
+            constexpr std::array<int, 12> kDeltas = {1, -1, 2, -2, 3, -3, 4, -4, 8, -8, 16, -16};
             const StartXrefSpan span = find_startxref_span(input, inputLen);
             if (span.ok) {
                 std::vector<uint8_t> patched;
                 patched.reserve(static_cast<size_t>(inputLen) + 32);
-                for (int delta : deltas) {
+                for (int delta : kDeltas) {
+                    if (delta > 0 && span.offset > std::numeric_limits<long long>::max() - delta) {
+                        continue;
+                    }
+                    if (delta < 0 && span.offset < std::numeric_limits<long long>::min() - delta) {
+                        continue;
+                    }
                     const long long newOffset = span.offset + delta;
                     if (newOffset < 0) continue;
-                    const std::string newOffsetStr = std::to_string(newOffset);
+                    std::array<char, 32> offsetBuf{};
+                    const auto [ptr, ec] = std::to_chars(
+                        offsetBuf.data(), offsetBuf.data() + offsetBuf.size(), newOffset);
+                    if (ec != std::errc{}) continue;
                     patched.clear();
                     patched.insert(patched.end(), input,
                                    input + static_cast<std::ptrdiff_t>(span.numStart));
-                    patched.insert(patched.end(), newOffsetStr.begin(), newOffsetStr.end());
+                    patched.insert(patched.end(), offsetBuf.data(), ptr);
                     patched.insert(patched.end(), input + static_cast<std::ptrdiff_t>(span.numEnd),
                                    input + inputLen);
                     result = try_qpdf_repair(patched.data(), static_cast<int64_t>(patched.size()),
@@ -490,24 +490,12 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
         // qpdf throws std::runtime_error here as well as QPDFExc. Catching
         // only QPDFExc let it escape across the C ABI and terminate the
         // process. Regression: fuzz/regressions/repair-inspect-exception-escape.pdf
-        std::string msg = e.what();
-        std::string escaped;
-        escaped.reserve(msg.size());
-        for (char c : msg) {
-            if (c == '"' || c == '\\') escaped += '\\';
-            if (c == '\n') {
-                escaped += "\\n";
-                continue;
-            }
-            if (c == '\r') continue;
-            escaped += c;
-        }
         os << "\"status\":\"fatal\",";
         os << "\"warning_count\":0,";
         os << "\"page_count\":0,";
         os << "\"xref_valid\":false,";
         os << "\"trailer_valid\":false,";
-        os << "\"issues\":[{\"message\":\"" << escaped << "\"}]";
+        os << "\"issues\":[{\"message\":\"" << jpdfium_json::escape(e.what()) << "\"}]";
     } catch (...) {
         os << "\"status\":\"fatal\",";
         os << "\"warning_count\":0,";
@@ -519,7 +507,9 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
 
     os << "}";
 
-    *diagnosticJson = strdup(os.str().c_str());
+    char* json = strdup(os.str().c_str());
+    if (!json) return JPDFIUM_ERR_NATIVE;
+    *diagnosticJson = json;
     return 0;
 }
 
@@ -534,10 +524,14 @@ extern "C" {
 JPDFIUM_EXPORT int32_t jpdfium_repair_pdf(const uint8_t* input, int64_t inputLen, uint8_t** output,
                                           int64_t* outputLen, int32_t) {
     if (!input || inputLen <= 0 || !output || !outputLen) return JPDFIUM_REPAIR_FAILED;
+    if (static_cast<uint64_t>(inputLen) > std::numeric_limits<size_t>::max())
+        return JPDFIUM_REPAIR_FAILED;
     // Without qpdf, just pass through the bytes unchanged
+    uint8_t* bytes = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(inputLen)));
+    if (!bytes) return JPDFIUM_REPAIR_FAILED;
+    std::memcpy(bytes, input, static_cast<size_t>(inputLen));
+    *output = bytes;
     *outputLen = inputLen;
-    *output = (uint8_t*)malloc(static_cast<size_t>(inputLen));
-    memcpy(*output, input, static_cast<size_t>(inputLen));
     return JPDFIUM_REPAIR_CLEAN;
 }
 
@@ -553,7 +547,9 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_pdf_file(const char* inputPath, const char
 JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inputLen,
                                               char** diagnosticJson) {
     if (!input || inputLen <= 0 || !diagnosticJson) return JPDFIUM_ERR_INVALID;
-    *diagnosticJson = strdup("{\"status\":\"unavailable\",\"message\":\"qpdf not linked\"}");
+    char* json = strdup("{\"status\":\"unavailable\",\"message\":\"qpdf not linked\"}");
+    if (!json) return JPDFIUM_ERR_NATIVE;
+    *diagnosticJson = json;
     return 0;
 }
 

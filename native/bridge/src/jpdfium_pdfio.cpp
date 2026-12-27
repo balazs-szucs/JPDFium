@@ -4,12 +4,21 @@
 // PDFio has its own independent XRef repair implementation (repair_xref),
 // giving a third parse opinion after PDFium and qpdf.
 
+#include <cerrno>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <type_traits>
+
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "jpdfium.h"
 #include "jpdfium_internal.h"
@@ -39,8 +48,53 @@ struct PdfFileCloser {
 
 using UniquePdfFile = std::unique_ptr<std::remove_pointer_t<pdfio_file_t>, PdfFileCloser>;
 
+// Owns a raw POSIX file descriptor created by mkstemp(). Non-copyable so the
+// descriptor is closed exactly once on every exit path.
+class ScopedFd {
+   public:
+    explicit ScopedFd(int fd) : fd_(fd) {}
+    ~ScopedFd() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+
+    int get() const noexcept {
+        return fd_;
+    }
+    explicit operator bool() const noexcept {
+        return fd_ >= 0;
+    }
+    int release() noexcept {
+        const int fd = fd_;
+        fd_ = -1;
+        return fd;
+    }
+    void reset() noexcept {
+        if (fd_ >= 0) ::close(fd_);
+        fd_ = -1;
+    }
+
+   private:
+    int fd_;
+};
+
+bool writeAll(int fd, const uint8_t* data, size_t len) {
+    size_t offset = 0;
+    while (offset < len) {
+        const ssize_t written = ::write(fd, data + offset, len - offset);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (written == 0) return false;
+        offset += static_cast<size_t>(written);
+    }
+    return true;
+}
+
 // Upper bound on the bytes a repair may read back out of its temp file.
-constexpr unsigned long kMaxRepairOutputBytes = 1UL << 32;  // 4 GiB
+constexpr uint64_t kMaxRepairOutputBytes = uint64_t{1} << 32;  // 4 GiB
 
 }  // namespace
 
@@ -58,20 +112,23 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t* input, int64_t in
         // PDFio requires file paths. Both temp files hold untrusted input, so
         // each name is owned the moment it exists and released on every exit,
         // including an exception thrown between creation and release.
+        if (static_cast<uint64_t>(inputLen) > std::numeric_limits<size_t>::max())
+            return JPDFIUM_REPAIR_FAILED;
+        const size_t inputSize = static_cast<size_t>(inputLen);
+
         char tmpIn[] = "/tmp/jpdfium_pdfio_in_XXXXXX";
-        int fdIn = mkstemp(tmpIn);
-        if (fdIn < 0) return JPDFIUM_REPAIR_FAILED;
+        ScopedFd fdIn(mkstemp(tmpIn));
+        if (!fdIn) return JPDFIUM_REPAIR_FAILED;
         ScopedUnlink unlinkIn(tmpIn);
 
-        ssize_t written = write(fdIn, input, static_cast<size_t>(inputLen));
-        close(fdIn);
-        if (written != static_cast<ssize_t>(inputLen)) return JPDFIUM_REPAIR_FAILED;
+        if (!writeAll(fdIn.get(), input, inputSize)) return JPDFIUM_REPAIR_FAILED;
+        fdIn.reset();
 
         char tmpOut[] = "/tmp/jpdfium_pdfio_out_XXXXXX";
-        int fdOut = mkstemp(tmpOut);
-        if (fdOut < 0) return JPDFIUM_REPAIR_FAILED;
-        close(fdOut);
+        ScopedFd fdOut(mkstemp(tmpOut));
+        if (!fdOut) return JPDFIUM_REPAIR_FAILED;
         ScopedUnlink unlinkOut(tmpOut);
+        fdOut.reset();
 
         // PDFio internally calls load_xref, falling back to repair_xref.
         char errBuf[512] = {0};
@@ -108,14 +165,26 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t* input, int64_t in
 
         UniqueFile f(std::fopen(tmpOut, "rb"));
         if (!f) return JPDFIUM_REPAIR_FAILED;
-        if (std::fseek(f.get(), 0, SEEK_END) != 0) return JPDFIUM_REPAIR_FAILED;
-        const long endPos = std::ftell(f.get());
+#if defined(_WIN32)
+        if (_fseeki64(f.get(), 0, SEEK_END) != 0) return JPDFIUM_REPAIR_FAILED;
+        const int64_t endPos = _ftelli64(f.get());
+#else
+        if (fseeko(f.get(), 0, SEEK_END) != 0) return JPDFIUM_REPAIR_FAILED;
+        const int64_t endPos = static_cast<int64_t>(ftello(f.get()));
+#endif
         if (endPos <= 0) return JPDFIUM_REPAIR_FAILED;  // an empty file is not a repair
-        if (static_cast<unsigned long>(endPos) > kMaxRepairOutputBytes)
+        const uint64_t endSize = static_cast<uint64_t>(endPos);
+        if (endSize > kMaxRepairOutputBytes ||
+            endSize > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
+            endSize > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
             return JPDFIUM_REPAIR_FAILED;
-        if (std::fseek(f.get(), 0, SEEK_SET) != 0) return JPDFIUM_REPAIR_FAILED;
+#if defined(_WIN32)
+        if (_fseeki64(f.get(), 0, SEEK_SET) != 0) return JPDFIUM_REPAIR_FAILED;
+#else
+        if (fseeko(f.get(), 0, SEEK_SET) != 0) return JPDFIUM_REPAIR_FAILED;
+#endif
 
-        const size_t want = static_cast<size_t>(endPos);
+        const size_t want = static_cast<size_t>(endSize);
         uint8_t* bytes = static_cast<uint8_t*>(malloc(want));
         if (!bytes) return JPDFIUM_ERR_NATIVE;
         if (std::fread(bytes, 1, want, f.get()) != want) {

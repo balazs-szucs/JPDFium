@@ -3,38 +3,21 @@
 // Encoding conversions, rectangle geometry, normalized-text extraction,
 // ligature handling and font-name helpers shared by matching and fission.
 
-#include <epdf_redact.h>
-#include <fpdf_annot.h>
 #include <fpdf_edit.h>
-#include <fpdf_flatten.h>
-#include <fpdf_save.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
 
 #include <algorithm>
-#include <cctype>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <functional>
-#include <limits>
-#include <map>
-#include <mutex>
-#include <optional>
-#include <set>
-#include <span>
-#include <sstream>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
-#include "jpdfium.h"
-#include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
 #ifdef JPDFIUM_HAS_ICU
@@ -47,6 +30,7 @@
 
 std::u32string utf8_to_u32(const char* utf8) {
     std::u32string result;
+    if (!utf8) return result;
     const auto* s = reinterpret_cast<const uint8_t*>(utf8);
     while (*s) {
         uint32_t cp;
@@ -81,6 +65,7 @@ std::u32string utf8_to_u32(const char* utf8) {
 // std::u32string -> UTF-16LE (for FPDFText_SetText on new text objects)
 std::vector<uint16_t> u32_to_utf16le(const std::u32string& us) {
     std::vector<uint16_t> result;
+    result.reserve(us.size() * 2 + 1);
     for (char32_t c : us) {
         uint32_t cp = static_cast<uint32_t>(c);
         if (cp <= 0xFFFF) {
@@ -100,6 +85,7 @@ std::vector<uint16_t> u32_to_utf16le(const std::u32string& us) {
 // wchar_t width (16-bit on Windows, 32-bit elsewhere).
 std::u32string fpdfWcharBufToU32(const FPDF_WCHAR* buf, size_t n) {
     std::u32string out;
+    out.reserve(n);
     size_t i = 0;
     while (i < n) {
         if (buf[i] == 0) break;
@@ -151,6 +137,10 @@ bool rectsOverlap(float al, float ab, float ar, float at, float bl, float bb, fl
 // must survive untouched.
 void markTouchedByRects(FPDF_TEXTPAGE textPage, int count, const std::vector<FS_RECTF>& rects,
                         float reach, std::vector<char>& out) {
+    if (count <= 0) {
+        out.clear();
+        return;
+    }
     out.assign(static_cast<size_t>(count), 0);
     if (rects.empty()) return;
     for (int ci = 0; ci < count; ++ci) {
@@ -183,10 +173,33 @@ float overlapRatio(float al, float ab, float ar, float at, float bl, float bb, f
 // match text whose extraction produces ligature codepoints. Case semantics
 // are intentionally NOT touched here (the regex engine's icase flag keeps
 // its existing behavior).
+namespace {
+
+bool rawNormalizedCodepoint(FPDF_TEXTPAGE textPage, int index, unsigned int& out) {
+    unsigned int uni = FPDFText_GetUnicode(textPage, index);
+    if (uni == 0 || isLineEndHyphen(textPage, index, uni)) return false;
+    if (uni > 0x10FFFF || (uni >= 0xD800 && uni <= 0xDFFF)) {
+        uni = 0xFFFD;
+    }
+    out = uni;
+    return true;
+}
+
+void appendRawNormalized(FPDF_TEXTPAGE textPage, int index, std::u32string& norm,
+                         std::vector<int>& normIdxMap) {
+    unsigned int uni = 0;
+    if (!rawNormalizedCodepoint(textPage, index, uni)) return;
+    norm += static_cast<char32_t>(uni);
+    normIdxMap.push_back(index);
+}
+
+}  // namespace
+
 void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& normIdxMap,
                          std::u32string& norm) {
     norm.clear();
     normIdxMap.clear();
+    if (count <= 0) return;
 #ifdef JPDFIUM_HAS_ICU
     static thread_local std::unordered_map<uint32_t, std::u32string> cache;
     static const icu::Normalizer2* nfkc = [] {
@@ -199,13 +212,7 @@ void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& no
         norm.reserve(static_cast<size_t>(count) + 16);
         normIdxMap.reserve(static_cast<size_t>(count));
         for (int i = 0; i < count; ++i) {
-            unsigned int uni = FPDFText_GetUnicode(textPage, i);
-            if (uni == 0 || isLineEndHyphen(textPage, i, uni)) continue;
-            if (uni > 0x10FFFF || (uni >= 0xD800 && uni <= 0xDFFF)) {
-                uni = 0xFFFD;
-            }
-            norm += static_cast<char32_t>(uni);
-            normIdxMap.push_back(i);
+            appendRawNormalized(textPage, i, norm, normIdxMap);
         }
         return;
     }
@@ -213,11 +220,8 @@ void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& no
     norm.reserve(static_cast<size_t>(count) + 16);
     normIdxMap.reserve(static_cast<size_t>(count));
     for (int i = 0; i < count; ++i) {
-        unsigned int uni = FPDFText_GetUnicode(textPage, i);
-        if (uni == 0 || isLineEndHyphen(textPage, i, uni)) continue;
-        if (uni > 0x10FFFF || (uni >= 0xD800 && uni <= 0xDFFF)) {
-            uni = 0xFFFD;
-        }
+        unsigned int uni = 0;
+        if (!rawNormalizedCodepoint(textPage, i, uni)) continue;
         // Every ASCII codepoint is NFKC-invariant: skip the cache and ICU.
         if (uni < 0x80) {
             norm += static_cast<char32_t>(uni);
@@ -226,22 +230,25 @@ void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& no
         }
         auto it = cache.find(uni);
         if (it == cache.end()) {
-            std::u32string in(1, static_cast<char32_t>(uni));
-            icu::UnicodeString us =
-                icu::UnicodeString::fromUTF32(reinterpret_cast<const UChar32*>(in.data()), 1);
-            icu::UnicodeString out;
+            const UChar32 cp = static_cast<UChar32>(uni);
+            icu::UnicodeString us = icu::UnicodeString::fromUTF32(&cp, 1);
+            icu::UnicodeString normalized;
             UErrorCode err = U_ZERO_ERROR;
-            nfkc->normalize(us, out, err);
+            nfkc->normalize(us, normalized, err);
             std::u32string mapped;
-            if (U_SUCCESS(err) && out.length() > 0) {
-                std::vector<UChar32> buf(out.length());
-                int32_t n32 = 0;
+            if (U_SUCCESS(err) && normalized.length() > 0) {
+                std::vector<UChar32> buf(static_cast<size_t>(normalized.length()));
                 UErrorCode err2 = U_ZERO_ERROR;
-                out.toUTF32(buf.data(), static_cast<int32_t>(buf.size()), err2);
-                n32 = U_SUCCESS(err2) ? out.countChar32() : 0;
-                for (int32_t k = 0; k < n32; k++) mapped += static_cast<char32_t>(buf[k]);
+                const int32_t n32 =
+                    normalized.toUTF32(buf.data(), static_cast<int32_t>(buf.size()), err2);
+                if (U_SUCCESS(err2) && n32 > 0) {
+                    mapped.reserve(static_cast<size_t>(n32));
+                    for (int32_t k = 0; k < n32; k++) {
+                        mapped += static_cast<char32_t>(buf[static_cast<size_t>(k)]);
+                    }
+                }
             }
-            if (mapped.empty()) mapped = in;
+            if (mapped.empty()) mapped.push_back(static_cast<char32_t>(uni));
             // Cap the thread-local cache so pathological Unicode documents
             // cannot grow it without bound; extra codepoints still normalize.
             constexpr size_t kMaxNormCacheEntries = 16384;
@@ -264,13 +271,7 @@ void buildNormalizedText(FPDF_TEXTPAGE textPage, int count, std::vector<int>& no
     norm.reserve(static_cast<size_t>(count) + 16);
     normIdxMap.reserve(static_cast<size_t>(count));
     for (int i = 0; i < count; ++i) {
-        unsigned int uni = FPDFText_GetUnicode(textPage, i);
-        if (uni == 0 || isLineEndHyphen(textPage, i, uni)) continue;
-        if (uni > 0x10FFFF || (uni >= 0xD800 && uni <= 0xDFFF)) {
-            uni = 0xFFFD;
-        }
-        norm += static_cast<char32_t>(uni);
-        normIdxMap.push_back(i);
+        appendRawNormalized(textPage, i, norm, normIdxMap);
     }
     return;
 #endif
@@ -298,8 +299,11 @@ std::u32string survivingFingerprint(FPDF_TEXTPAGE textPage, int count,
     std::u32string fp;
     fp.reserve(normIdxMap.size());
     for (size_t k = 0; k < normIdxMap.size(); k++) {
-        int ci = normIdxMap[k];
-        if (!redactSet.empty() && redactSet[ci]) continue;
+        const int ci = normIdxMap[k];
+        const bool redacted = !redactSet.empty() && ci >= 0 &&
+                              static_cast<size_t>(ci) < redactSet.size() &&
+                              redactSet[static_cast<size_t>(ci)] != 0;
+        if (redacted) continue;
         char32_t wc = normalizedText[k];
         // Printable, excluding guaranteed non-characters (U+FFFE/U+FFFF) and
         // the private-use area (U+E000-U+F8FF): PUA codepoints have no
@@ -308,7 +312,10 @@ std::u32string survivingFingerprint(FPDF_TEXTPAGE textPage, int count,
         if (wc > 0x20 && wc < 0xFFFE && !(wc >= 0xE000 && wc <= 0xF8FF)) fp += wc;
     }
     for (int i = 0; i < count; ++i) {
-        if (!redactSet.empty() && redactSet[i]) continue;
+        if (!redactSet.empty() && static_cast<size_t>(i) < redactSet.size() &&
+            redactSet[static_cast<size_t>(i)]) {
+            continue;
+        }
         if (isLineEndHyphen(textPage, i, FPDFText_GetUnicode(textPage, i))) fp += U'-';
     }
     // Order-insensitive comparison: page rotation, mirroring and overlapping
@@ -326,15 +333,17 @@ bool survivorsIntact(const std::u32string& mustSurvive, const std::u32string& ma
 }
 
 bool charInRect(double l, double b, double r, double t, float rl, float rb, float rr, float rt) {
+    constexpr double kMinCharExtent = 0.01;
+    constexpr double kMinOverlapFraction = 0.5;
     if (!(r > rl && l < rr && t > rb && b < rt)) return false;  // no overlap at all
     double cw = r - l, ch = t - b;
-    if (cw <= 0.01 || ch <= 0.01) {
+    if (cw <= kMinCharExtent || ch <= kMinCharExtent) {
         double cx = (l + r) / 2.0, cy = (b + t) / 2.0;
         return cx >= rl && cx <= rr && cy >= rb && cy <= rt;
     }
     double ix0 = std::max(l, static_cast<double>(rl)), iy0 = std::max(b, static_cast<double>(rb));
     double ix1 = std::min(r, static_cast<double>(rr)), iy1 = std::min(t, static_cast<double>(rt));
-    return (ix1 - ix0) * (iy1 - iy0) >= 0.5 * cw * ch;
+    return (ix1 - ix0) * (iy1 - iy0) >= kMinOverlapFraction * cw * ch;
 }
 
 // Decomposes standard Unicode ligatures (U+FB00-FB06) into their ASCII
@@ -459,22 +468,28 @@ const char* getStandard14FontName(const char* baseName) {
     if (!baseName) return nullptr;
     const char* s = baseName;
     if (s[0] == '/') s++;
-    if (strncmp(s, "Helvetica-BoldOblique", 21) == 0) return "Helvetica-BoldOblique";
-    if (strncmp(s, "Helvetica-Bold", 14) == 0) return "Helvetica-Bold";
-    if (strncmp(s, "Helvetica-Oblique", 17) == 0) return "Helvetica-Oblique";
-    if (strncmp(s, "Helvetica", 9) == 0) return "Helvetica";
-    if (strncmp(s, "Times-BoldItalic", 16) == 0) return "Times-BoldItalic";
-    if (strncmp(s, "Times-Bold", 10) == 0) return "Times-Bold";
-    if (strncmp(s, "Times-Italic", 12) == 0) return "Times-Italic";
-    if (strncmp(s, "Times-Roman", 11) == 0 || strncmp(s, "TimesNewRoman", 13) == 0 ||
-        strncmp(s, "Times", 5) == 0)
-        return "Times-Roman";
-    if (strncmp(s, "Courier-BoldOblique", 19) == 0) return "Courier-BoldOblique";
-    if (strncmp(s, "Courier-Bold", 12) == 0) return "Courier-Bold";
-    if (strncmp(s, "Courier-Oblique", 15) == 0) return "Courier-Oblique";
-    if (strncmp(s, "Courier", 7) == 0) return "Courier";
-    if (strncmp(s, "Symbol", 6) == 0) return "Symbol";
-    if (strncmp(s, "ZapfDingbats", 12) == 0) return "ZapfDingbats";
+    static constexpr std::array<std::pair<std::string_view, const char*>, 16> kFontNames = {{
+        {"Helvetica-BoldOblique", "Helvetica-BoldOblique"},
+        {"Helvetica-Bold", "Helvetica-Bold"},
+        {"Helvetica-Oblique", "Helvetica-Oblique"},
+        {"Helvetica", "Helvetica"},
+        {"Times-BoldItalic", "Times-BoldItalic"},
+        {"Times-Bold", "Times-Bold"},
+        {"Times-Italic", "Times-Italic"},
+        {"Times-Roman", "Times-Roman"},
+        {"TimesNewRoman", "Times-Roman"},
+        {"Times", "Times-Roman"},
+        {"Courier-BoldOblique", "Courier-BoldOblique"},
+        {"Courier-Bold", "Courier-Bold"},
+        {"Courier-Oblique", "Courier-Oblique"},
+        {"Courier", "Courier"},
+        {"Symbol", "Symbol"},
+        {"ZapfDingbats", "ZapfDingbats"},
+    }};
+    const std::string_view name(s);
+    for (const auto& [prefix, fontName] : kFontNames) {
+        if (name.starts_with(prefix)) return fontName;
+    }
     return nullptr;
 }
 
