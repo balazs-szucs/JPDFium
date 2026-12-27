@@ -12,7 +12,7 @@ NPROC="$(nproc 2>/dev/null || echo 4)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-curl -fsSL --retry 3 --retry-delay 3 \
+curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 \
     "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${JPEG_TURBO_TAG}/libjpeg-turbo-${JPEG_TURBO_TAG}.tar.gz" \
     -o "$WORK/jpeg.tar.gz"
 tar xzf "$WORK/jpeg.tar.gz" -C "$WORK"
@@ -32,7 +32,7 @@ cmake --build "$WORK/jpeg-build" -j"$NPROC"
 $SUDO cmake --install "$WORK/jpeg-build"
 
 UNIBREAK_TAG="libunibreak_${UNIBREAK_VERSION//./_}"
-curl -fsSL --retry 3 --retry-delay 3 \
+curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 \
     "https://github.com/adah1972/libunibreak/releases/download/${UNIBREAK_TAG}/libunibreak-${UNIBREAK_VERSION}.tar.gz" \
     -o "$WORK/unibreak.tar.gz"
 tar xzf "$WORK/unibreak.tar.gz" -C "$WORK"

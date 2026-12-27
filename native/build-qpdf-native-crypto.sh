@@ -79,7 +79,7 @@ esac
 
 resolve_latest_tag() {
     local repo="$1"
-    curl -fsSL --retry 3 --retry-delay 3 \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 \
         "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
         | grep -oE '"tag_name": *"[^"]+"' | head -1 \
         | sed -E 's/.*"([^"]+)"$/\1/' || true

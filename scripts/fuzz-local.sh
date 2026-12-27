@@ -5,23 +5,59 @@ CALLER_DIR="$PWD"
 cd "$(dirname "$0")/.."
 
 TARGET_BIN=""
-case "${2:-}" in
-  parse)        TARGET_BIN=jpdfium_parse_fuzz ;;
-  font)         TARGET_BIN=jpdfium_font_fuzz ;;
-  lifecycle)    TARGET_BIN=jpdfium_lifecycle_fuzz ;;
-  main)         TARGET_BIN=jpdfium_fuzz ;;
-  codec)        TARGET_BIN=jpdfium_codec_fuzz ;;
-  stream)       TARGET_BIN=jpdfium_stream_fuzz ;;
-  filter)       TARGET_BIN=jpdfium_filter_fuzz ;;
-  document_ops) TARGET_BIN=jpdfium_document_ops_fuzz ;;
-  redact)       TARGET_BIN=jpdfium_redact_fuzz ;;
-esac
+TARGETS="parse|font|lifecycle|main|codec|stream|filter|document_ops|redact"
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+resolve_target() {
+  case "$1" in
+    parse)        echo jpdfium_parse_fuzz ;;
+    font)         echo jpdfium_font_fuzz ;;
+    lifecycle)    echo jpdfium_lifecycle_fuzz ;;
+    main)         echo jpdfium_fuzz ;;
+    codec)        echo jpdfium_codec_fuzz ;;
+    stream)       echo jpdfium_stream_fuzz ;;
+    filter)       echo jpdfium_filter_fuzz ;;
+    document_ops) echo jpdfium_document_ops_fuzz ;;
+    redact)       echo jpdfium_redact_fuzz ;;
+    *)            return 1 ;;
+  esac
+}
+
+usage() {
+  echo "usage: $0 build | run <$TARGETS> [secs] | replay <$TARGETS> <files...> | minimize main <file>" >&2
+  exit 2
+}
+
+if [ -n "${2:-}" ]; then
+  TARGET_BIN="$(resolve_target "${2}")" || TARGET_BIN=""
+fi
 
 build() {
   local cxx=""
   if [[ "$(uname)" == "Darwin" ]]; then
     cxx="$(brew --prefix llvm)/bin/clang++"
-    export PKG_CONFIG_PATH="/opt/homebrew/opt/icu4c@79/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+    local icu_pc_dir=""
+    if [[ -d /opt/homebrew/opt/icu4c/lib/pkgconfig ]]; then
+      icu_pc_dir="/opt/homebrew/opt/icu4c/lib/pkgconfig"
+    else
+      local d
+      for d in /opt/homebrew/opt/icu4c@*/lib/pkgconfig; do
+        if [[ -d "$d" ]]; then
+          icu_pc_dir="$d"
+          break
+        fi
+      done
+    fi
+    if [[ -n "$icu_pc_dir" ]]; then
+      export PKG_CONFIG_PATH="${icu_pc_dir}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+    fi
   else
     cxx="clang++"
   fi
@@ -51,7 +87,7 @@ seed_corpus() {
   cp -n native/bridge/fuzz/regressions/*.pdf "$dir"/ 2>/dev/null || true
   find jpdfium/src/test/resources/pdfs -name '*.pdf' -size -512k -print0 |
     while IFS= read -r -d '' f; do
-      cp -n "$f" "$dir/$(sha256sum < "$f" | cut -c1-16)-$(basename "$f")" 2>/dev/null || true
+      cp -n "$f" "$dir/$(sha256_file "$f" | cut -c1-16)-$(basename "$f")" 2>/dev/null || true
     done
   # Lifecycle needs JPLF-framed seeds (magic + u32LE len + pdf + opcodes).
   # Generate into a sibling temp dir and publish only on success, so a
@@ -89,7 +125,7 @@ case "${1:-}" in
   build)
     build ;;
   run)
-    [[ -n "$TARGET_BIN" ]] || { echo "usage: $0 run <parse|font|lifecycle|main|codec|stream|filter|document_ops|redact> [secs]"; exit 2; }
+    [[ -n "$TARGET_BIN" ]] || usage
     seed_corpus
     secs="${3:-300}"
     rss=2048
@@ -106,22 +142,9 @@ case "${1:-}" in
       -jobs=4 -workers=4 "$corpus" ;;
   replay)
     shift
-    [[ $# -ge 2 ]] || { echo "usage: $0 replay <parse|font|lifecycle|main> <files...>"; exit 2; }
-    # replay takes target as $1 after shift handling in caller is awkward; support:
-    #   fuzz-local.sh replay parse file...
+    [[ $# -ge 2 ]] || usage
     t="${1:-}"; shift
-    case "$t" in
-      parse) TARGET_BIN=jpdfium_parse_fuzz ;;
-      font) TARGET_BIN=jpdfium_font_fuzz ;;
-      lifecycle) TARGET_BIN=jpdfium_lifecycle_fuzz ;;
-      main) TARGET_BIN=jpdfium_fuzz ;;
-      codec) TARGET_BIN=jpdfium_codec_fuzz ;;
-      stream) TARGET_BIN=jpdfium_stream_fuzz ;;
-      filter) TARGET_BIN=jpdfium_filter_fuzz ;;
-      document_ops) TARGET_BIN=jpdfium_document_ops_fuzz ;;
-      redact) TARGET_BIN=jpdfium_redact_fuzz ;;
-      *) echo "usage: $0 replay <target> <files...>"; exit 2 ;;
-    esac
+    TARGET_BIN="$(resolve_target "$t")" || usage
     for f in "$@"; do
       case "$f" in
         /*) ;;
@@ -131,15 +154,14 @@ case "${1:-}" in
       "native/build-fuzz/$TARGET_BIN" -runs=1 -timeout=60 "$f"
     done ;;
   minimize)
-    [[ "$TARGET_BIN" == jpdfium_fuzz || "${2:-}" == main ]] || true
+    [[ "${2:-}" == "main" ]] || usage
     f="${3:-}"
-    [[ -n "$f" ]] || { echo "usage: $0 minimize main <crashfile>"; exit 2; }
+    [[ -n "$f" ]] || usage
     case "$f" in
       /*) ;;
       *) f="$CALLER_DIR/$f" ;;
     esac
     exec native/build-fuzz/jpdfium_fuzz -minimize_crash=1 -runs=100000 "$f" ;;
   *)
-    echo "usage: $0 build|run <parse|font|lifecycle|main> [secs]|replay <target> <files...>|minimize main <file>"
-    exit 2 ;;
+    usage ;;
 esac

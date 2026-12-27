@@ -15,7 +15,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ -z "${PROGUARD_HOME:-}" ]; then
-    curl -fsSL --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 \
+    curl -fsSL --proto '=https' --tlsv1.2 --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 \
         "https://github.com/Guardsquare/proguard/releases/download/v${PROGUARD_VERSION}/proguard-${PROGUARD_VERSION}.zip" \
         -o "$WORK/proguard.zip"
     unzip -q "$WORK/proguard.zip" -d "$WORK"

@@ -68,7 +68,7 @@ download_from_repo() {
         sleep 5
     done
     for attempt in 1 2 3; do
-        if curl -fL --retry 3 --retry-delay 3 \
+        if curl -fL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 \
             "https://github.com/${repo}/releases/download/${TAG}/${ASSET}" \
             -o "${TMP}/${ASSET}" 2>/dev/null; then
             return 0
@@ -87,7 +87,7 @@ asset_exists() {
             return 0
         fi
     fi
-    curl -fsI --retry 2 --retry-delay 2 \
+    curl -fsI --proto '=https' --tlsv1.2 --retry 2 --retry-delay 2 \
         "https://github.com/${repo}/releases/download/${TAG}/${ASSET}" >/dev/null
 }
 
@@ -138,7 +138,7 @@ verify_prebuilt_asset() {
             gh release download "$TAG" --repo "$repo" --pattern SHA256SUMS --dir "$TMP" 2>/dev/null || true
         fi
         if [ ! -f "$sums" ]; then
-            curl -fL --retry 3 --retry-delay 3 \
+            curl -fL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 \
                 "https://github.com/${repo}/releases/download/${TAG}/SHA256SUMS" \
                 -o "$sums" 2>/dev/null || true
         fi

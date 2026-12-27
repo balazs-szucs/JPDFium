@@ -67,7 +67,7 @@ candidates=(
 )
 for path in "${candidates[@]}"; do
     URL="https://github.com/unicode-org/icu/releases/download/${path}"
-    if curl -fsSL "$URL" -o "$ZIP" 2>/dev/null; then
+    if curl -fsSL --proto '=https' --tlsv1.2 "$URL" -o "$ZIP" 2>/dev/null; then
         echo "  got $URL"
         break
     fi
@@ -232,7 +232,7 @@ build_arm64_icu() {
     local tool_dir="$WORK/llvm-mingw"
     if [ ! -x "$tool_dir/bin/aarch64-w64-mingw32-clang" ]; then
         local url="https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-${host}.tar.xz"
-        curl -fsSL --retry 3 --retry-delay 3 "$url" -o "$WORK/llvm-mingw.tar.xz" \
+        curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 "$url" -o "$WORK/llvm-mingw.tar.xz" \
             || { echo "build-minimal-icu-windows.sh: llvm-mingw download failed; skipping arm64" >&2; return 0; }
         mkdir -p "$tool_dir"
         tar xf "$WORK/llvm-mingw.tar.xz" -C "$tool_dir" --strip-components=1 \

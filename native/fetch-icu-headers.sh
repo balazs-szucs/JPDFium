@@ -14,7 +14,7 @@ if [ ! -f "${OUT}/include/unicode/uvernum.h" ]; then
     for asset in \
         "release-${ICU_VER}.${ICU_MINOR}/icu4c-${ICU_VER}.${ICU_MINOR}-sources.tgz" \
         "release-${ICU_VER}-${ICU_MINOR}/icu4c-${ICU_VER}_${ICU_MINOR}-src.tgz"; do
-        if curl -fsSL --retry 3 --retry-delay 3 \
+        if curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 \
             "https://github.com/unicode-org/icu/releases/download/${asset}" -o "${WORK}/icu.tgz"; then
             fetched="${asset}"
             break

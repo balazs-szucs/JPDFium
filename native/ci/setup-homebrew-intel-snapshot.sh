@@ -54,7 +54,7 @@ if [ -f "$OPENSSL_FORMULA_PATH" ] && [ "$(formula_sha256 "$OPENSSL_FORMULA_PATH"
 fi
 OPENSSL_FORMULA_URL="https://raw.githubusercontent.com/Homebrew/homebrew-core/${OPENSSL_FORMULA_COMMIT}/Formula/o/openssl@3.rb"
 tmp_formula="${OPENSSL_FORMULA_PATH}.tmp"
-if ! curl -fsSL --retry 3 --retry-delay 3 "$OPENSSL_FORMULA_URL" -o "$tmp_formula"; then
+if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 3 "$OPENSSL_FORMULA_URL" -o "$tmp_formula"; then
   rm -f "$tmp_formula"
   if [ "${HOMEBREW_REQUIRE_OPENSSL_SNAPSHOT:-0}" = "1" ]; then
     echo "ERROR: failed to download openssl@3 formula override from $OPENSSL_FORMULA_URL" >&2

@@ -76,7 +76,7 @@ BASE_URL="https://download.freebsd.org/releases/${ARCH}/${FREEBSD_VER}/base.txz"
 EXPECTED_BASE_SHA="769f60a6eea2938ad6b7943cfbcc17dfaf7d1f7ba59a32b869a00349302df853"
 
 echo "Downloading FreeBSD base.txz..."
-curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o "${BASE_TXZ}" "${BASE_URL}"
+curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o "${BASE_TXZ}" "${BASE_URL}"
 
 ACTUAL_BASE_SHA="$(sha256sum "${BASE_TXZ}" 2>/dev/null | awk '{print $1}' || shasum -a 256 "${BASE_TXZ}" | awk '{print $1}')"
 if [ "${ACTUAL_BASE_SHA}" != "${EXPECTED_BASE_SHA}" ]; then

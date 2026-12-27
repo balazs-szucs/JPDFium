@@ -90,7 +90,7 @@ cmake --build "${BUILD_DIR}" --parallel --config Release
 # Copy built library to native/dist/<platform> so Gradle stageNatives stays in sync
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
-PLATFORM="darwin-arm64"
+PLATFORM=""
 if [ -n "${TARGET_PLATFORM:-${JPDFIUM_TARGET_PLATFORM:-}}" ]; then
     PLATFORM="${TARGET_PLATFORM:-${JPDFIUM_TARGET_PLATFORM}}"
 elif [ "$OS" = "darwin" ]; then
@@ -101,9 +101,15 @@ elif [ "$OS" = "openbsd" ]; then
     if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then PLATFORM="openbsd-arm64"; else PLATFORM="openbsd-x64"; fi
 elif [ "$OS" = "linux" ]; then
     if [ "$ARCH" = "aarch64" ]; then PLATFORM="linux-arm64"; else PLATFORM="linux-x64"; fi
+elif [[ "$OS" == mingw* || "$OS" == msys* || "$OS" == cygwin* ]]; then
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then PLATFORM="windows-arm64"; else PLATFORM="windows-x64"; fi
+else
+    echo "ERROR: unsupported OS '$OS' ($ARCH); set TARGET_PLATFORM explicitly" >&2
+    exit 1
 fi
 mkdir -p "${SCRIPT_DIR}/dist/${PLATFORM}"
-find "${BUILD_DIR}" -maxdepth 1 -name 'libjpdfium.*' -exec cp {} "${SCRIPT_DIR}/dist/${PLATFORM}/" \;
+find "${BUILD_DIR}" -maxdepth 1 -type f \( -name 'libjpdfium.*' -o -name 'jpdfium.dll' \) \
+    -exec cp {} "${SCRIPT_DIR}/dist/${PLATFORM}/" \;
 
 # Copy PDFium shared libraries only in component mode; in static mode all code is rolled into libjpdfium
 if [ ! -f "${SCRIPT_DIR}/pdfium/lib/libpdfium.a" ] && [ ! -f "${SCRIPT_DIR}/pdfium/lib/pdfium.lib" ]; then
@@ -117,7 +123,7 @@ if [ ! -f "${SCRIPT_DIR}/pdfium/lib/libpdfium.a" ] && [ ! -f "${SCRIPT_DIR}/pdfi
 fi
 
 echo ""
-echo "Built: $(find "${SCRIPT_DIR}/build-real" -name 'libjpdfium.*' -type f)"
+echo "Built: $(find "${BUILD_DIR}" -type f \( -name 'libjpdfium.*' -o -name 'jpdfium.dll' \) -print)"
 echo ""
 echo "Run Java tests:"
 echo "  ./gradlew :jpdfium:test"
