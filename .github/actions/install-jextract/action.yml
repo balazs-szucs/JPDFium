@@ -1,0 +1,70 @@
+name: Install jextract
+description: Download and extract the OpenJDK 25 jextract early-access build.
+inputs:
+  target:
+    description: "'auto' selects the archive for the runner OS/arch; 'linux-x64' pins the Linux x64 archive."
+    required: false
+    default: auto
+  list-bin:
+    description: List the extracted jextract bin directory after extraction.
+    required: false
+    default: 'false'
+  linux-x64-only:
+    description: Force the linux-x64 archive on all Linux runners (legacy behavior).
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install jextract
+      shell: bash
+      env:
+        JEXTRACT_TARGET: ${{ inputs.target }}
+        JEXTRACT_LIST_BIN: ${{ inputs.list-bin }}
+        JEXTRACT_LINUX_X64_ONLY: ${{ inputs.linux-x64-only }}
+      run: |
+        set -euo pipefail
+        case "$JEXTRACT_TARGET" in
+          linux-x64)
+            JX=openjdk-25-jextract+2-4_linux-x64_bin.tar.gz
+            ARCHIVE=/tmp/jextract.tar.gz
+            ;;
+          auto)
+            case "$RUNNER_OS" in
+              Linux)
+                if [ "$JEXTRACT_LINUX_X64_ONLY" = "true" ] || [ "$(uname -m)" != aarch64 ]; then
+                  JX=openjdk-25-jextract+2-4_linux-x64_bin.tar.gz
+                else
+                  JX=openjdk-25-jextract+2-4_linux-aarch64_bin.tar.gz
+                fi
+                ;;
+              macOS)
+                if [ "$(uname -m)" = arm64 ]; then
+                  JX=openjdk-25-jextract+2-4_macos-aarch64_bin.tar.gz
+                else
+                  JX=openjdk-25-jextract+2-4_macos-x64_bin.tar.gz
+                fi
+                ;;
+              Windows)
+                JX=openjdk-25-jextract+2-4_windows-x64_bin.tar.gz
+                ;;
+              *)
+                echo "::error::Unsupported RUNNER_OS=$RUNNER_OS"
+                exit 1
+                ;;
+            esac
+            ARCHIVE=/tmp/jx.tar.gz
+            ;;
+          *)
+            echo "::error::Unknown jextract target: $JEXTRACT_TARGET"
+            exit 1
+            ;;
+        esac
+        JEXTRACT_URL="https://download.java.net/java/early_access/jextract/25/2/$JX"
+        mkdir -p "$HOME/jextract-install"
+        curl -fsSL --proto '=https' --tlsv1.2 --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$JEXTRACT_URL" -o "$ARCHIVE"
+        tar -xzf "$ARCHIVE" -C "$HOME/jextract-install" --strip-components=1
+        if [ "$JEXTRACT_LIST_BIN" = "true" ]; then
+          ls "$HOME/jextract-install/bin/"
+        fi
+        echo "JEXTRACT_HOME=$HOME/jextract-install" >> "$GITHUB_ENV"

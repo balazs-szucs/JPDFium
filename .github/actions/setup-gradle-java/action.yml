@@ -1,0 +1,32 @@
+name: Setup JDK and Gradle
+description: Configure the pinned JDK and, optionally, Gradle with dependency caching.
+inputs:
+  distribution:
+    description: JDK distribution passed to actions/setup-java.
+    required: false
+    default: temurin
+  java-version:
+    description: JDK version passed to actions/setup-java.
+    required: false
+    default: '25'
+  setup-gradle:
+    description: Whether to run gradle/actions/setup-gradle.
+    required: false
+    default: 'true'
+  cache-disabled:
+    description: Whether to disable the Gradle dependency cache.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Set up JDK
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v5.7.0
+      with:
+        distribution: ${{ inputs.distribution }}
+        java-version: ${{ inputs.java-version }}
+    - name: Setup Gradle
+      if: inputs.setup-gradle == 'true'
+      uses: gradle/actions/setup-gradle@5b381b84ae67cfd6bc638ca6a296a6683f72d9b1 # v6.3.0
+      with:
+        cache-disabled: ${{ inputs.cache-disabled }}

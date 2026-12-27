@@ -1,0 +1,84 @@
+name: Sync drift issue
+description: Open, update, or close a drift tracking issue and ensure its label exists.
+inputs:
+  label:
+    description: Issue label identifying the drift.
+    required: true
+  label-description:
+    description: Description used when creating the label.
+    required: true
+  title:
+    description: Title used when creating the issue.
+    required: true
+  body:
+    description: Issue body. Empty means no drift (close an existing issue).
+    required: false
+    default: ''
+  close-comment:
+    description: Comment posted when closing a stale drift issue.
+    required: true
+  skip:
+    description: Create/ensure the label but do not open, update, or close an issue.
+    required: false
+    default: 'false'
+  github-token:
+    description: GitHub token used for gh CLI calls.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Manage drift issue
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        LABEL: ${{ inputs.label }}
+        LABEL_DESCRIPTION: ${{ inputs.label-description }}
+        TITLE: ${{ inputs.title }}
+        BODY: ${{ inputs.body }}
+        CLOSE_COMMENT: ${{ inputs.close-comment }}
+        SKIP: ${{ inputs.skip }}
+      run: |
+        set -euo pipefail
+
+        gh label create "$LABEL" \
+          --repo "$GITHUB_REPOSITORY" \
+          --description "$LABEL_DESCRIPTION" \
+          >/dev/null 2>&1 || true
+
+        EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" \
+          --label "$LABEL" --state open --json number \
+          --jq '.[0].number // empty' || true)
+
+        if [ "${SKIP:-false}" = "true" ]; then
+          exit 0
+        fi
+
+        if [ -z "$BODY" ]; then
+          echo "No drift."
+          if [ -n "$EXISTING" ]; then
+            gh issue close "$EXISTING" --repo "$GITHUB_REPOSITORY" \
+              --comment "$CLOSE_COMMENT"
+            echo "Closed stale drift issue #$EXISTING."
+          fi
+          exit 0
+        fi
+
+        if [ -n "$EXISTING" ]; then
+          gh issue edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          echo "Updated drift issue #$EXISTING."
+        else
+          if gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "$TITLE" \
+            --label "$LABEL" \
+            --body "$BODY"; then
+            echo "Opened drift issue."
+          else
+            issues=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues')
+            if [ "$issues" = "false" ]; then
+              echo "::warning::Could not open drift issue: issues are disabled on this fork."
+            else
+              echo "ERROR: failed to open drift issue" >&2
+              exit 1
+            fi
+          fi
+        fi

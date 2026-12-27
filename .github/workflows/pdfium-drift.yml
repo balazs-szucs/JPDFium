@@ -54,66 +54,50 @@ jobs:
           echo "latest=${LATEST}" >> "$GITHUB_OUTPUT"
           echo "Latest prebuilt release: $LATEST"
 
-      - name: Manage drift issue
+      - name: Compose drift issue body
+        id: issue
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PIN:    ${{ steps.pin.outputs.pin }}
           LATEST: ${{ steps.latest.outputs.latest }}
         run: |
           set -euo pipefail
-
-          gh label create pdfium-drift \
-            --repo "$GITHUB_REPOSITORY" \
-            --description "PDFium prebuild pin is behind the latest prebuilt release" \
-            >/dev/null 2>&1 || true
-
-          EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" \
-            --label pdfium-drift --state open --json number \
-            --jq '.[0].number // empty' || true)
-
           if [ -z "$PIN" ] || [ -z "$LATEST" ]; then
             echo "Cannot compare: pin='$PIN' latest='$LATEST' - skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          BODY=""
           if [ "$PIN" = "$LATEST" ]; then
             echo "No drift: pinned $PIN == latest prebuilt $LATEST."
-            if [ -n "$EXISTING" ]; then
-              gh issue close "$EXISTING" --repo "$GITHUB_REPOSITORY" \
-                --comment "Pin $PIN now matches the latest prebuilt release - closing."
-              echo "Closed stale drift issue #$EXISTING."
-            fi
-            exit 0
-          fi
-
-          echo "DRIFT: codebase pins $PIN but latest prebuilt is $LATEST."
-          # Build the issue body with printf - a heredoc inside $(...) breaks
-          # bash's parser when the text contains a single quote (codebase's).
-          BODY=$(printf '%s\n' \
-            "The codebase's pinned PDFium (native/pdfium.version) is behind the latest prebuilt PDFium release in this repository." \
-            "" \
-            "- Pinned (codebase): $PIN" \
-            "- Latest prebuilt:   $LATEST" \
-            "" \
-            "Consumers (ci.yml, fuzz.yml, bundling.yml, snapshot.yml, release.yml) build against the pinned prebuild via native/fetch-prebuilt-pdfium.sh until the pin is bumped." \
-            "" \
-            "To fix: merge the auto-bump PR opened by the Prebuild PDFium workflow, or update BOTH native/pdfium.version and native/pdfium-checksums.txt to $LATEST. Updating only the pin is rejected by native/fetch-prebuilt-pdfium.sh. Re-run this workflow to confirm the issue closes itself.")
-          if [ -n "$EXISTING" ]; then
-            gh issue edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
-            echo "Updated drift issue #$EXISTING."
           else
-            if gh issue create --repo "$GITHUB_REPOSITORY" \
-              --title "PDFium prebuild drift: pinned $PIN vs latest $LATEST" \
-              --label pdfium-drift \
-              --body "$BODY"; then
-              echo "Opened drift issue."
-            else
-              issues=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues')
-              if [ "$issues" = "false" ]; then
-                echo "::warning::Could not open drift issue: issues are disabled on this fork."
-              else
-                echo "ERROR: failed to open drift issue" >&2
-                exit 1
-              fi
-            fi
+            echo "DRIFT: codebase pins $PIN but latest prebuilt is $LATEST."
+            # Build the issue body with printf - a heredoc inside $(...) breaks
+            # bash's parser when the text contains a single quote (codebase's).
+            BODY=$(printf '%s\n' \
+              "The codebase's pinned PDFium (native/pdfium.version) is behind the latest prebuilt PDFium release in this repository." \
+              "" \
+              "- Pinned (codebase): $PIN" \
+              "- Latest prebuilt:   $LATEST" \
+              "" \
+              "Consumers (ci.yml, fuzz.yml, bundling.yml, snapshot.yml, release.yml) build against the pinned prebuild via native/fetch-prebuilt-pdfium.sh until the pin is bumped." \
+              "" \
+              "To fix: merge the auto-bump PR opened by the Prebuild PDFium workflow, or update BOTH native/pdfium.version and native/pdfium-checksums.txt to $LATEST. Updating only the pin is rejected by native/fetch-prebuilt-pdfium.sh. Re-run this workflow to confirm the issue closes itself.")
           fi
+          {
+            echo "skip=false"
+            echo "body<<JPDFIUM_DRIFT_BODY_EOF"
+            echo "$BODY"
+            echo "JPDFIUM_DRIFT_BODY_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Manage drift issue
+        uses: ./.github/actions/sync-drift-issue
+        with:
+          label: pdfium-drift
+          label-description: PDFium prebuild pin is behind the latest prebuilt release
+          title: 'PDFium prebuild drift: pinned ${{ steps.pin.outputs.pin }} vs latest ${{ steps.latest.outputs.latest }}'
+          body: ${{ steps.issue.outputs.body }}
+          close-comment: Pin ${{ steps.pin.outputs.pin }} now matches the latest prebuilt release - closing.
+          skip: ${{ steps.issue.outputs.skip }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}

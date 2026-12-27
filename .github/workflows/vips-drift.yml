@@ -80,9 +80,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Upstream: vips=$VIPS libheif=$LIBHEIF aom=$AOM kvazaar=$KVAZAAR prebuilt=$PREBUILT"
 
-      - name: Manage drift issue
+      - name: Compose drift issue body
+        id: issue
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PIN_VIPS:    ${{ steps.pin.outputs.vips }}
           PIN_LIBHEIF: ${{ steps.pin.outputs.libheif }}
           PIN_AOM:     ${{ steps.pin.outputs.aom }}
@@ -95,15 +95,6 @@ jobs:
           LAT_PRE:     ${{ steps.latest.outputs.prebuilt }}
         run: |
           set -euo pipefail
-
-          gh label create vips-drift \
-            --repo "$GITHUB_REPOSITORY" \
-            --description "Pinned libvips/codec versions are behind upstream" \
-            >/dev/null 2>&1 || true
-
-          EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" \
-            --label vips-drift --state open --json number \
-            --jq '.[0].number // empty' || true)
 
           DRIFT=""
           add_drift() { # name pinned latest
@@ -122,41 +113,32 @@ jobs:
             DRIFT+="$_entry"
           fi
 
+          BODY=""
           if [ -z "$DRIFT" ]; then
             echo "No drift."
-            if [ -n "$EXISTING" ]; then
-              gh issue close "$EXISTING" --repo "$GITHUB_REPOSITORY" \
-                --comment "All libvips/codec pins are current - closing."
-              echo "Closed stale drift issue #$EXISTING."
-            fi
-            exit 0
-          fi
-
-          echo "DRIFT detected:"
-          printf '%s' "$DRIFT"
-          BODY=$(printf '%s\n' \
-            "Pinned libvips/codec versions are behind upstream." \
-            "" \
-            "$DRIFT" \
-            "Source pins live in \`native/vips-build.env\` (used by the Linux/macOS from-source builds and the Windows prebuild); the prebuilt pin lives in \`native/vips.version\`." \
-            "" \
-            "To fix: bump the pin(s), run the **Prebuild libvips** workflow (workflow_dispatch, or add the \`prebuild-vips\` label to a PR), then set \`native/vips.version\` to the produced release. Re-run this workflow to confirm the issue closes itself.")
-          if [ -n "$EXISTING" ]; then
-            gh issue edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
-            echo "Updated drift issue #$EXISTING."
           else
-            if gh issue create --repo "$GITHUB_REPOSITORY" \
-              --title "libvips drift: pinned versions are behind upstream" \
-              --label vips-drift \
-              --body "$BODY"; then
-              echo "Opened drift issue."
-            else
-              issues=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues')
-              if [ "$issues" = "false" ]; then
-                echo "::warning::Could not open drift issue: issues are disabled on this fork."
-              else
-                echo "ERROR: failed to open drift issue" >&2
-                exit 1
-              fi
-            fi
+            echo "DRIFT detected:"
+            printf '%s' "$DRIFT"
+            BODY=$(printf '%s\n' \
+              "Pinned libvips/codec versions are behind upstream." \
+              "" \
+              "$DRIFT" \
+              "Source pins live in \`native/vips-build.env\` (used by the Linux/macOS from-source builds and the Windows prebuild); the prebuilt pin lives in \`native/vips.version\`." \
+              "" \
+              "To fix: bump the pin(s), run the **Prebuild libvips** workflow (workflow_dispatch, or add the \`prebuild-vips\` label to a PR), then set \`native/vips.version\` to the produced release. Re-run this workflow to confirm the issue closes itself.")
           fi
+          {
+            echo "body<<JPDFIUM_DRIFT_BODY_EOF"
+            echo "$BODY"
+            echo "JPDFIUM_DRIFT_BODY_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Manage drift issue
+        uses: ./.github/actions/sync-drift-issue
+        with:
+          label: vips-drift
+          label-description: Pinned libvips/codec versions are behind upstream
+          title: 'libvips drift: pinned versions are behind upstream'
+          body: ${{ steps.issue.outputs.body }}
+          close-comment: All libvips/codec pins are current - closing.
+          github-token: ${{ secrets.GITHUB_TOKEN }}

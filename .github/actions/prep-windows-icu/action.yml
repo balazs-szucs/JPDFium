@@ -1,0 +1,43 @@
+name: Prepare trimmed Windows ICU data
+description: Cross-build trimmed Windows ICU data (78 + 79) and upload it for the build matrix.
+runs:
+  using: composite
+  steps:
+    - name: Install build deps (Linux + mingw-w64)
+      shell: bash
+      run: |
+        sudo sed -i \
+          -e 's|http://ports\.ubuntu\.com|http://azure.ports.ubuntu.com|g' \
+          -e 's|http://archive\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
+          -e 's|http://security\.ubuntu\.com|http://azure.archive.ubuntu.com|g' \
+          /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true
+        for _ in 1 2 3; do
+          sudo apt-get update && sudo apt-get install -y \
+            build-essential icu-devtools libicu-dev \
+            mingw-w64 binutils-mingw-w64 \
+            curl unzip && exit 0
+          sleep 30
+        done
+        exit 1
+    - name: Cross-build minimal Windows ICU data (78 + 79)
+      shell: bash
+      # Windows runners ship either vcpkg ICU 78 or 79, and the
+      # darwin-x64 runner's Homebrew has only 78. Build both data majors;
+      # each platform selects the matching DLL/data after download.
+      run: |
+        ICU_VER=78 ICU_MINOR=1 bash native/build-minimal-icu-windows.sh
+        ICU_VER=79 ICU_MINOR=1 bash native/build-minimal-icu-windows.sh
+    - name: Upload trimmed Windows ICU DLLs
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: windows-icu-trimmed
+        path: native/dist/windows-*/icudt*.dll
+        if-no-files-found: error
+        retention-days: 1
+    - name: Upload bare trimmed ICU .dat (for macOS wrap step)
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: icu-data-trimmed
+        path: native/dist/icu-data/icudt*l.dat
+        if-no-files-found: error
+        retention-days: 1
