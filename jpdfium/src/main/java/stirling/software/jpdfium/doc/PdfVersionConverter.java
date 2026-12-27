@@ -148,6 +148,7 @@ public final class PdfVersionConverter {
                 ok = (int) DocBindings.FPDF_SaveWithVersion.invokeExact(
                         rawDoc, fileWrite, 0, version.code());
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDF_SaveWithVersion failed", t);
             }
             // Surface the sink's own failure before the generic status check so

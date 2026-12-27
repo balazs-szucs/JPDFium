@@ -89,6 +89,7 @@ public final class PdfJavaScriptInspector {
             formHandle = (MemorySegment) DocBindings.FPDFDOC_InitFormFillEnvironment
                     .invokeExact(rawDoc, formInfo);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             arena.close();
             return Collections.emptyList();
         }

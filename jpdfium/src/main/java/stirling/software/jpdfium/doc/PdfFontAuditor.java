@@ -535,6 +535,7 @@ public final class PdfFontAuditor {
                 return new String(raw, StandardCharsets.ISO_8859_1);
             }
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return "<unknown>";
         }
     }
@@ -550,6 +551,7 @@ public final class PdfFontAuditor {
             if (written <= 0) return "";
             return buf.getString(0);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return "";
         }
     }
@@ -558,6 +560,7 @@ public final class PdfFontAuditor {
         try {
             return (int) PageEditBindings.FPDFFont_GetIsEmbedded.invokeExact(font) == 1;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return false;
         }
     }
@@ -566,6 +569,7 @@ public final class PdfFontAuditor {
         try {
             return (int) PageEditBindings.FPDFFont_GetWeight.invokeExact(font);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return -1;
         }
     }
@@ -574,6 +578,7 @@ public final class PdfFontAuditor {
         try {
             return (int) PageEditBindings.FPDFFont_GetFlags.invokeExact(font);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return -1;
         }
     }
@@ -585,6 +590,7 @@ public final class PdfFontAuditor {
             if (ok == 0) return 0;
             return anglePtr.get(ValueLayout.JAVA_INT, 0);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return 0;
         }
     }
@@ -597,6 +603,7 @@ public final class PdfFontAuditor {
             if (ok == 0) return 0;
             return outBuflen.get(ValueLayout.JAVA_LONG, 0);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return 0;
         }
     }

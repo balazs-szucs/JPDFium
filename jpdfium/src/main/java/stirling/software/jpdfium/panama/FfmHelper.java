@@ -157,7 +157,8 @@ public final class FfmHelper {
     public static MemorySegment invokeSegment(MethodHandle methodHandle, Object... args) {
         try {
             return (MemorySegment) methodHandle.invokeExact(args);
-        } catch (Throwable _) {
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return MemorySegment.NULL;
         }
     }
@@ -230,7 +231,8 @@ public final class FfmHelper {
     public static int safeInt(MethodHandle methodHandle, Object... args) {
         try {
             return (int) methodHandle.invokeExact(args);
-        } catch (Throwable _) {
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return 0;
         }
     }
@@ -242,7 +244,8 @@ public final class FfmHelper {
     public static long safeLong(MethodHandle methodHandle, Object... args) {
         try {
             return (long) methodHandle.invokeExact(args);
-        } catch (Throwable _) {
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return 0;
         }
     }
@@ -254,7 +257,8 @@ public final class FfmHelper {
     public static void safeSilent(MethodHandle methodHandle, Object... args) {
         try {
             methodHandle.invokeExact(args);
-        } catch (Throwable _) {
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             // Ignore
         }
     }
@@ -269,7 +273,8 @@ public final class FfmHelper {
             MemorySegment keySegment = arena.allocateFrom(key);
             MemorySegment valueSegment = toWideString(arena, value);
             return (int) methodHandle.invokeExact(target, keySegment, valueSegment);
-        } catch (Throwable _) {
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return 0;
         }
     }

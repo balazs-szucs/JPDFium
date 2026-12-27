@@ -32,7 +32,10 @@ public final class PdfBoundedText {
         MemorySegment textPage;
         try {
             textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-        } catch (Throwable t) { return ""; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "";
+        }
         if (textPage.equals(MemorySegment.NULL)) return "";
 
         try {
@@ -60,7 +63,10 @@ public final class PdfBoundedText {
                     textPage, left, top, right, bottom, buf, charCount + 1);
             if (written <= 0) return "";
             return FfmHelper.fromWideString(buf, (long) written * 2);
-        } catch (Throwable t) { return ""; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "";
+        }
     }
 
     /**
@@ -70,14 +76,20 @@ public final class PdfBoundedText {
         MemorySegment textPage;
         try {
             textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-        } catch (Throwable t) { return ""; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "";
+        }
         if (textPage.equals(MemorySegment.NULL)) return "";
 
         try (Arena arena = Arena.ofConfined()) {
             int charCount;
             try {
                 charCount = (int) TextPageBindings.FPDFText_CountChars.invokeExact(textPage);
-            } catch (Throwable t) { return ""; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return "";
+            }
             if (charCount <= 0) return "";
 
             MemorySegment buf = arena.allocate((long) (charCount + 1) * 2);
@@ -85,7 +97,10 @@ public final class PdfBoundedText {
             try {
                 written = (int) TextPageBindings.FPDFText_GetText.invokeExact(
                         textPage, 0, charCount, buf);
-            } catch (Throwable t) { return ""; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return "";
+            }
             if (written <= 0) return "";
             return FfmHelper.fromWideString(buf, (long) written * 2);
         } finally {

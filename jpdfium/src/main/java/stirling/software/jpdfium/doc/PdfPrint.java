@@ -105,6 +105,7 @@ public final class PdfPrint {
                 newPage = (MemorySegment) PageEditBindings.FPDFPage_New.invokeExact(
                         rawResult, result.pageCount(), (double) sheetW, (double) sheetH);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("Failed to create booklet page", t);
             }
 
@@ -124,7 +125,10 @@ public final class PdfPrint {
             try {
                 int ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(newPage);
                 if (ok == 0) throw new JPDFiumException("FPDFPage_GenerateContent failed");
-            } catch (Throwable t) { throw new JPDFiumException("FPDFPage_GenerateContent failed", t); }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
+            }
 
             try { PageEditBindings.FPDF_ClosePage.invokeExact(newPage); }
             catch (Throwable t) { NativeRuntime.rethrowFatal(t); }

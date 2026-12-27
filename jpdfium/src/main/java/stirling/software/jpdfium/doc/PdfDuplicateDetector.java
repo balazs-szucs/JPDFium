@@ -106,24 +106,36 @@ public final class PdfDuplicateDetector {
             try {
                 bitmap = (MemorySegment) RenderBindings.FPDFBitmap_Create.invokeExact(
                         thumbSize, thumbSize, 0);
-            } catch (Throwable t) { return 0L; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return 0L;
+            }
 
             try {
                 try { RenderBindings.FPDFBitmap_FillRect.invokeExact(bitmap, 0, 0,
                         thumbSize, thumbSize, 0xFFFFFFFFL); }
-                catch (Throwable t) { return 0L; }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return 0L;
+                }
 
                 int flags = RenderBindings.FPDF_ANNOT | RenderBindings.FPDF_PRINTING;
                 try { RenderBindings.FPDF_RenderPageBitmap.invokeExact(bitmap, rawPage,
                         0, 0, thumbSize, thumbSize, 0, flags); }
-                catch (Throwable t) { return 0L; }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return 0L;
+                }
 
                 MemorySegment buf;
                 int stride;
                 try {
                     buf = (MemorySegment) PageEditBindings.FPDFBitmap_GetBuffer.invokeExact(bitmap);
                     stride = (int) PageEditBindings.FPDFBitmap_GetStride.invokeExact(bitmap);
-                } catch (Throwable t) { return 0L; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    return 0L;
+                }
 
                 MemorySegment pixels = buf.reinterpret((long) stride * thumbSize);
 

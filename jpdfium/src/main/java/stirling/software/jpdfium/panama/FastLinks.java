@@ -67,7 +67,8 @@ public final class FastLinks {
         if (isLeafCritical && CRITICAL_ENABLED) {
             try {
                 return LINKER.downcallHandle(sym.get(), desc, Linker.Option.critical(false));
-            } catch (Throwable _) {
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 // Critical linking is best effort; fall through to the plain downcall below.
             }
         }

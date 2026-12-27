@@ -11,6 +11,8 @@ import java.util.Collections;
 import java.util.List;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Manage embedded file attachments in a PDF document.
  *
@@ -40,6 +42,7 @@ public final class PdfAttachments {
         try {
             return (int) AttachmentBindings.FPDFDoc_GetAttachmentCount.invokeExact(rawDocSegment);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFDoc_GetAttachmentCount failed", t);
         }
     }
@@ -73,6 +76,7 @@ public final class PdfAttachments {
         try {
             attachmentSegment = (MemorySegment) AttachmentBindings.FPDFDoc_GetAttachment.invokeExact(rawDocSegment, index);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFDoc_GetAttachment failed", t);
         }
 
@@ -100,6 +104,7 @@ public final class PdfAttachments {
             try {
                 attachmentSegment = (MemorySegment) AttachmentBindings.FPDFDoc_AddAttachment.invokeExact(rawDocSegment, wideNameSegment);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFDoc_AddAttachment failed", t);
             }
 
@@ -115,6 +120,7 @@ public final class PdfAttachments {
                 success = (int) AttachmentBindings.FPDFAttachment_SetFile.invokeExact(
                         attachmentSegment, rawDocSegment, dataBufferSegment, (long) contents.length);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFAttachment_SetFile failed", t);
             }
             return success != 0;
@@ -133,6 +139,7 @@ public final class PdfAttachments {
             int success = (int) AttachmentBindings.FPDFDoc_DeleteAttachment.invokeExact(rawDocSegment, index);
             return success != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFDoc_DeleteAttachment failed", t);
         }
     }
@@ -144,6 +151,7 @@ public final class PdfAttachments {
                 needed = (long) AttachmentBindings.FPDFAttachment_GetName.invokeExact(attachmentSegment,
                         MemorySegment.NULL, 0L);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
             if (needed <= 2) return "";
@@ -152,6 +160,7 @@ public final class PdfAttachments {
             try {
                 long _ = (long) AttachmentBindings.FPDFAttachment_GetName.invokeExact(attachmentSegment, bufferSegment, needed);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
             return FfmHelper.fromWideString(bufferSegment, needed);
@@ -169,6 +178,7 @@ public final class PdfAttachments {
                 success = (int) AttachmentBindings.FPDFAttachment_GetFile.invokeExact(attachmentSegment,
                         MemorySegment.NULL, 0L, lengthSegment);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
 
@@ -180,6 +190,7 @@ public final class PdfAttachments {
                 success = (int) AttachmentBindings.FPDFAttachment_GetFile.invokeExact(attachmentSegment,
                         bufferSegment, len, lengthSegment);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
             return success != 0 ? bufferSegment.toArray(ValueLayout.JAVA_BYTE) : EMPTY_BYTES;

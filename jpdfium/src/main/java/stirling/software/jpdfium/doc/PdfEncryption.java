@@ -8,6 +8,8 @@ import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * PDF encryption.
  *
@@ -31,7 +33,10 @@ public final class PdfEncryption {
     public static boolean isEncrypted(MemorySegment rawDoc) {
         try {
             return (int) EmbedPdfDocumentBindings.EPDF_IsEncrypted.invokeExact(rawDoc) != 0;
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 
     /**
@@ -52,7 +57,10 @@ public final class PdfEncryption {
             int ok = (int) EmbedPdfDocumentBindings.EPDF_SetEncryption.invokeExact(
                     rawDoc, userSeg, ownerSeg, permissions);
             if (ok == 0) throw new JPDFiumException("EPDF_SetEncryption failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 
     /**
@@ -64,7 +72,10 @@ public final class PdfEncryption {
         try {
             int ok = (int) EmbedPdfDocumentBindings.EPDF_RemoveEncryption.invokeExact(rawDoc);
             if (ok == 0) throw new JPDFiumException("EPDF_RemoveEncryption failed");
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 
     /**
@@ -80,7 +91,10 @@ public final class PdfEncryption {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment pwSeg = arena.allocateFrom(ownerPassword);
             return (int) EmbedPdfDocumentBindings.EPDF_UnlockOwnerPermissions.invokeExact(rawDoc, pwSeg) != 0;
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 
     /**
@@ -91,7 +105,10 @@ public final class PdfEncryption {
     public static boolean isOwnerUnlocked(MemorySegment rawDoc) {
         try {
             return (int) EmbedPdfDocumentBindings.EPDF_IsOwnerUnlocked.invokeExact(rawDoc) != 0;
-        } catch (Throwable t) { throw new JPDFiumException(t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException(t);
+        }
     }
 
     /**

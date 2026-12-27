@@ -9,6 +9,8 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Mirror (flip) PDF page content horizontally or vertically.
  *
@@ -57,6 +59,7 @@ public final class PdfPageMirror {
                         throw new JPDFiumException("FPDFPage_TransFormWithClip returned false");
                     }
                 } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
                     throw new JPDFiumException("FPDFPage_TransFormWithClip failed", t);
                 }
             }
@@ -94,6 +97,7 @@ public final class PdfPageMirror {
                         throw new JPDFiumException("FPDFPage_TransFormWithClip returned false");
                     }
                 } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
                     throw new JPDFiumException("FPDFPage_TransFormWithClip failed", t);
                 }
             }

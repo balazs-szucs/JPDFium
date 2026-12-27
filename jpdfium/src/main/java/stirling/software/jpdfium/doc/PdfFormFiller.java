@@ -253,6 +253,7 @@ public final class PdfFormFiller {
             formHandle = (MemorySegment) DocBindings.FPDFDOC_InitFormFillEnvironment
                     .invokeExact(rawDoc, formInfo);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             formArena.close();
             throw new FormFillException("Failed to initialise form fill environment", t);
         }
@@ -384,6 +385,7 @@ public final class PdfFormFiller {
             FormFillBindings.FORM_ReplaceSelection.invokeExact(formHandle, rawPage, wideText);
             return true;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return false;
         }
     }
@@ -686,7 +688,10 @@ public final class PdfFormFiller {
     /** Invoke void(ADDRESS, ADDRESS) - throws FormFillException on error. */
     private static void safeVoid(MethodHandle mh, MemorySegment a, MemorySegment b) {
         try { mh.invokeExact(a, b); }
-        catch (Throwable t) { throw new FormFillException("FFM call failed", t); }
+        catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new FormFillException("FFM call failed", t);
+        }
     }
 
     /** Invoke void(ADDRESS) silently. */

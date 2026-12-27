@@ -221,14 +221,13 @@ public final class PdfiumBuffers {
                         try {
                             hook.onIncrement();
                         } catch (Throwable t) {
-                            IllegalStateException failure =
-                                    new IllegalStateException("lease hook failed", t);
                             try {
                                 releaseLease();
                             } catch (Throwable cleanupFailure) {
-                                failure.addSuppressed(cleanupFailure);
+                                t.addSuppressed(cleanupFailure);
                             }
-                            throw failure;
+                            NativeRuntime.rethrowFatal(t);
+                            throw new IllegalStateException("lease hook failed", t);
                         }
                     }
                     // Single volatile read: the flag is test-only (false in
@@ -308,6 +307,7 @@ public final class PdfiumBuffers {
                 try {
                     arenaReleaser.release();
                 } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
                     throw asUnchecked(t);
                 }
                 LIVE_SHARED_BYTES.add(-byteSize);

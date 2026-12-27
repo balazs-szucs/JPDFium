@@ -9,6 +9,8 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Scale PDF page content to fit a target paper size.
  *
@@ -98,6 +100,7 @@ public final class PdfPageScaler {
                     ok = (int) PageEditBindings.FPDFPage_TransFormWithClip.invokeExact(
                             rawPage, matrix, clip);
                 } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
                     throw new JPDFiumException("FPDFPage_TransFormWithClip failed", t);
                 }
                 if (ok == 0) {
@@ -110,6 +113,7 @@ public final class PdfPageScaler {
                 PageEditBindings.FPDFPage_SetMediaBox.invokeExact(rawPage, 0f, 0f, tgtW, tgtH);
                 PageEditBindings.FPDFPage_SetCropBox.invokeExact(rawPage, 0f, 0f, tgtW, tgtH);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("Failed to set page boxes", t);
             }
         }

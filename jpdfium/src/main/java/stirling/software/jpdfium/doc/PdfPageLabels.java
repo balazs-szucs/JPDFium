@@ -11,6 +11,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Read PDF page labels (the logical page numbers like i, ii, iii, 1, 2, 3
  * shown in viewers, distinct from physical page indices).
@@ -44,7 +46,10 @@ public final class PdfPageLabels {
             try {
                 needed = (long) DocBindings.FPDF_GetPageLabel.invokeExact(
                         rawDoc, pageIndex, MemorySegment.NULL, 0L);
-            } catch (Throwable t) { return Optional.empty(); }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return Optional.empty();
+            }
 
             if (needed <= 2) return Optional.empty(); // 2 = just the null terminator
 
@@ -54,7 +59,10 @@ public final class PdfPageLabels {
                 long actual = (long) DocBindings.FPDF_GetPageLabel.invokeExact(
                         rawDoc, pageIndex, buf, needed);
                 if (actual <= 2) return Optional.empty();
-            } catch (Throwable t) { return Optional.empty(); }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return Optional.empty();
+            }
 
             String label = FfmHelper.fromWideString(buf, needed);
             return label.isEmpty() ? Optional.empty() : Optional.of(label);

@@ -53,13 +53,19 @@ public final class PdfAnnotationExporter {
                 int count;
                 try {
                     count = (int) AnnotationBindings.FPDFPage_GetAnnotCount.invokeExact(rawPage);
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
 
                 for (int i = 0; i < count; i++) {
                     MemorySegment annot;
                     try {
                         annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot.invokeExact(rawPage, i);
-                    } catch (Throwable t) { continue; }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        continue;
+                    }
                     if (annot.equals(MemorySegment.NULL)) continue;
 
                     try {
@@ -119,7 +125,10 @@ public final class PdfAnnotationExporter {
                 try {
                     annot = (MemorySegment) AnnotationBindings.FPDFPage_CreateAnnot.invokeExact(
                             rawPage, type.code());
-                } catch (Throwable t) { continue; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    continue;
+                }
                 if (annot.equals(MemorySegment.NULL)) continue;
 
                 try {
@@ -162,7 +171,10 @@ public final class PdfAnnotationExporter {
             int subtype;
             try {
                 subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
-            } catch (Throwable t) { return null; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return null;
+            }
 
             AnnotationType type = AnnotationType.fromCode(subtype);
             String typeName = (type != null) ? type.name() : "UNKNOWN_" + subtype;
@@ -172,7 +184,10 @@ public final class PdfAnnotationExporter {
             try {
                 int ok = (int) AnnotationBindings.FPDFAnnot_GetRect.invokeExact(annot, rect);
                 if (ok == 0) return null;
-            } catch (Throwable t) { return null; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                return null;
+            }
 
             float left = rect.get(ValueLayout.JAVA_FLOAT, 0);
             float bottom = rect.get(ValueLayout.JAVA_FLOAT, 4);

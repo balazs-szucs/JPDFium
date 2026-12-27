@@ -31,7 +31,10 @@ public final class PdfFlattenRotation {
         int rotation;
         try {
             rotation = (int) PageEditBindings.FPDFPage_GetRotation.invokeExact(rawPage);
-        } catch (Throwable t) { return 0; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return 0;
+        }
 
         // rotation: 0=0 degrees, 1=90 degrees, 2=180 degrees, 3=270 degrees
         if (rotation == 0) return 0;
@@ -51,13 +54,19 @@ public final class PdfFlattenRotation {
                     l.get(ValueLayout.JAVA_FLOAT, 0);
             height = t.get(ValueLayout.JAVA_FLOAT, 0) -
                      b.get(ValueLayout.JAVA_FLOAT, 0);
-        } catch (Throwable t) { return degrees; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return degrees;
+        }
 
         // Apply transform to all page objects
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-        } catch (Throwable t) { return degrees; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return degrees;
+        }
 
         // Compute rotation matrix (a,b,c,d,e,f) based on rotation
         double a;

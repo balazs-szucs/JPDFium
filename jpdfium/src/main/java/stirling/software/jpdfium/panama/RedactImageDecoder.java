@@ -47,6 +47,7 @@ final class RedactImageDecoder {
         } catch (VirtualMachineError e) {
             throw e;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             // Runs during library init, which must not fail over this: without
             // the decoder those images are still dropped whole (fail closed).
             System.err.println("jpdfium: redaction image decoder not registered; a partly"
@@ -71,6 +72,7 @@ final class RedactImageDecoder {
             MemorySegment.copy(frame, 0, out.reinterpret(outLen), JAVA_BYTE, 0, frame.length);
             return 1;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             return 0;
         }
     }

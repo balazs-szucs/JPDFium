@@ -772,6 +772,7 @@ public final class PdfPage implements AutoCloseable {
         try {
             textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPageSegment);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("Failed to load text page", t);
         }
         if (textPage == null || textPage.equals(MemorySegment.NULL)) {
@@ -808,6 +809,7 @@ public final class PdfPage implements AutoCloseable {
                 return FfmHelper.fromWideString(buf, written * 2L);
             }
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("Failed to extract text from page", t);
         } finally {
             if (TextPageBindings.FPDFText_ClosePage != null) {

@@ -274,6 +274,7 @@ public final class PdfImageOptimizer {
                     try {
                         ok = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage);
                     } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
                         throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
                     }
                     if (ok == 0) throw new JPDFiumException("FPDFPage_GenerateContent failed");

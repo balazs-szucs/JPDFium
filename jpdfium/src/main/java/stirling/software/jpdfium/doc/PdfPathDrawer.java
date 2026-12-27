@@ -5,6 +5,8 @@ import stirling.software.jpdfium.exception.JPDFiumException;
 
 import java.lang.foreign.MemorySegment;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Draw vector paths on PDF pages using PDFium's path object API.
  *
@@ -109,7 +111,10 @@ public final class PdfPathDrawer {
     public PdfPathDrawer beginPath(float x, float y) {
         try {
             currentPath = (MemorySegment) PageEditBindings.FPDFPageObj_CreateNewPath.invokeExact(x, y);
-        } catch (Throwable t) { throw new JPDFiumException("Failed to create path", t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to create path", t);
+        }
         return this;
     }
 
@@ -119,7 +124,10 @@ public final class PdfPathDrawer {
     public PdfPathDrawer rect(float x, float y, float w, float h) {
         try {
             currentPath = (MemorySegment) PageEditBindings.FPDFPageObj_CreateNewRect.invokeExact(x, y, w, h);
-        } catch (Throwable t) { throw new JPDFiumException("Failed to create rect", t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to create rect", t);
+        }
         return this;
     }
 
@@ -131,6 +139,7 @@ public final class PdfPathDrawer {
                 throw new JPDFiumException("FPDFPath_MoveTo failed");
             }
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
         return this;
@@ -144,6 +153,7 @@ public final class PdfPathDrawer {
                 throw new JPDFiumException("FPDFPath_LineTo failed");
             }
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
         return this;
@@ -157,6 +167,7 @@ public final class PdfPathDrawer {
                 throw new JPDFiumException("FPDFPath_BezierTo failed");
             }
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
         return this;
@@ -170,6 +181,7 @@ public final class PdfPathDrawer {
                 throw new JPDFiumException("FPDFPath_Close failed");
             }
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
         return this;
@@ -197,7 +209,10 @@ public final class PdfPathDrawer {
             PageEditBindings.FPDFPage_InsertObject.invokeExact(rawPage, currentPath);
             requireOk((int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage),
                     "FPDFPage_GenerateContent");
-        } catch (Throwable t) { throw new JPDFiumException("Failed to commit path", t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to commit path", t);
+        }
         currentPath = null;
     }
 

@@ -96,6 +96,7 @@ public final class PdfTocGenerator {
             tocPage = (MemorySegment) PageEditBindings.FPDFPage_New.invokeExact(
                     rawDoc, 0, (double) tocW, (double) tocH);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_New failed", t);
         }
 
@@ -134,6 +135,7 @@ public final class PdfTocGenerator {
                 throw new JPDFiumException("FPDFPage_GenerateContent failed");
             }
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
         }
 

@@ -35,7 +35,10 @@ public final class PdfImageExtractor {
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-        } catch (Throwable t) { return Collections.emptyList(); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return Collections.emptyList();
+        }
 
         List<ExtractedImage> images = new ArrayList<>();
         int imgIndex = 0;
@@ -44,13 +47,19 @@ public final class PdfImageExtractor {
             MemorySegment obj;
             try {
                 obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-            } catch (Throwable t) { continue; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (obj.equals(MemorySegment.NULL)) continue;
 
             int type;
             try {
                 type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj);
-            } catch (Throwable t) { continue; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (type != 3) continue; // 3 = IMAGE
 
             ExtractedImage img = extractOne(rawDoc, rawPage, obj, imgIndex, pageIndex, i);
@@ -76,7 +85,10 @@ public final class PdfImageExtractor {
         int objCount;
         try {
             objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-        } catch (Throwable t) { return new ImageStats(0, 0, Map.of()); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return new ImageStats(0, 0, Map.of());
+        }
 
         int total = 0;
         long totalRawBytes = 0;
@@ -86,12 +98,18 @@ public final class PdfImageExtractor {
             MemorySegment obj;
             try {
                 obj = (MemorySegment) PageEditBindings.FPDFPage_GetObject.invokeExact(rawPage, i);
-            } catch (Throwable t) { continue; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (obj.equals(MemorySegment.NULL)) continue;
 
             int type;
             try { type = (int) PageEditBindings.FPDFPageObj_GetType.invokeExact(obj); }
-            catch (Throwable t) { continue; }
+            catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (type != 3) continue;
 
             total++;
@@ -148,7 +166,10 @@ public final class PdfImageExtractor {
                 int metaOk;
                 try {
                     metaOk = (int) ImageObjBindings.FPDFImageObj_GetImageMetadata.invokeExact(obj, rawPage, metaSeg);
-                } catch (Throwable t) { metaOk = 0; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    metaOk = 0;
+                }
 
                 if (metaOk != 0) {
                     width = metaSeg.get(ValueLayout.JAVA_INT, 0);
@@ -213,7 +234,10 @@ public final class PdfImageExtractor {
             float right = r.get(ValueLayout.JAVA_FLOAT, 0);
             float top = t.get(ValueLayout.JAVA_FLOAT, 0);
             return new Rect(left, bottom, right - left, top - bottom);
-        } catch (Throwable e) { return new Rect(0, 0, 0, 0); }
+        } catch (Throwable e) {
+            NativeRuntime.rethrowFatal(e);
+            return new Rect(0, 0, 0, 0);
+        }
     }
 
     private static String getFirstFilter(MemorySegment obj) {
@@ -228,6 +252,9 @@ public final class PdfImageExtractor {
                 long written = (long) ImageObjBindings.FPDFImageObj_GetImageFilter.invokeExact(obj, 0, buf, needed);
                 return FfmHelper.fromByteString(buf, written);
             }
-        } catch (Throwable t) { return "unknown"; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return "unknown";
+        }
     }
 }

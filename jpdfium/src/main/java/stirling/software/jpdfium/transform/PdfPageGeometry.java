@@ -517,6 +517,7 @@ public final class PdfPageGeometry {
         try {
             model = (MemorySegment) FormFillBindings.EPDFForm_LoadModel.invokeExact(rawDoc);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("EPDFForm_LoadModel failed", t);
         }
         if (model.equals(MemorySegment.NULL)) {
@@ -529,6 +530,7 @@ public final class PdfPageGeometry {
             try {
                 fields = (int) FormFillBindings.EPDFForm_CountFields.invokeExact(model);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
             for (int i = 0; i < fields; i++) {
@@ -536,6 +538,7 @@ public final class PdfPageGeometry {
                 try {
                     widgets = (int) FormFillBindings.EPDFForm_CountFieldWidgets.invokeExact(model, i);
                 } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
                     throw new JPDFiumException(t);
                 }
                 // Fields with no widgets were not affected by the crop.
@@ -547,6 +550,7 @@ public final class PdfPageGeometry {
                         widgetObjNum = (int) FormFillBindings.EPDFForm_GetFieldWidgetObjNum
                                 .invokeExact(model, i, w);
                     } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
                         throw new JPDFiumException(t);
                     }
                     if (widgetObjNum <= 0 || !removedWidgets.contains(widgetObjNum)) {
@@ -562,6 +566,7 @@ public final class PdfPageGeometry {
                             : (int) FormFillBindings.EPDFForm_GetFieldFamily.invokeExact(model, i);
                     unplaced.add(new UnplacedField(objNum, family));
                 } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
                     throw new JPDFiumException(t);
                 }
             }
@@ -573,6 +578,7 @@ public final class PdfPageGeometry {
             }
             throw e;
         } catch (Throwable e) {
+            NativeRuntime.rethrowFatal(e);
             try {
                 FormFillBindings.EPDFForm_CloseModel.invokeExact(model);
             } catch (Throwable closeEx) {
@@ -583,6 +589,7 @@ public final class PdfPageGeometry {
         try {
             FormFillBindings.EPDFForm_CloseModel.invokeExact(model);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException(t);
         }
         // A write invalidates the model, so reset only after it is closed.
@@ -635,6 +642,7 @@ public final class PdfPageGeometry {
                     }
                 }
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException(t);
             }
         }

@@ -9,6 +9,8 @@ import stirling.software.jpdfium.transform.PdfPageBoxes;
 
 import java.lang.foreign.MemorySegment;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Posterize PDF pages by splitting them into a grid of tiles.
  *
@@ -160,7 +162,10 @@ public final class PdfPosterizer {
         for (int p = originalPageCount - 1; p >= 0; p--) {
             try {
                 PageEditBindings.FPDFPage_Delete.invokeExact(rawDoc, p);
-            } catch (Throwable t) { throw new JPDFiumException("FPDFPage_Delete failed", t); }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("FPDFPage_Delete failed", t);
+            }
         }
     }
 }

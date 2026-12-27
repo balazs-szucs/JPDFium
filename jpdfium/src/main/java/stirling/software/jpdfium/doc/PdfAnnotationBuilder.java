@@ -183,7 +183,10 @@ public final class PdfAnnotationBuilder {
         MemorySegment annot;
         try {
             annot = (MemorySegment) AnnotationBindings.FPDFPage_CreateAnnot.invokeExact(rawPage, type.code());
-        } catch (Throwable t) { throw new JPDFiumException("Failed to create annotation", t); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            throw new JPDFiumException("Failed to create annotation", t);
+        }
 
         if (annot.equals(MemorySegment.NULL)) {
             throw new JPDFiumException("FPDFPage_CreateAnnot returned null for type " + type);

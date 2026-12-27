@@ -9,6 +9,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Add whitespace margins (padding) around existing page content.
  *
@@ -68,13 +70,17 @@ public final class PdfMarginAdjuster {
                             rawPage, matrix, clip);
                     if (ok == 0) throw new JPDFiumException("TransFormWithClip failed");
                 } catch (RuntimeException re) { throw re; }
-                catch (Throwable t) { throw new JPDFiumException("TransFormWithClip failed", t); }
+                catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    throw new JPDFiumException("TransFormWithClip failed", t);
+                }
             }
 
             try {
                 PageEditBindings.FPDFPage_SetMediaBox.invokeExact(rawPage, 0f, 0f, newW, newH);
                 PageEditBindings.FPDFPage_SetCropBox.invokeExact(rawPage, 0f, 0f, newW, newH);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("Failed to set page boxes", t);
             }
         }

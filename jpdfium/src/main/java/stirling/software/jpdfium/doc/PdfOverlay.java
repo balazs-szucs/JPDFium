@@ -8,6 +8,8 @@ import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Overlay (stamp) pages from one PDF on top of another.
  *
@@ -50,6 +52,7 @@ public final class PdfOverlay {
                     rawDest, rawOverlay, rangeStr, insertIndex);
             return ok != 0;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("Overlay page import failed", t);
         }
     }

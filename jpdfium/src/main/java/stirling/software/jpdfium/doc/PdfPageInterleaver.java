@@ -4,6 +4,8 @@ import java.lang.foreign.MemorySegment;
 
 import stirling.software.jpdfium.panama.DocBindings;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Interleave pages from two PDF documents (e.g., for front/back scanning).
  *
@@ -57,7 +59,10 @@ public final class PdfPageInterleaver {
     private static int getPageCount(MemorySegment rawDoc) {
         try {
             return (int) DocBindings.FPDF_GetPageCount.invokeExact(rawDoc);
-        } catch (Throwable t) { return 0; }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return 0;
+        }
     }
 
     private static void importPage(MemorySegment rawDest, MemorySegment rawSrc, int srcPage, int insertAt) {

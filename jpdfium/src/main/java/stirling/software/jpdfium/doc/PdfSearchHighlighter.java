@@ -111,7 +111,10 @@ public final class PdfSearchHighlighter {
             MemorySegment textPage;
             try {
                 textPage = (MemorySegment) TextPageBindings.FPDFText_LoadPage.invokeExact(rawPage);
-            } catch (Throwable t) { throw new JPDFiumException("FPDFText_LoadPage failed", t); }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("FPDFText_LoadPage failed", t);
+            }
 
             if (textPage.equals(MemorySegment.NULL)) {
                 return new HighlightResult.PageResult(pageIndex, 0, List.of());
@@ -132,7 +135,10 @@ public final class PdfSearchHighlighter {
                     try {
                         searchHandle = (MemorySegment) TextPageBindings.FPDFText_FindStart.invokeExact(
                                 textPage, queryStr, flags, 0);
-                    } catch (Throwable t) { throw new JPDFiumException("FPDFText_FindStart failed", t); }
+                    } catch (Throwable t) {
+                        NativeRuntime.rethrowFatal(t);
+                        throw new JPDFiumException("FPDFText_FindStart failed", t);
+                    }
 
                     if (searchHandle.equals(MemorySegment.NULL)) {
                         return new HighlightResult.PageResult(pageIndex, 0, List.of());
@@ -143,18 +149,27 @@ public final class PdfSearchHighlighter {
                             int found;
                             try {
                                 found = (int) TextPageBindings.FPDFText_FindNext.invokeExact(searchHandle);
-                            } catch (Throwable t) { break; }
+                            } catch (Throwable t) {
+                                NativeRuntime.rethrowFatal(t);
+                                break;
+                            }
                             if (found == 0) break;
 
                             int charIndex;
                             try {
                                 charIndex = (int) TextPageBindings.FPDFText_GetSchResultIndex.invokeExact(searchHandle);
-                            } catch (Throwable t) { continue; }
+                            } catch (Throwable t) {
+                                NativeRuntime.rethrowFatal(t);
+                                continue;
+                            }
 
                             int charCount;
                             try {
                                 charCount = (int) TextPageBindings.FPDFText_GetSchCount.invokeExact(searchHandle);
-                            } catch (Throwable t) { continue; }
+                            } catch (Throwable t) {
+                                NativeRuntime.rethrowFatal(t);
+                                continue;
+                            }
 
                             // Get rectangles covering the matched character range
                             List<Rect> rects = getRectsForRange(textPage, charIndex, charCount, arena);
@@ -185,7 +200,10 @@ public final class PdfSearchHighlighter {
         try {
             rectCount = (int) TextPageBindings.FPDFText_CountRects.invokeExact(
                     textPage, startIndex, charCount);
-        } catch (Throwable t) { return List.of(); }
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return List.of();
+        }
 
         if (rectCount <= 0) return List.of();
 
@@ -200,7 +218,10 @@ public final class PdfSearchHighlighter {
             try {
                 ok = (int) TextPageBindings.FPDFText_GetRect.invokeExact(
                         textPage, i, left, top, right, bottom);
-            } catch (Throwable t) { continue; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                continue;
+            }
             if (ok == 0) continue;
 
             float l = (float) left.get(ValueLayout.JAVA_DOUBLE, 0);

@@ -968,6 +968,7 @@ public final class QpdfLib {
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("qpdf file optimize invocation failed", t);
         }
     }
@@ -1032,6 +1033,7 @@ public final class QpdfLib {
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("qpdf file optimize invocation failed", t);
         }
     }

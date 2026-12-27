@@ -49,6 +49,7 @@ public final class PdfBackground {
                 rect = (MemorySegment) PageEditBindings.FPDFPageObj_CreateNewRect.invokeExact(
                         0f, 0f, w, h);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPageObj_CreateNewRect failed", t);
             }
 
@@ -63,6 +64,7 @@ public final class PdfBackground {
                 throw new JPDFiumException("FPDFPageObj_SetFillColor failed");
             }
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPageObj_SetFillColor failed", t);
             }
 
@@ -73,6 +75,7 @@ public final class PdfBackground {
                 throw new JPDFiumException("FPDFPath_SetDrawMode failed");
             }
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPath_SetDrawMode failed", t);
             }
 
@@ -84,7 +87,10 @@ public final class PdfBackground {
             int existingCount;
             try {
                 existingCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(rawPage);
-            } catch (Throwable t) { existingCount = 0; }
+            } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                existingCount = 0;
+            }
 
             // Collect all existing objects
             MemorySegment[] existing = new MemorySegment[existingCount];
@@ -95,13 +101,17 @@ public final class PdfBackground {
             if (ok == 0) {
                 throw new JPDFiumException("FPDFPage_RemoveObject failed");
             }
-                } catch (Throwable t) { existing[i] = null; }
+                } catch (Throwable t) {
+                    NativeRuntime.rethrowFatal(t);
+                    existing[i] = null;
+                }
             }
 
             // Insert background first (lowest z-order)
             try {
                 PageEditBindings.FPDFPage_InsertObject.invokeExact(rawPage, rect);
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPage_InsertObject failed", t);
             }
 
@@ -121,6 +131,7 @@ public final class PdfBackground {
                 throw new JPDFiumException("FPDFPage_GenerateContent failed");
             }
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
             }
         }

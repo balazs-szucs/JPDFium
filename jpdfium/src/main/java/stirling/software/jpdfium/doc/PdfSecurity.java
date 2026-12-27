@@ -536,6 +536,7 @@ public final class PdfSecurity {
                     throw new JPDFiumException("FPDFPage_GenerateContent failed");
                 }
             } catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
                 throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
             }
         }

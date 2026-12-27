@@ -8,6 +8,8 @@ import stirling.software.jpdfium.panama.PageEditBindings;
 import java.lang.foreign.MemorySegment;
 import stirling.software.jpdfium.exception.JPDFiumException;
 
+import stirling.software.jpdfium.panama.NativeRuntime;
+
 /**
  * Add and scan QR codes and barcodes in PDF documents.
  *
@@ -85,7 +87,10 @@ public final class PdfBarcode {
             // Commit the changes
             int gcOk;
             try { gcOk = (int) PageEditBindings.FPDFPage_GenerateContent.invokeExact(rawPage); }
-            catch (Throwable t) { throw new JPDFiumException("FPDFPage_GenerateContent failed", t); }
+            catch (Throwable t) {
+                NativeRuntime.rethrowFatal(t);
+                throw new JPDFiumException("FPDFPage_GenerateContent failed", t);
+            }
             if (gcOk == 0) throw new JPDFiumException("FPDFPage_GenerateContent failed");
         }
     }
@@ -127,6 +132,7 @@ public final class PdfBarcode {
 
             PageEditBindings.FPDFPage_InsertObject.invokeExact(rawPage, rect);
         } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
             throw new JPDFiumException("Failed to draw QR module", t);
         }
     }
