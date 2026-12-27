@@ -15,7 +15,7 @@
 # dictionaries (cjdict ~2 MB + khmer/lao/burmese/thai ~1 MB). The kept set is
 # ~0.42 MB of the 31 MB default data file.
 #
-# Usage: build-minimal-icu.sh        # Linux only; macOS embeds data; Windows TBD
+# Usage: build-minimal-icu.sh        # Linux only; see build-minimal-icu-macos.sh and build-minimal-icu-windows.sh
 
 # Best-effort: never break the build because of ICU trimming. The bundle step
 # falls back to the full apt-installed data if we skip out here.

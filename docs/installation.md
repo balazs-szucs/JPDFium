@@ -15,7 +15,7 @@ Java 25 is the version JPDFium is built and tested against. Earlier releases are
 | Module | Purpose | Scope |
 |---|---|---|
 | `com.stirling:jpdfium` | The library. Pure Java, no native code of its own. | compile |
-| `com.stirling:jpdfium-fonts` | Optional deterministic fallback font pack for offline font embedding. Available from 1.3.4 (unreleased). | runtime |
+| `com.stirling:jpdfium-fonts` | Optional deterministic fallback font pack for offline font embedding. Available from 1.3.5 (unreleased). | runtime |
 | `com.stirling:jpdfium-bom` | Bill of materials. Pins a consistent version across all modules below. | platform |
 | `com.stirling:jpdfium-natives-<platform>` | Prebuilt PDFium binaries for one platform. | runtime |
 | `com.stirling:jpdfium-vips` | Optional libvips image codec for additional formats. | runtime |
@@ -100,13 +100,13 @@ does not automatically resolve the resource-only `jpdfium-fonts` automatic modul
 `--add-modules stirling.software.jpdfium.fonts` (or an explicit requirement) when relying
 on the bundled pack.
 
-The module first ships in 1.3.4, which is unreleased. The published 1.3.3 BOM and POMs do not manage it, so add it with an explicit version. When a release BOM manages the module, the version can be omitted.
+The module first ships in 1.3.5, which is unreleased. The published 1.3.4 BOM and POMs do not manage it, so add it with an explicit version. When a release BOM manages the module, the version can be omitted.
 
 Gradle:
 
 ```kotlin
 dependencies {
-    runtimeOnly("com.stirling:jpdfium-fonts:1.3.4")
+    runtimeOnly("com.stirling:jpdfium-fonts:1.3.5")
 }
 ```
 
@@ -116,7 +116,7 @@ Maven:
 <dependency>
     <groupId>com.stirling</groupId>
     <artifactId>jpdfium-fonts</artifactId>
-    <version>1.3.4</version>
+    <version>1.3.5</version>
     <scope>runtime</scope>
 </dependency>
 ```

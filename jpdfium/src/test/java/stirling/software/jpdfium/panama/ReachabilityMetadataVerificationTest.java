@@ -2,6 +2,7 @@ package stirling.software.jpdfium.panama;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -140,12 +141,50 @@ class ReachabilityMetadataVerificationTest {
         }
     }
 
-    private static Path findMetadataRepositoryCopy() {
-        Path p = Path.of("..", "reachability-metadata", "metadata", "com.stirling", "jpdfium",
-                "1.2.0", "reachability-metadata.json");
-        if (Files.exists(p)) return p;
-        return Path.of("reachability-metadata", "metadata", "com.stirling", "jpdfium", "1.2.0",
-                "reachability-metadata.json");
+    private static Path findMetadataRepositoryCopy() throws IOException {
+        List<Path> bases = List.of(
+                Path.of("..", "reachability-metadata", "metadata", "com.stirling", "jpdfium"),
+                Path.of("reachability-metadata", "metadata", "com.stirling", "jpdfium"));
+        for (Path base : bases) {
+            if (!Files.isDirectory(base)) continue;
+            Path latest;
+            try (Stream<Path> versions = Files.list(base)) {
+                latest = versions
+                        .filter(Files::isDirectory)
+                        .filter(dir -> Files.isRegularFile(dir.resolve("reachability-metadata.json")))
+                        .max(ReachabilityMetadataVerificationTest::compareMetadataVersions)
+                        .orElse(null);
+            }
+            if (latest != null) {
+                return latest.resolve("reachability-metadata.json");
+            }
+        }
+        throw new IllegalStateException(
+                "No versioned reachability-metadata.json found under any of " + bases);
+    }
+
+    private static int compareMetadataVersions(Path left, Path right) {
+        return compareVersionStrings(
+                left.getFileName().toString(), right.getFileName().toString());
+    }
+
+    private static int compareVersionStrings(String left, String right) {
+        String[] a = left.split("[.\\-+]");
+        String[] b = right.split("[.\\-+]");
+        for (int i = 0; i < Math.max(a.length, b.length); i++) {
+            int ai = i < a.length ? parseVersionPart(a[i]) : 0;
+            int bi = i < b.length ? parseVersionPart(b[i]) : 0;
+            if (ai != bi) return Integer.compare(ai, bi);
+        }
+        return left.compareTo(right);
+    }
+
+    private static int parseVersionPart(String part) {
+        try {
+            return Integer.parseInt(part);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     private static Path findSourceDir() {

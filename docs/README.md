@@ -22,6 +22,7 @@ Guides for installing, deploying, configuring, and using JPDFium.
 ## Resources
 
 - [README](../README.md)
+- [Redaction testing guide](../jpdfium/TESTING.md)
 - [API reference on javadoc.io](https://javadoc.io/doc/com.stirling/jpdfium)
 - [Releases](https://github.com/Stirling-Tools/JPDFium/releases)
 

@@ -14,9 +14,8 @@
 # Output : native/dist/<darwin-*>/libicudata.<major>.dylib  (pre-staged so
 #          the bundler picks it up instead of brew's full 33 MB copy)
 #
-# Best-effort: any failure exits 0 - bundle falls back to brew's full
-# icudata (or, on arm64 where bundle_macos's rpath resolver doesn't
-# search icu4c@<major>'s keg-only path, to current "no libicudata" state).
+# Failure is fatal: the trimmed ICU data is required to meet the macOS
+# bundle size budget, so there is no fallback to brew's full icudata.
 
 echo "build-minimal-icu-macos.sh: start  ($(uname -s) $(uname -m))"
 
