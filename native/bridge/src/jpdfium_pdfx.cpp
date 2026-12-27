@@ -218,9 +218,9 @@ class Converter {
     std::shared_ptr<Buffer> DecodeImage(QPDFObjectHandle image, bool was_dct);
     void ConvertGroup(const QPDFObjectHandle& holder);
     bool AuditResources(const QPDFObjectHandle& resources, std::set<QPDFObjGen>* seen,
-                        std::string* why, int depth);
+                        std::string* why, int depth, int* visits);
     void RemoveTransparencyGroups(const QPDFObjectHandle& resources, std::set<QPDFObjGen>* seen,
-                                  int depth);
+                                  int depth, int* visits);
 
     QPDF& pdf_;
     Options o_;
@@ -1446,9 +1446,13 @@ void Converter::Run() {
 }
 
 bool Converter::AuditResources(const QPDFObjectHandle& resources, std::set<QPDFObjGen>* seen,
-                               std::string* why, int depth) {
+                               std::string* why, int depth, int* visits) {
     if (!resources.isDictionary() || depth > 32) return false;
     if (resources.isIndirect() && !seen->insert(resources.getObjGen()).second) return false;
+    if (++*visits > 20000) {
+        *why = "too many resource objects to audit";
+        return true;
+    }
     QPDFObjectHandle states = resources.getKey("/ExtGState");
     if (states.isDictionary()) {
         for (const std::string& key : states.getKeys()) {
@@ -1505,8 +1509,11 @@ bool Converter::AuditResources(const QPDFObjectHandle& resources, std::set<QPDFO
                     *why = "an image with alpha in its codestream (" + key + ")";
                     return true;
                 }
-            } else if (AuditResources(d.getKey("/Resources"), seen, why, depth + 1)) {
-                return true;
+            } else {
+                if (x.isIndirect() && !seen->insert(x.getObjGen()).second) continue;
+                if (AuditResources(d.getKey("/Resources"), seen, why, depth + 1, visits)) {
+                    return true;
+                }
             }
         }
     }
@@ -1516,14 +1523,15 @@ bool Converter::AuditResources(const QPDFObjectHandle& resources, std::set<QPDFO
             QPDFObjectHandle pat = patterns.getKey(key);
             QPDFObjectHandle d = pat.isStream() ? pat.getDict() : pat;
             if (!d.isDictionary()) continue;
-            if (AuditResources(d.getKey("/Resources"), seen, why, depth + 1)) return true;
+            if (pat.isIndirect() && !seen->insert(pat.getObjGen()).second) continue;
+            if (AuditResources(d.getKey("/Resources"), seen, why, depth + 1, visits)) return true;
             QPDFObjectHandle gs = d.getKey("/ExtGState");
             if (gs.isDictionary()) {
                 QPDFObjectHandle wrapper = QPDFObjectHandle::newDictionary();
                 QPDFObjectHandle states2 = QPDFObjectHandle::newDictionary();
                 states2.replaceKey("/P", gs);
                 wrapper.replaceKey("/ExtGState", states2);
-                if (AuditResources(wrapper, seen, why, depth + 1)) return true;
+                if (AuditResources(wrapper, seen, why, depth + 1, visits)) return true;
             }
         }
     }
@@ -1531,8 +1539,9 @@ bool Converter::AuditResources(const QPDFObjectHandle& resources, std::set<QPDFO
     if (fonts.isDictionary()) {
         for (const std::string& key : fonts.getKeys()) {
             QPDFObjectHandle font = fonts.getKey(key);
-            if (font.isDictionary() &&
-                AuditResources(font.getKey("/Resources"), seen, why, depth + 1)) {
+            if (!font.isDictionary()) continue;
+            if (font.isIndirect() && !seen->insert(font.getObjGen()).second) continue;
+            if (AuditResources(font.getKey("/Resources"), seen, why, depth + 1, visits)) {
                 return true;
             }
         }
@@ -1541,9 +1550,10 @@ bool Converter::AuditResources(const QPDFObjectHandle& resources, std::set<QPDFO
 }
 
 void Converter::RemoveTransparencyGroups(const QPDFObjectHandle& resources,
-                                         std::set<QPDFObjGen>* seen, int depth) {
+                                         std::set<QPDFObjGen>* seen, int depth, int* visits) {
     if (!resources.isDictionary() || depth > 32) return;
     if (resources.isIndirect() && !seen->insert(resources.getObjGen()).second) return;
+    if (++*visits > 20000) return;
     QPDFObjectHandle xobjects = resources.getKey("/XObject");
     if (!xobjects.isDictionary()) return;
     for (const std::string& key : xobjects.getKeys()) {
@@ -1551,10 +1561,11 @@ void Converter::RemoveTransparencyGroups(const QPDFObjectHandle& resources,
         if (!x.isStream()) continue;
         QPDFObjectHandle d = x.getDict();
         if (Name(d.getKey("/Subtype")) != "/Form") continue;
+        if (x.isIndirect() && !seen->insert(x.getObjGen()).second) continue;
         QPDFObjectHandle group = d.getKey("/Group");
         if (group.isDictionary() && Name(group.getKey("/S")) == "/Transparency")
             d.removeKey("/Group");
-        RemoveTransparencyGroups(d.getKey("/Resources"), seen, depth + 1);
+        RemoveTransparencyGroups(d.getKey("/Resources"), seen, depth + 1, visits);
     }
 }
 
@@ -1566,8 +1577,9 @@ void Converter::AuditTransparency() {
         QPDFObjectHandle dict = page.getObjectHandle();
         QPDFObjectHandle resources = page.getAttribute("/Resources", false);
         std::set<QPDFObjGen> seen;
+        int visits = 0;
         std::string why;
-        bool transparent = AuditResources(resources, &seen, &why, 0);
+        bool transparent = AuditResources(resources, &seen, &why, 0, &visits);
         QPDFObjectHandle annots = dict.getKey("/Annots");
         if (!transparent && annots.isArray()) {
             for (int i = 0; i < annots.getArrayNItems() && !transparent; ++i) {
@@ -1580,7 +1592,8 @@ void Converter::AuditTransparency() {
                 QPDFObjectHandle ap = annot.getKey("/AP");
                 QPDFObjectHandle normal = ap.isDictionary() ? ap.getKey("/N") : QPDFObjectHandle();
                 if (!transparent && normal.isStream() &&
-                    AuditResources(normal.getDict().getKey("/Resources"), &seen, &why, 1)) {
+                    AuditResources(normal.getDict().getKey("/Resources"), &seen, &why, 1,
+                                   &visits)) {
                     transparent = true;
                 }
             }
@@ -1594,7 +1607,8 @@ void Converter::AuditTransparency() {
         if (group.isDictionary() && Name(group.getKey("/S")) == "/Transparency")
             dict.removeKey("/Group");
         std::set<QPDFObjGen> seen_groups;
-        RemoveTransparencyGroups(resources, &seen_groups, 0);
+        int group_visits = 0;
+        RemoveTransparencyGroups(resources, &seen_groups, 0, &group_visits);
     }
 }
 

@@ -21,7 +21,7 @@ if ! command -v cargo &>/dev/null || ! cargo --version &>/dev/null; then
     # toolchain instead of piping an unpinned installer straight into sh.
     # The installer binary is downloaded, checksum-verified, then executed.
     RUSTUP_VERSION="1.29.0"
-    RUST_TOOLCHAIN="1.97.1"
+    RUST_TOOLCHAIN="1.100.1"
 
     case "$(uname -s 2>/dev/null)" in
         Linux)

@@ -65,6 +65,11 @@ const JPDFIUM_ERR_NATIVE: i32 = -99;
 const JPDFIUM_REPAIR_FIXED: i32 = 1;
 const JPDFIUM_REPAIR_FAILED: i32 = -1;
 
+/// Per-stream decompression cap for flate2 and lopdf (64 MiB).
+const MAX_DECODED_STREAM_BYTES: usize = 64 * 1024 * 1024;
+/// Upper bound on zopfli iterations accepted from the C ABI.
+const MAX_ZOPFLI_ITERS: u32 = 50;
+
 /// Allocate a buffer with libc::malloc and copy `data` into it.
 /// Returns null if malloc fails or data is empty.
 unsafe fn malloc_copy(data: &[u8]) -> *mut u8 {
@@ -110,10 +115,17 @@ fn vec_to_c_buf(bytes: Vec<u8>) -> Option<(*mut u8, i64)> {
 /// Decompress ZLib (FlateDecode) bytes using flate2.
 /// Returns the raw content, or None on failure.
 fn flate2_decompress_zlib(data: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(data);
+    let mut decoder = ZlibDecoder::new(data).take((MAX_DECODED_STREAM_BYTES + 1) as u64);
     let mut output = Vec::new();
     decoder.read_to_end(&mut output).ok()?;
+    if output.len() > MAX_DECODED_STREAM_BYTES {
+        return None;
+    }
     Some(output)
+}
+
+fn clamp_zopfli_iters(zopfli_iters: i32) -> u32 {
+    zopfli_iters.clamp(1, MAX_ZOPFLI_ITERS as i32) as u32
 }
 
 /// Compress `input` with zopfli using ZLib format (matches PDF FlateDecode).
@@ -122,7 +134,7 @@ fn zopfli_compress_zlib(input: &[u8], iterations: u32) -> Option<Vec<u8>> {
     if input.is_empty() {
         return None;
     }
-    let iters = std::num::NonZeroU64::new(iterations.max(1) as u64)
+    let iters = std::num::NonZeroU64::new(iterations.clamp(1, MAX_ZOPFLI_ITERS) as u64)
         .unwrap_or(std::num::NonZeroU64::new(15).unwrap());
     let options = Options {
         iteration_count: iters,
@@ -169,9 +181,15 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
     }
 
     let input_slice = slice::from_raw_parts(input, input_len as usize);
-    let iterations = zopfli_iters.max(1) as u32;
+    let iterations = clamp_zopfli_iters(zopfli_iters);
 
-    match compress_pdf_impl(input_slice, iterations) {
+    let compressed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compress_pdf_impl(input_slice, iterations)
+    })) {
+        Ok(result) => result,
+        Err(_) => return JPDFIUM_ERR_GENERIC,
+    };
+    match compressed {
         Ok(bytes) => match vec_to_c_buf(bytes) {
             Some((ptr, len)) => {
                 *out_ptr = ptr;
@@ -199,6 +217,7 @@ fn stream_is_single_flate(dict: &lopdf::Dictionary) -> bool {
 }
 
 fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let iterations = iterations.clamp(1, MAX_ZOPFLI_ITERS);
     let mut doc = Document::load_from(Cursor::new(input))?;
     // lopdf loads some documents (e.g. encrypted ones it cannot decode) as
     // an empty object set whose trailer still points at missing objects.
@@ -206,8 +225,13 @@ fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn s
     // so refuse here instead of emitting it as a successful compression.
     doc.catalog()?;
 
-    // lopdf's decompress() uses flate2 internally for all FlateDecode streams.
-    doc.decompress();
+    // Bound each stream decode: lopdf's unbounded decompress() would expand a
+    // small FlateDecode stream without limit ("decompression bomb").
+    for (_, obj) in doc.objects.iter_mut() {
+        if let lopdf::Object::Stream(ref mut stream) = obj {
+            let _ = stream.decompress_with_limit(MAX_DECODED_STREAM_BYTES);
+        }
+    }
 
     for (_, obj) in doc.objects.iter_mut() {
         if let lopdf::Object::Stream(ref mut stream) = obj {
@@ -255,6 +279,9 @@ fn compress_pdf_impl(input: &[u8], iterations: u32) -> Result<Vec<u8>, Box<dyn s
         .try_reserve(input.len())
         .map_err(|e| format!("output allocation failed: {e}"))?;
     doc.save_to(&mut Cursor::new(&mut output))?;
+    if output.len() >= input.len() {
+        return Err("compressed output is not smaller than input".to_string().into());
+    }
     Ok(output)
 }
 
@@ -283,7 +310,13 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
 
     let input_slice = slice::from_raw_parts(input, input_len as usize);
 
-    match repair_lopdf_impl(input_slice) {
+    let repaired = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        repair_lopdf_impl(input_slice)
+    })) {
+        Ok(result) => result,
+        Err(_) => return JPDFIUM_REPAIR_FAILED,
+    };
+    match repaired {
         Ok(bytes) => match vec_to_c_buf(bytes) {
             Some((ptr, len)) => {
                 *out_ptr = ptr;
@@ -1683,6 +1716,11 @@ fn subset_font_bytes_inner(
     flags: SubsetFlags,
 ) -> Option<Vec<u8>> {
     let font = read_fonts::FontRef::from_index(data, 0).ok()?;
+    // skera panics rather than returning an error when maxp is absent.
+    let maxp = font.maxp().ok()?;
+    if maxp.num_glyphs() == 0 {
+        return None;
+    }
     let mut glyph_set = IntSet::<GlyphId>::empty();
     for &g in glyphs {
         glyph_set.insert(GlyphId::new(g));
@@ -1997,8 +2035,10 @@ mod shaping_tests {
 
 #[cfg(test)]
 mod compress_tests {
-    use super::stream_is_single_flate;
-    use lopdf::{Dictionary, Object};
+    use super::{
+        clamp_zopfli_iters, compress_pdf_impl, flate2_decompress_zlib, stream_is_single_flate,
+    };
+    use lopdf::{dictionary, Dictionary, Object};
 
     #[test]
     fn single_flate_filter_guard_rejects_multi_stage_chains() {
@@ -2027,5 +2067,88 @@ mod compress_tests {
         let mut non_flate = Dictionary::new();
         non_flate.set("Filter", Object::Name(b"DCTDecode".to_vec()));
         assert!(!stream_is_single_flate(&non_flate));
+    }
+
+    #[test]
+    fn zopfli_iterations_are_clamped() {
+        assert_eq!(clamp_zopfli_iters(i32::MIN), 1);
+        assert_eq!(clamp_zopfli_iters(0), 1);
+        assert_eq!(clamp_zopfli_iters(15), 15);
+        assert_eq!(clamp_zopfli_iters(i32::MAX), 50);
+    }
+
+    #[test]
+    fn flate2_decompress_rejects_oversized_stream() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..65 {
+            encoder.write_all(&chunk).unwrap();
+        }
+        let compressed = encoder.finish().unwrap();
+        assert!(flate2_decompress_zlib(&compressed).is_none());
+    }
+
+    #[test]
+    fn compress_pdf_does_not_emit_larger_output() {
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut input = Vec::new();
+        doc.save_to(&mut input).unwrap();
+
+        let result = compress_pdf_impl(&input, 1);
+        assert!(result.is_err(), "uncompressible PDF should be rejected");
+    }
+}
+
+#[cfg(test)]
+mod font_subset_tests {
+    use super::{subset_font_bytes, SubsetFlags};
+    use read_fonts::TableProvider;
+
+    fn font_without_maxp() -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // sfntVersion
+        data.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        data.extend_from_slice(&16u16.to_be_bytes()); // searchRange
+        data.extend_from_slice(&0u16.to_be_bytes()); // entrySelector
+        data.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
+        data.extend_from_slice(b"head");
+        data.extend_from_slice(&0u32.to_be_bytes()); // checksum
+        data.extend_from_slice(&28u32.to_be_bytes()); // offset
+        data.extend_from_slice(&54u32.to_be_bytes()); // length
+        data.extend_from_slice(&[0u8; 54]);
+        data
+    }
+
+    #[test]
+    fn font_without_maxp_returns_none_without_panic() {
+        let data = font_without_maxp();
+        let font = read_fonts::FontRef::from_index(&data, 0).expect("test font parses");
+        assert!(font.maxp().is_err());
+        assert!(
+            subset_font_bytes(&data, &[], &[0x41], SubsetFlags::SUBSET_FLAGS_DEFAULT).is_none()
+        );
     }
 }
