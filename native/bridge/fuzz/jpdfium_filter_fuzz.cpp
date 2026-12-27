@@ -7,23 +7,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
-#include "jpdfium.h"
+#include "jpdfium_fuzz_common.h"
 
 namespace {
 
 constexpr size_t kMaxInputSize = 1024 * 1024;
-
-bool g_initialized = false;
-
-void ensureInit() {
-    if (!g_initialized) {
-        jpdfium_init();
-        g_initialized = true;
-    }
-}
 
 void appendObject(std::string& pdf, std::vector<size_t>& offsets, int number,
                   const std::string& body) {
@@ -39,7 +31,7 @@ std::string buildPdf(const uint8_t* data, size_t size, uint8_t selector) {
     static const char* const kParms[] = {
         "", "/DecodeParms << /K -1 /Columns 8 /Rows 8 >>", "", "", "", "", "",
     };
-    const size_t filterIndex = selector % (sizeof(kFilters) / sizeof(kFilters[0]));
+    const size_t filterIndex = selector % std::size(kFilters);
     const std::string filter = kFilters[filterIndex];
     const std::string parms = kParms[filterIndex];
     const std::string payload(reinterpret_cast<const char*>(data), size);
@@ -98,7 +90,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             int32_t width = 0;
             int32_t height = 0;
             if (jpdfium_render_page(page, 36, &rgba, &width, &height) == JPDFIUM_OK) {
-                if (rgba) jpdfium_free_buffer(rgba);
+                freeBuffer(rgba);
             }
             jpdfium_page_close(page);
         }

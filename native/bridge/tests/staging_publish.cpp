@@ -1,7 +1,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iterator>
 #include <memory>
 #include <random>
@@ -12,6 +11,20 @@
 namespace {
 
 int failures = 0;
+
+class TempDirGuard {
+   public:
+    explicit TempDirGuard(const std::filesystem::path& dir) : dir_(dir) {}
+    ~TempDirGuard() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+    }
+    TempDirGuard(const TempDirGuard&) = delete;
+    TempDirGuard& operator=(const TempDirGuard&) = delete;
+
+   private:
+    std::filesystem::path dir_;
+};
 
 void Expect(bool condition, const char* what) {
     if (!condition) {
@@ -30,9 +43,9 @@ void Write(const std::filesystem::path& path, const std::string& text) {
     out << text;
 }
 
+template <typename BeforePublish>
 bool PublishText(const std::filesystem::path& dest, const std::string& text,
-                 const std::function<void(const std::filesystem::path&)>& before_publish,
-                 bool apply_mode) {
+                 BeforePublish&& before_publish, bool apply_mode) {
     const std::string destination = jpdfium_staging::Utf8(dest);
     jpdfium_staging::StagedFile staged;
     jpdfium_staging::OpenUniqueSibling(destination, &staged);
@@ -137,12 +150,12 @@ int Run() {
     std::random_device rd;
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() / ("jpdfium-staging-" + std::to_string(rd()));
+    TempDirGuard guard(dir);
     std::filesystem::create_directories(dir);
     PortableChecks(dir);
 #if !defined(_WIN32)
     PosixChecks(dir);
 #endif
-    std::filesystem::remove_all(dir);
     if (failures == 0) std::printf("staging_publish: ok\n");
     return failures == 0 ? 0 : 1;
 }

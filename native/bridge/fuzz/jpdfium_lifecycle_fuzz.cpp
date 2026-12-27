@@ -16,10 +16,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <vector>
 
-#include "jpdfium.h"
+#include "jpdfium_fuzz_common.h"
 
 namespace {
 
@@ -32,15 +31,6 @@ constexpr int32_t kRenderStride = kRenderW * 4;
 constexpr size_t kRenderBytes = static_cast<size_t>(kRenderStride) * kRenderH;
 constexpr int kMaxSteps = 64;
 constexpr uint8_t kMagic[4] = {'J', 'P', 'L', 'F'};
-
-bool g_initialized = false;
-
-void ensureInit() {
-    if (!g_initialized) {
-        jpdfium_init();
-        g_initialized = true;
-    }
-}
 
 enum class SlotState : uint8_t { kEmpty, kOpen, kProgressive, kInvalidated, kClosed };
 
@@ -125,8 +115,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         switch (op % 12) {
             case 0: {  // open page into slot
                 if (!docOpen || slots[slot].state != SlotState::kEmpty) break;
-                int32_t idx = static_cast<int32_t>(arg) % (count > 0 ? count : 1);
-                if (idx < 0) idx = 0;
+                const int32_t idx = static_cast<int32_t>(arg) % count;
                 int64_t page = 0;
                 if (jpdfium_page_open(doc, idx, &page) == JPDFIUM_OK) {
                     slots[slot].page = page;
@@ -211,13 +200,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                     char* json = nullptr;
                     int32_t rc = jpdfium_text_get_chars(slots[slot].page, &json);
                     if (rc != JPDFIUM_ERR_INVALID) abort();
-                    if (json) jpdfium_free_string(json);
+                    freeJson(json);
                     break;
                 }
                 if (slots[slot].state != SlotState::kOpen) break;
                 char* json = nullptr;
                 if (jpdfium_text_get_chars(slots[slot].page, &json) == JPDFIUM_OK) {
-                    jpdfium_free_string(json);
+                    freeJson(json);
                 }
                 break;
             }
@@ -233,12 +222,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 uint8_t* out = nullptr;
                 int64_t outLen = 0;
                 if (jpdfium_doc_save_bytes(doc, &out, &outLen) == JPDFIUM_OK) {
-                    jpdfium_free_buffer(out);
+                    freeBuffer(out);
                 }
                 out = nullptr;
                 outLen = 0;
                 if (jpdfium_doc_save_incremental(doc, &out, &outLen) == JPDFIUM_OK) {
-                    jpdfium_free_buffer(out);
+                    freeBuffer(out);
                 }
                 break;
             }

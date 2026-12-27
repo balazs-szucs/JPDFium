@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,8 @@ static std::string scratch_path(const char* name) {
     return (std::filesystem::path(scratch_dir()) / name).string();
 }
 
+using FilePtr = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
+
 /**
  * Creates (or truncates) {@code path} for writing, owner-only from the start.
  *
@@ -61,15 +64,15 @@ static std::string scratch_path(const char* name) {
  * the create and any follow-up chmod. open() takes the mode atomically with the
  * creation instead. Windows uses the temp directory's own ACLs.
  */
-static FILE* create_private_file(const char* path) {
+static FilePtr create_private_file(const char* path) {
 #if defined(_WIN32)
-    return std::fopen(path, "wb");
+    return FilePtr(std::fopen(path, "wb"), &std::fclose);
 #else
     const int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
-    if (fd < 0) return nullptr;
+    if (fd < 0) return FilePtr(nullptr, &std::fclose);
     FILE* f = ::fdopen(fd, "wb");
     if (!f) ::close(fd);
-    return f;
+    return FilePtr(f, &std::fclose);
 #endif
 }
 
@@ -79,14 +82,12 @@ static FILE* create_private_file(const char* path) {
 // marshalling and writer plumbing without PDFium's partition_alloc, which is
 // what makes this build the one that actually reports findings.
 #if defined(JPDFIUM_STUB_BUILD)
-static const bool kHasRealRegistries = false;
+constexpr bool kHasRealRegistries = false;
 #else
-static const bool kHasRealRegistries = true;
+constexpr bool kHasRealRegistries = true;
 #endif
 
-extern "C" {
 #include "jpdfium.h"
-}
 
 static int g_failures = 0;
 
@@ -112,17 +113,26 @@ static int g_failures = 0;
 // Developers debugging a specific file can temporarily edit the constant.
 static std::vector<uint8_t> load_fixture() {
     const char* path = "jpdfium/src/test/resources/pdfs/general/minimal.pdf";
-    std::FILE* f = std::fopen(path, "rb");
+    FilePtr f(std::fopen(path, "rb"), &std::fclose);
     if (!f) {
         std::printf("FIXTURE  cannot open %s\n", path);
         return {};
     }
-    std::fseek(f, 0, SEEK_END);
-    long size = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
+    if (std::fseek(f.get(), 0, SEEK_END) != 0) {
+        std::printf("FIXTURE  cannot size %s\n", path);
+        return {};
+    }
+    const long size = std::ftell(f.get());
+    if (size <= 0) {
+        std::printf("FIXTURE  empty or unseekable %s\n", path);
+        return {};
+    }
+    if (std::fseek(f.get(), 0, SEEK_SET) != 0) {
+        std::printf("FIXTURE  cannot rewind %s\n", path);
+        return {};
+    }
     std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    size_t got = size > 0 ? std::fread(bytes.data(), 1, bytes.size(), f) : 0;
-    std::fclose(f);
+    size_t got = std::fread(bytes.data(), 1, bytes.size(), f.get());
     if (got != bytes.size()) {
         std::printf("FIXTURE  short read from %s\n", path);
         return {};
@@ -247,15 +257,16 @@ static void test_writer_budget_and_failure(const std::vector<uint8_t>& pdf) {
     rc = jpdfium_doc_save_to_file(doc, path.c_str(), 4LL * 1024 * 1024, &written);
     CHECK(rc == JPDFIUM_OK && written > 0, "save within budget succeeds");
 
-    FILE* f = std::fopen(path.c_str(), "rb");
-    CHECK(f != nullptr, "successful save produced a readable file");
-    if (f) {
-        std::fseek(f, 0, SEEK_END);
-        long size = std::ftell(f);
-        std::fclose(f);
-        CHECK(size == static_cast<long>(written), "reported bytes match the file on disk");
-        std::remove(path.c_str());
+    {
+        FilePtr f(std::fopen(path.c_str(), "rb"), &std::fclose);
+        CHECK(f.get() != nullptr, "successful save produced a readable file");
+        if (f) {
+            std::fseek(f.get(), 0, SEEK_END);
+            long size = std::ftell(f.get());
+            CHECK(size == static_cast<long>(written), "reported bytes match the file on disk");
+        }
     }
+    std::remove(path.c_str());
 
     // Unwritable destination must fail without crashing. Resolved under the
     // per-process scratch dir so the check is identical on every platform.
@@ -283,10 +294,11 @@ static void test_failed_save_does_not_truncate_destination(const std::vector<uin
     // pointer size, and the comparison below would read only part of it.
     const std::string sentinel = "PREEXISTING";
     std::remove(path.c_str());
-    FILE* pre = create_private_file(path.c_str());
-    if (pre) {
-        std::fwrite(sentinel.data(), 1, sentinel.size(), pre);
-        std::fclose(pre);
+    {
+        FilePtr pre = create_private_file(path.c_str());
+        if (pre) {
+            std::fwrite(sentinel.data(), 1, sentinel.size(), pre.get());
+        }
     }
     int32_t rc = jpdfium_doc_save_to_file(doc, path.c_str(), 4, nullptr);
     CHECK(rc != JPDFIUM_OK, "budgeted overwrite fails");
@@ -294,14 +306,15 @@ static void test_failed_save_does_not_truncate_destination(const std::vector<uin
     // A refused save must leave the destination byte-for-byte as it was: this is
     // the whole point of writing through a staging file and publishing by
     // rename, so assert it instead of only checking the return code.
-    FILE* after = std::fopen(path.c_str(), "rb");
-    CHECK(after != nullptr, "refused save left the destination in place");
-    if (after) {
-        std::string buf(sentinel.size() + 1, '\0');
-        const size_t got = std::fread(buf.data(), 1, sentinel.size(), after);
-        std::fclose(after);
-        CHECK(got == sentinel.size() && buf.compare(0, sentinel.size(), sentinel) == 0,
-              "refused save did not truncate or replace the existing file");
+    {
+        FilePtr after(std::fopen(path.c_str(), "rb"), &std::fclose);
+        CHECK(after.get() != nullptr, "refused save left the destination in place");
+        if (after) {
+            std::string buf(sentinel.size() + 1, '\0');
+            const size_t got = std::fread(buf.data(), 1, sentinel.size(), after.get());
+            CHECK(got == sentinel.size() && buf.compare(0, sentinel.size(), sentinel) == 0,
+                  "refused save did not truncate or replace the existing file");
+        }
     }
     std::remove(path.c_str());
     jpdfium_doc_close(doc);
@@ -318,13 +331,14 @@ static void test_writer_alias_rejected(const std::vector<uint8_t>& pdf) {
     // Open from a real file so the document records a source path, then attempt
     // to save over that same path. Must be refused, and the source must survive.
     const std::string path = scratch_path("alias.pdf");
-    FILE* seed = create_private_file(path.c_str());
-    if (!seed) {
-        CHECK(false, "writer_alias: cannot create source");
-        return;
+    {
+        FilePtr seed = create_private_file(path.c_str());
+        if (!seed) {
+            CHECK(false, "writer_alias: cannot create source");
+            return;
+        }
+        std::fwrite(pdf.data(), 1, pdf.size(), seed.get());
     }
-    std::fwrite(pdf.data(), 1, pdf.size(), seed);
-    std::fclose(seed);
 
     int64_t doc = 0;
     if (jpdfium_doc_open(path.c_str(), &doc) != JPDFIUM_OK) {
@@ -337,14 +351,15 @@ static void test_writer_alias_rejected(const std::vector<uint8_t>& pdf) {
     CHECK(rc == JPDFIUM_ERR_INVALID, "save over the document's own source is refused");
 
     // The source must be untouched: same size as what was written.
-    FILE* after = std::fopen(path.c_str(), "rb");
-    CHECK(after != nullptr, "source file still exists after refused save");
-    if (after) {
-        std::fseek(after, 0, SEEK_END);
-        long size = std::ftell(after);
-        std::fclose(after);
-        CHECK(size == static_cast<long>(pdf.size()),
-              "source file was not truncated by the refused save");
+    {
+        FilePtr after(std::fopen(path.c_str(), "rb"), &std::fclose);
+        CHECK(after.get() != nullptr, "source file still exists after refused save");
+        if (after) {
+            std::fseek(after.get(), 0, SEEK_END);
+            long size = std::ftell(after.get());
+            CHECK(size == static_cast<long>(pdf.size()),
+                  "source file was not truncated by the refused save");
+        }
     }
     jpdfium_doc_close(doc);
     std::remove(path.c_str());
@@ -378,7 +393,6 @@ static void test_writer_rejects_bad_inputs(const std::vector<uint8_t>& pdf) {
     jpdfium_doc_close(doc);
 }
 
-int main();  // defined at the end
 static void test_cross_type_handles_rejected(const std::vector<uint8_t>& pdf);
 static void test_aux_handles_validated();
 static void test_page_info_coarse(const std::vector<uint8_t>& pdf);
@@ -558,7 +572,8 @@ static void test_page_info_coarse(const std::vector<uint8_t>& pdf) {
 // ABI probes: every query id the Java handshake verifies must answer sanely.
 // Unknown ids return -1; known ids never return -1 on a current bridge.
 static void test_abi_probes() {
-    CHECK(jpdfium_abi_version() == (uint32_t)JPDFIUM_ABI_VERSION, "abi version matches header");
+    CHECK(jpdfium_abi_version() == static_cast<uint32_t>(JPDFIUM_ABI_VERSION),
+          "abi version matches header");
     const int queries[] = {
         JPDFIUM_ABI_QUERY_PTR_SIZE,           JPDFIUM_ABI_QUERY_RECTF_SIZE,
         JPDFIUM_ABI_QUERY_RECTF_RIGHT_OFFSET, JPDFIUM_ABI_QUERY_ULONG_SIZE,

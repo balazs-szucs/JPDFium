@@ -15,12 +15,10 @@
 // membership is exact: a registered handle always validates, and a
 // never-registered or already-removed address never does.
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
-#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -31,8 +29,17 @@ namespace {
 int g_failures = 0;
 
 constexpr int kLiveHandles = 64;  // realistic: a handful of open documents
-constexpr int kStaleProbes = 1;   // include a rejected lookup per iteration
 constexpr int kIters = 2'000'000;
+
+template <typename T>
+inline void doNotOptimize(T& value) {
+#if defined(__clang__) || defined(__GNUC__)
+    asm volatile("" : "+r,m"(value) : : "memory");
+#else
+    volatile T sink = value;
+    (void)sink;
+#endif
+}
 
 // A: the pre-registry decode. Rejects nothing; dereferences garbage.
 inline void* decodeUnchecked(int64_t h) {
@@ -82,14 +89,14 @@ void check(bool ok, const char* msg) {
 
 int main() {
     std::printf("=== handle registry validation cost ===\n");
-    std::printf("live handles=%d, %d probes/iteration, %d iterations\n\n", kLiveHandles,
-                kLiveHandles + kStaleProbes, kIters);
+    std::printf("live handles=%d, 2 probes/iteration, %d iterations\n\n", kLiveHandles, kIters);
 
+    std::vector<std::vector<uint8_t>> objects(kLiveHandles);
     std::vector<int64_t> handles;
     handles.reserve(kLiveHandles);
     for (int i = 0; i < kLiveHandles; i++) {
-        auto* obj = new std::vector<uint8_t>(64);
-        handles.push_back(static_cast<int64_t>(reinterpret_cast<uintptr_t>(obj)));
+        handles.push_back(
+            static_cast<int64_t>(reinterpret_cast<uintptr_t>(&objects[static_cast<size_t>(i)])));
     }
     // The fabricated address from the original crash reproduction.
     const int64_t stale = 0x3039;
@@ -106,7 +113,7 @@ int main() {
     // Warm both paths so the first measured iteration is not paying for
     // compilation of the probe loop itself.
     for (int i = 0; i < 100'000; i++) {
-        int64_t h = handles[i % handles.size()];
+        int64_t h = handles[static_cast<size_t>(i) % handles.size()];
         sink += decodeUnchecked(h) != nullptr;
         sink +=
             mutex_reg.contains(reinterpret_cast<const void*>(static_cast<uintptr_t>(h))) ? 1 : 0;
@@ -115,61 +122,65 @@ int main() {
 
     double a = time_ns([&] {
         for (int i = 0; i < kIters; i++) {
-            sink += decodeUnchecked(handles[i % handles.size()]) != nullptr;
+            sink += decodeUnchecked(handles[static_cast<size_t>(i) % handles.size()]) != nullptr;
             sink += decodeUnchecked(stale) != nullptr;
+            doNotOptimize(sink);
         }
     });
     double b = time_ns([&] {
         for (int i = 0; i < kIters; i++) {
-            auto h = handles[i % handles.size()];
+            auto h = handles[static_cast<size_t>(i) % handles.size()];
             sink += mutex_reg.contains(reinterpret_cast<const void*>(static_cast<uintptr_t>(h)))
                         ? 1
                         : 0;
             sink += mutex_reg.contains(reinterpret_cast<const void*>(static_cast<uintptr_t>(stale)))
                         ? 1
                         : 0;
+            doNotOptimize(sink);
         }
     });
     double c = time_ns([&] {
         for (int i = 0; i < kIters; i++) {
-            auto h = handles[i % handles.size()];
+            auto h = handles[static_cast<size_t>(i) % handles.size()];
             sink +=
                 fast_reg.contains(reinterpret_cast<const void*>(static_cast<uintptr_t>(h))) ? 1 : 0;
             sink += fast_reg.contains(reinterpret_cast<const void*>(static_cast<uintptr_t>(stale)))
                         ? 1
                         : 0;
+            doNotOptimize(sink);
         }
     });
 
     std::printf("A unchecked cast  (pre-registry, unsafe)  : %6.2f ns/probe-pair\n", a);
     std::printf("B mutex + hash set (rejected alternative)  : %6.2f ns/probe-pair\n", b);
     std::printf("C production registry (lock-free table)    : %6.2f ns/probe-pair\n", c);
-    std::printf("\n  C vs B: %.1fx cheaper;  C vs A: +%.2f ns per probe\n", b / c, (c - a) / 2.0);
-    (void)b;
+    const double speedup = c != 0.0 ? b / c : 0.0;
+    std::printf("\n  C vs B: %.1fx cheaper;  C vs A: +%.2f ns per probe\n", speedup, (c - a) / 2.0);
 
     // Exactness under churn, well past the table size.
     constexpr int kObjects = 4000;
     HandleRegistry reg;
+    std::vector<int64_t> values(static_cast<size_t>(kObjects));
     std::vector<void*> objs(kObjects);
     int false_rejects = 0, false_accepts = 0, use_after_remove = 0;
     for (int round = 0; round < 3; round++) {
         for (int i = 0; i < kObjects; i++) {
-            objs[i] = new int64_t(round);
-            reg.add(objs[i]);
+            values[static_cast<size_t>(i)] = round;
+            objs[static_cast<size_t>(i)] = &values[static_cast<size_t>(i)];
+            reg.add(objs[static_cast<size_t>(i)]);
         }
         for (int i = 0; i < kObjects; i++) {
-            if (!reg.contains(objs[i])) false_rejects++;
+            if (!reg.contains(objs[static_cast<size_t>(i)])) false_rejects++;
         }
         for (int i = 0; i < 64; i++) {
             if (reg.contains(reinterpret_cast<const void*>(static_cast<uintptr_t>(0x3039 + i))))
                 false_accepts++;
         }
         for (int i = 0; i < kObjects; i++) {
-            reg.remove(objs[i]);
-            delete reinterpret_cast<int64_t*>(objs[i]);
+            reg.remove(objs[static_cast<size_t>(i)]);
         }
         for (int i = 0; i < kObjects; i++) {
-            if (reg.contains(objs[i])) use_after_remove++;
+            if (reg.contains(objs[static_cast<size_t>(i)])) use_after_remove++;
         }
     }
 
@@ -187,12 +198,12 @@ int main() {
     // it structurally impossible, and the test proves the invariant holds.
     {
         HandleRegistry dup;
-        auto* obj = new int64_t(1);
+        int64_t value = 1;
+        void* obj = &value;
         dup.add(obj);
         dup.add(obj);
         dup.remove(obj);
         check(!dup.contains(obj), "duplicate registration does not survive one remove");
-        delete reinterpret_cast<int64_t*>(obj);
     }
 
     // Saturation: tombstone sentinel never validates, full table overflows,
@@ -202,19 +213,21 @@ int main() {
         const void* tombstone = reinterpret_cast<const void*>(static_cast<uintptr_t>(1));
         check(!sat.contains(tombstone), "tombstone address never validates on empty table");
         constexpr size_t kSlots = HandleRegistry::kSlots;
+        std::vector<int64_t> fillValues(kSlots);
         std::vector<void*> fill(kSlots);
         for (size_t i = 0; i < kSlots; i++) {
-            fill[i] = new int64_t((int64_t)i);
+            fillValues[i] = static_cast<int64_t>(i);
+            fill[i] = &fillValues[i];
             sat.add(fill[i]);
         }
-        auto* extra = new int64_t(-1);
+        int64_t extraValue = -1;
+        void* extra = &extraValue;
         sat.add(extra);  // table full -> overflow path, must still validate
         check(sat.contains(extra), "overflow entry validates past full table");
         check(!sat.contains(tombstone),
               "tombstone still rejected with full table + tombstones absent");
         for (size_t i = 0; i < kSlots; i += 2) {
             sat.remove(fill[i]);
-            delete reinterpret_cast<int64_t*>(fill[i]);
             fill[i] = nullptr;
         }
         check(!sat.contains(tombstone),
@@ -226,9 +239,9 @@ int main() {
         check(live == static_cast<int>(kSlots / 2),
               "removal through chains keeps survivors visible");
         for (size_t i = 0; i < kSlots; i += 2) {
-            auto* o = new int64_t((int64_t)i);
-            sat.add(o);  // reuse tombstone slots
-            fill[i] = o;
+            fillValues[i] = static_cast<int64_t>(i);
+            fill[i] = &fillValues[i];
+            sat.add(fill[i]);  // reuse tombstone slots
         }
         int relive = 0;
         for (size_t i = 0; i < kSlots; i++) {
@@ -236,10 +249,8 @@ int main() {
         }
         check(relive == static_cast<int>(kSlots), "tombstone reuse restores full visibility");
         sat.remove(extra);
-        delete reinterpret_cast<int64_t*>(extra);
-        for (auto* o : fill) {
+        for (void* o : fill) {
             sat.remove(o);
-            delete reinterpret_cast<int64_t*>(o);
         }
         check(sat.size() == 0, "saturated registry drains to empty");
     }

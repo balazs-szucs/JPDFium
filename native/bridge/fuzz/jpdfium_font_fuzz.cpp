@@ -8,29 +8,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 
-#include "jpdfium.h"
+#include "jpdfium_fuzz_common.h"
 
 namespace {
 
 constexpr size_t kMaxInputSize = 8 * 1024 * 1024;
-
-bool g_initialized = false;
-
-void ensureInit() {
-    if (!g_initialized) {
-        jpdfium_init();
-        g_initialized = true;
-    }
-}
-
-void freeJson(char* json) {
-    if (json) jpdfium_free_string(json);
-}
-
-void freeBuffer(uint8_t* buf) {
-    if (buf) jpdfium_free_buffer(buf);
-}
 
 }  // namespace
 
@@ -43,10 +27,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     freeJson(json);
 
     const int32_t codepoints[] = {0x20, 0x41, 0x7F, 0x20AC, 0x1F600};
-    uint8_t covered[sizeof(codepoints) / sizeof(codepoints[0])] = {};
+    uint8_t covered[std::size(codepoints)] = {};
     jpdfium_font_covers_text(data, static_cast<int64_t>(size), codepoints,
-                             static_cast<int32_t>(sizeof(codepoints) / sizeof(codepoints[0])),
-                             covered);
+                             static_cast<int32_t>(std::size(codepoints)), covered);
 
     json = nullptr;
     jpdfium_text_shape(data, static_cast<int64_t>(size), "A", 12.0f, &json);
@@ -87,10 +70,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                         if (jpdfium_font_classify(fontData, fontLen, &fjson) == JPDFIUM_OK) {
                             freeJson(fjson);
                         }
-                        const uint32_t codepoints[4] = {0x41, 0x61, 0x20, 0x30};
+                        const uint32_t subsetCodepoints[4] = {0x41, 0x61, 0x20, 0x30};
                         uint8_t* sub = nullptr;
                         int64_t subLen = 0;
-                        if (jpdfium_font_subset(fontData, fontLen, codepoints, 4,
+                        if (jpdfium_font_subset(fontData, fontLen, subsetCodepoints, 4,
                                                 selector & 0x08 ? 1 : 0, &sub,
                                                 &subLen) == JPDFIUM_OK) {
                             freeBuffer(sub);

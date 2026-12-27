@@ -7,19 +7,11 @@
 #include <cstdint>
 #include <cstdlib>
 
-#include "jpdfium.h"
+#include "jpdfium_fuzz_common.h"
 
 namespace {
 
 constexpr size_t kMaxInputSize = 4 * 1024 * 1024;
-bool g_initialized = false;
-
-void ensureInit() {
-    if (!g_initialized) {
-        jpdfium_init();
-        g_initialized = true;
-    }
-}
 
 }  // namespace
 
@@ -40,12 +32,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             if (jpdfium_page_open(doc, idx, &page) != JPDFIUM_OK) continue;
             char* json = nullptr;
             if (jpdfium_text_get_chars(page, &json) == JPDFIUM_OK && json) {
-                jpdfium_free_string(json);
+                freeJson(json);
                 json = nullptr;
             }
             if (selector & 0x01) {
                 if (jpdfium_text_get_char_positions(page, &json) == JPDFIUM_OK && json) {
-                    jpdfium_free_string(json);
+                    freeJson(json);
                     json = nullptr;
                 }
             }
@@ -53,7 +45,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 uint8_t* rgba = nullptr;
                 int32_t w = 0, h = 0;
                 if (jpdfium_render_page(page, 36, &rgba, &w, &h) == JPDFIUM_OK && rgba) {
-                    jpdfium_free_buffer(rgba);
+                    freeBuffer(rgba);
                 }
             }
             jpdfium_page_close(page);
@@ -74,14 +66,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                     // finding, exactly like a crash.
                     abort();
                 }
-                jpdfium_free_buffer(out);
+                freeBuffer(out);
             }
         }
         if (selector & 0x08) {
             char* json = nullptr;
             if (jpdfium_repair_inspect(data, static_cast<int64_t>(size), &json) == JPDFIUM_OK &&
                 json) {
-                jpdfium_free_string(json);
+                freeJson(json);
             }
         }
     }
