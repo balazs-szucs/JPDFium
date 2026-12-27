@@ -34,6 +34,7 @@ jobs:
   bump:
     name: Open a documentation pull request
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     # The only job here: it needs to push the bump branch, open the pull request
     # for it, and dispatch CI against that branch, so it is granted contents,
     # pull-requests and actions write access.

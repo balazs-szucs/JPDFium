@@ -23,6 +23,7 @@ jobs:
   analyze:
     name: CodeQL Analysis
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       security-events: write   # Upload SARIF analysis results
     strategy:

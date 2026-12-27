@@ -51,6 +51,7 @@ jobs:
   # Resolve the PDFium SHA once so every matrix job builds the same commit.
   resolve-sha:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       sha:   ${{ steps.r.outputs.sha }}
       short: ${{ steps.r.outputs.short }}
@@ -158,6 +159,7 @@ jobs:
           - { platform: freebsd-x64,  runner: ubuntu-latest,     target_cpu: x64,   target_os: freebsd, mode: component }
           - { platform: freebsd-x64,  runner: ubuntu-latest,     target_cpu: x64,   target_os: freebsd, mode: static }
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -312,6 +314,7 @@ jobs:
     # requires every non-musl platform; musl is warn-only until it goes green.
     if: always() && inputs.dry-run != true && needs.resolve-sha.result == 'success' && needs.resolve-sha.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write         # create releases, push the pin-bump branch
       pull-requests: write    # open the auto-PR

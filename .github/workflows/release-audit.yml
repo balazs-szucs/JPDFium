@@ -21,6 +21,7 @@ jobs:
   audit:
     name: Audit the last five releases
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash

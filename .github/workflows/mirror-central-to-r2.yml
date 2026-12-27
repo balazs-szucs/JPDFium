@@ -29,10 +29,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   copy:
     name: Copy from Maven Central
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment: maven
     concurrency:
       group: stirling-maven
@@ -84,6 +89,7 @@ jobs:
           - { platform: windows-x64,   runner: windows-latest   }
           - { platform: windows-arm64, runner: windows-11-arm   }
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
