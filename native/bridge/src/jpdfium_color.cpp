@@ -524,18 +524,25 @@ void ConfigureWriter(QPDFWriter& writer) {
     writer.setDecodeLevel(qpdf_dl_none);
 }
 
-// PDF/X fixes the base PDF version: X-4 is PDF 1.6 and X-3 is PDF 1.3.
-// Force the header instead of only raising it, so a PDF 1.7 source does not
-// claim a version the selected standard does not allow.
-void ConfigurePdfxWriter(QPDFWriter& writer, const char* version) {
+// PDF/X fixes the base PDF version: X-1a/X-3 are PDF 1.3, X-4 is PDF 1.6 and
+// X-6 is PDF 2.0. Force the header instead of only raising it, so a PDF 1.7
+// source does not claim a version the selected standard does not allow, and
+// drop any catalog /Version override the same way qpdf forceVersion does.
+void ConfigurePdfxWriter(QPDF* qpdf, QPDFWriter& writer, const char* version) {
     ConfigureWriter(writer);
     if (!version) return;
     const std::string value(version);
-    if (value.find("PDF/X-4") != std::string::npos) {
-        writer.forcePDFVersion("1.6");
-    } else if (value.find("PDF/X-3") != std::string::npos) {
-        writer.forcePDFVersion("1.3");
+    const char* target = nullptr;
+    if (value.find("PDF/X-1") != std::string::npos || value.find("PDF/X-3") != std::string::npos) {
+        target = "1.3";
+    } else if (value.find("PDF/X-4") != std::string::npos) {
+        target = "1.6";
+    } else if (value.find("PDF/X-6") != std::string::npos) {
+        target = "2.0";
     }
+    if (!target) return;
+    if (qpdf) qpdf->getRoot().removeKey("/Version");
+    writer.forcePDFVersion(target);
 }
 
 // Builds the /OutputIntent dictionary embedding `icc` as the /DestOutputProfile.
@@ -1180,7 +1187,7 @@ std::shared_ptr<Buffer> InjectPdfx(const uint8_t* input, size_t input_len, const
     UpdateOrCreatePdfxMetadata(qpdf.get(), version, conformance);
 
     QPDFWriter writer{*qpdf};
-    ConfigurePdfxWriter(writer, version);
+    ConfigurePdfxWriter(qpdf.get(), writer, version);
     writer.setOutputMemory();
     jpdfium_qpdf_internal::WriterLock lock{-1};
     writer.write();
@@ -1546,7 +1553,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_pdfx_file(const char* in_path, const char* 
             out_path,
             [&](StagedFile& staged) {
                 QPDFWriter writer{*qpdf};
-                ConfigurePdfxWriter(writer, version);
+                ConfigurePdfxWriter(qpdf.get(), writer, version);
                 writer.setOutputFile(staged.path.c_str(), staged.file, false);
                 jpdfium_qpdf_internal::WriterLock lock{-1};
                 writer.write();

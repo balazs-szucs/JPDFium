@@ -441,6 +441,51 @@ class PdfXConverterTest {
     }
 
     @Test
+    void pdfxMetadataBootstrapForcesExactVersionAndStripsCatalogOverride() throws Exception {
+        assumeTrue(PdfOutputIntent.pdfxSupported(), "PDF/X native bootstrap unavailable");
+        byte[] source = Files.readAllBytes(resource("/pdfs/general/minimal.pdf"));
+        byte[] input;
+        try (PDDocument doc = Loader.loadPDF(source)) {
+            doc.getDocumentCatalog().setVersion("1.7");
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            doc.save(baos);
+            input = baos.toByteArray();
+        }
+        byte[] icc = PdfIccProfiles.compactCmyk();
+        PdfOutputIntent.Spec spec = PdfOutputIntent.Spec.pdfx("FOGRA39", "Coated FOGRA39");
+        Path inFile = Files.createTempFile("jpdfium-pdfx-ver-in-", ".pdf");
+        Path outFile = Files.createTempFile("jpdfium-pdfx-ver-out-", ".pdf");
+        try {
+            Files.write(inFile, input);
+            for (PdfXStandard standard : PdfXStandard.values()) {
+                byte[] bytes = PdfOutputIntent.applyPdfxMetadata(input, icc, spec,
+                        standard.gtsVersion(), standard.gtsConformance());
+                assertExactPdfVersionAndNoCatalogOverride(bytes, standard, "byte");
+                assertTrue(PdfOutputIntent.applyPdfxMetadata(inFile, outFile, icc, spec,
+                        standard.gtsVersion(), standard.gtsConformance()),
+                        standard + " file bootstrap failed");
+                assertExactPdfVersionAndNoCatalogOverride(
+                        Files.readAllBytes(outFile), standard, "file");
+            }
+        } finally {
+            Files.deleteIfExists(inFile);
+            Files.deleteIfExists(outFile);
+        }
+    }
+
+    private static void assertExactPdfVersionAndNoCatalogOverride(
+            byte[] pdf, PdfXStandard standard, String label) throws Exception {
+        String expected = "%PDF-" + standard.pdfVersion().substring(4);
+        assertTrue(new String(pdf, 0, Math.min(16, pdf.length), StandardCharsets.ISO_8859_1)
+                        .startsWith(expected),
+                standard + " " + label + " output did not force " + expected);
+        try (PDDocument pdfbox = Loader.loadPDF(pdf)) {
+            assertNull(pdfbox.getDocumentCatalog().getVersion(),
+                    standard + " " + label + " output left a catalog /Version override");
+        }
+    }
+
+    @Test
     void fileToFilePipelineStreamsThroughPdfx() throws Exception {
         assumeTrue(PdfXConverter.isSupported(), "PDF/X native pipeline unavailable");
         Path input = resource("/pdfs/general/basic-text.pdf");

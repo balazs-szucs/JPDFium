@@ -19,6 +19,8 @@ import stirling.software.jpdfium.model.PdfVersion;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.ColorBindings;
 import stirling.software.jpdfium.panama.DocBindings;
+import stirling.software.jpdfium.panama.JpdfiumLib;
+import stirling.software.jpdfium.panama.OutputTransaction;
 import stirling.software.jpdfium.panama.QpdfLib;
 
 /**
@@ -73,6 +75,7 @@ public final class PdfXConverter {
     private static PdfDocument applyMetadataToCopy(PdfDocument doc, PdfXOptions options) {
         prepare(doc, options);
         applyDocumentInfo(doc, options);
+        applyPageBoxes(doc);
         PdfXStandard standard = options.standard();
         byte[] converted = PdfOutputIntent.applyPdfxMetadata(nativePrepare(doc.saveBytes(), options),
                 options.outputIntentProfile(),
@@ -82,14 +85,16 @@ public final class PdfXConverter {
             converted = PdfFontEmbedder.embed(converted, options.fontData());
         }
         converted = embedMissingFonts(converted, options);
+        PdfVersion version = versionFor(standard);
         try (PdfDocument metadata = PdfDocument.open(converted)) {
             requireSamePageCount(doc.pageCount(), metadata.pageCount());
-            applyPageBoxes(metadata);
             requireEmbeddedFonts(metadata, options);
-            byte[] out = PdfVersionConverter.forceVersion(
-                    metadata.saveBytes(), versionFor(standard));
-            return PdfDocument.open(out);
         }
+        enforceSaveResultCap(converted.length);
+        if (!hasExactPdfVersion(converted, version)) {
+            converted = PdfVersionConverter.forceVersion(converted, version);
+        }
+        return PdfDocument.open(converted);
     }
 
     /** Apply PDF/X metadata while converting a PDF file without holding it in Java bytes. */
@@ -111,6 +116,7 @@ public final class PdfXConverter {
                 pages = source.pageCount();
                 prepare(source, options);
                 applyDocumentInfo(source, options);
+                applyPageBoxes(source);
                 source.save(staging);
             }
             nativePrepare(staging, options);
@@ -125,13 +131,16 @@ public final class PdfXConverter {
                 applyFontData(metadata, options);
             }
             embedMissingFonts(metadata, options);
+            PdfVersion version = versionFor(standard);
             try (PdfDocument document = PdfDocument.open(metadata)) {
                 requireSamePageCount(pages, document.pageCount());
-                applyPageBoxes(document);
                 requireEmbeddedFonts(document, options);
-                document.save(staging);
             }
-            if (!PdfVersionConverter.forceVersion(staging, output, versionFor(standard))) {
+            enforceSaveResultCap(Files.size(metadata));
+            if (hasExactPdfVersion(metadata, version)) {
+                OutputTransaction.publishStaged(metadata, output);
+                metadata = null;
+            } else if (!PdfVersionConverter.forceVersion(metadata, output, version)) {
                 throw new JPDFiumException("PDF/X version rewrite failed");
             }
         } finally {
@@ -363,6 +372,34 @@ public final class PdfXConverter {
         }
     }
 
+    /** True when the file starts with the exact {@code %PDF-X.Y} header. */
+    private static boolean hasExactPdfVersion(byte[] pdf, PdfVersion version) {
+        byte[] expected = ascii("%PDF-" + version);
+        if (pdf == null || pdf.length < expected.length) return false;
+        for (int i = 0; i < expected.length; i++) {
+            if (pdf[i] != expected[i]) return false;
+        }
+        return pdf.length == expected.length || isHeaderDelimiter(pdf[expected.length]);
+    }
+
+    private static boolean hasExactPdfVersion(Path pdf, PdfVersion version) throws IOException {
+        byte[] expected = ascii("%PDF-" + version);
+        byte[] header = new byte[expected.length + 1];
+        int read;
+        try (InputStream input = Files.newInputStream(pdf)) {
+            read = input.readNBytes(header, 0, header.length);
+        }
+        if (read < expected.length) return false;
+        for (int i = 0; i < expected.length; i++) {
+            if (header[i] != expected[i]) return false;
+        }
+        return read == expected.length || isHeaderDelimiter(header[expected.length]);
+    }
+
+    private static boolean isHeaderDelimiter(byte value) {
+        return value == '\n' || value == '\r' || value == ' ' || value == '\t';
+    }
+
     private static void requireEmbeddedFonts(PdfDocument document, PdfXOptions options) {
         if (options.requireEmbeddedFonts() && PdfFontAuditor.hasNonEmbeddedFonts(document)) {
             throw new JPDFiumException(
@@ -388,6 +425,7 @@ public final class PdfXConverter {
         try (PdfDocument source = PdfDocument.open(input)) {
             prepare(source, options);
             applyDocumentInfo(source, options);
+            applyPageBoxes(source);
             PdfXStandard standard = options.standard();
             byte[] converted = PdfOutputIntent.applyPdfxMetadata(nativePrepare(source.saveBytes(), options),
                     options.outputIntentProfile(),
@@ -397,13 +435,24 @@ public final class PdfXConverter {
                 converted = PdfFontEmbedder.embed(converted, options.fontData());
             }
             converted = embedMissingFonts(converted, options);
+            PdfVersion version = versionFor(standard);
             try (PdfDocument metadata = PdfDocument.open(converted)) {
                 requireSamePageCount(source.pageCount(), metadata.pageCount());
-                applyPageBoxes(metadata);
                 requireEmbeddedFonts(metadata, options);
-                return PdfVersionConverter.forceVersion(
-                        metadata.saveBytes(), versionFor(standard));
             }
+            enforceSaveResultCap(converted.length);
+            if (!hasExactPdfVersion(converted, version)) {
+                converted = PdfVersionConverter.forceVersion(converted, version);
+            }
+            return converted;
+        }
+    }
+
+    private static void enforceSaveResultCap(long size) {
+        long cap = JpdfiumLib.maxSaveResultBytes();
+        if (cap > 0 && size > cap) {
+            throw new JPDFiumException("save output " + size
+                    + " bytes exceeds limit " + cap, JpdfiumLib.ERR_TOO_LARGE);
         }
     }
 
