@@ -24,6 +24,7 @@
 #endif
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -733,21 +734,26 @@ int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, flo
 
 #include "jpdfium_qpdf_writer_lock.h"
 
-// Save an FPDF_DOCUMENT to a byte vector. Returns JPDFIUM_ERR_TOO_LARGE when the
-// output would pass kMaxInMemorySaveBytes, JPDFIUM_ERR_IO for any other failure.
-static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
+// Save an FPDF_DOCUMENT to a byte vector bounded by maxBytes. Returns
+// JPDFIUM_ERR_TOO_LARGE when the output would pass maxBytes or the hard
+// in-memory save limit, JPDFIUM_ERR_IO for any other failure.
+static int32_t save_fpdf_to_memory_limit(FPDF_DOCUMENT doc, std::vector<uint8_t>& out,
+                                         size_t maxBytes) {
     struct BufWriter : FPDF_FILEWRITE {
         std::vector<uint8_t>* buf = nullptr;
+        size_t limit = 0;
         bool overflowed = false;
         static int Write(FPDF_FILEWRITE* self, const void* data, unsigned long size) {
             auto* bw = static_cast<BufWriter*>(self);
-            if (!inMemorySaveFits(bw->buf->size(), size)) {
+            const size_t len = static_cast<size_t>(size);
+            if (!inMemorySaveFits(bw->buf->size(), len) || len > bw->limit ||
+                bw->buf->size() > bw->limit - len) {
                 bw->overflowed = true;
                 return 0;
             }
             try {
                 const auto* src = static_cast<const uint8_t*>(data);
-                bw->buf->insert(bw->buf->end(), src, src + size);
+                bw->buf->insert(bw->buf->end(), src, src + len);
                 return 1;
             } catch (...) {
                 return 0;  // never let exceptions cross the C callback
@@ -757,9 +763,16 @@ static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
     bw.version = 1;
     bw.WriteBlock = BufWriter::Write;
     bw.buf = &out;
+    bw.limit = maxBytes;
     const bool ok = FPDF_SaveAsCopy(doc, &bw, FPDF_NO_INCREMENTAL) != 0;
     if (bw.overflowed) return JPDFIUM_ERR_TOO_LARGE;
     return ok ? JPDFIUM_OK : JPDFIUM_ERR_IO;
+}
+
+// Save an FPDF_DOCUMENT to a byte vector. Returns JPDFIUM_ERR_TOO_LARGE when the
+// output would pass kMaxInMemorySaveBytes, JPDFIUM_ERR_IO for any other failure.
+static int32_t qpdf_save_fpdf(FPDF_DOCUMENT doc, std::vector<uint8_t>& out) {
+    return save_fpdf_to_memory_limit(doc, out, kMaxInMemorySaveBytes);
 }
 
 // Write a QPDF document to a byte vector.
@@ -1063,6 +1076,12 @@ static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newB
     }
 }
 
+// In-memory replacement used by the XMP redaction fast path. Shares the same
+// strong failure contract and state preservation as docwrapper_reload.
+static int32_t docwrapper_reload_memory(DocWrapper* w, const std::vector<uint8_t>& newBytes) {
+    return docwrapper_reload(w, newBytes);
+}
+
 // File-backed reload for large documents. The output temp file stays alive
 // until the document is replaced or freed.
 static int32_t docwrapper_reload_file(DocWrapper* w, const std::string& path) {
@@ -1242,6 +1261,109 @@ constexpr size_t kMaxXmpRedactBytes = 8ull * 1024 * 1024;
 // output. Bound the sum across all metadata streams, not just one packet.
 constexpr size_t kMaxXmpReplacementBytes = 64ull * 1024 * 1024;
 constexpr int kMaxXmpRedactDepth = 256;
+
+// In-memory handoff for the snapshot -> redact -> commit pipeline. Tokens use
+// a synthetic "mem://" scheme that cannot collide with a real temp file. The
+// registry mutex only guards map mutation; it is never held while PDFium,
+// QPDF or pugixml work runs.
+constexpr size_t kXmpInMemoryEntryLimit = 16ull * 1024 * 1024;
+constexpr size_t kXmpInMemoryTotalLimit = 64ull * 1024 * 1024;
+constexpr char kXmpMemPrefix[] = "mem://jpdfium-xmp-";
+
+struct XmpMemoryRegistry {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::vector<uint8_t>> entries;
+    size_t totalBytes = 0;
+    std::atomic<uint64_t> sequence{0};
+};
+
+XmpMemoryRegistry& xmpMemoryRegistry() {
+    static XmpMemoryRegistry registry;
+    return registry;
+}
+
+bool isXmpMemToken(const char* path) {
+    return path && std::strncmp(path, kXmpMemPrefix, sizeof(kXmpMemPrefix) - 1) == 0;
+}
+
+bool isXmpMemToken(const std::string& path) {
+    return isXmpMemToken(path.c_str());
+}
+
+bool storeXmpMemory(const char* tag, std::vector<uint8_t>& bytes, std::string& token) {
+    if (bytes.empty() || bytes.size() > kXmpInMemoryEntryLimit) return false;
+    XmpMemoryRegistry& registry = xmpMemoryRegistry();
+    const uint64_t id = registry.sequence.fetch_add(1, std::memory_order_relaxed);
+    std::string key = std::string(kXmpMemPrefix) + tag + "-" + std::to_string(id);
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        if (bytes.size() > kXmpInMemoryTotalLimit ||
+            registry.totalBytes > kXmpInMemoryTotalLimit - bytes.size())
+            return false;
+        registry.totalBytes += bytes.size();
+        registry.entries.emplace(key, std::move(bytes));
+    }
+    token = std::move(key);
+    return true;
+}
+
+bool takeXmpMemory(const std::string& token, std::vector<uint8_t>& out) {
+    XmpMemoryRegistry& registry = xmpMemoryRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    auto it = registry.entries.find(token);
+    if (it == registry.entries.end()) return false;
+    out = std::move(it->second);
+    registry.totalBytes -= out.size();
+    registry.entries.erase(it);
+    return true;
+}
+
+bool discardXmpMemory(const std::string& token) {
+    XmpMemoryRegistry& registry = xmpMemoryRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    auto it = registry.entries.find(token);
+    if (it == registry.entries.end()) return false;
+    registry.totalBytes -= it->second.size();
+    registry.entries.erase(it);
+    return true;
+}
+
+// File fallback for snapshots that exceed the per-entry cap or when the
+// registry has no remaining global budget.
+bool write_bytes_to_temp_pdf(const std::vector<uint8_t>& bytes, const char* tag,
+                             TempPdfFile& output) {
+    output.path = temp_pdf_path(tag);
+    if (output.path.empty()) return false;
+    std::unique_ptr<FILE, int (*)(FILE*)> file(open_temp_pdf(output.path), &std::fclose);
+    if (!file) {
+        output.path.clear();
+        return false;
+    }
+    const bool wrote =
+        bytes.empty() || std::fwrite(bytes.data(), 1, bytes.size(), file.get()) == bytes.size();
+    if (!wrote) {
+        file.reset();
+        std::error_code ec;
+        std::filesystem::remove(utf8_to_path(output.path), ec);
+        output.path.clear();
+        return false;
+    }
+    if (std::fflush(file.get()) != 0 || std::ferror(file.get()) != 0) {
+        file.reset();
+        std::error_code ec;
+        std::filesystem::remove(utf8_to_path(output.path), ec);
+        output.path.clear();
+        return false;
+    }
+    if (std::fclose(file.release()) != 0) {
+        std::error_code ec;
+        std::filesystem::remove(utf8_to_path(output.path), ec);
+        output.path.clear();
+        return false;
+    }
+    output.owns = true;
+    return true;
+}
 
 // Bound decoded metadata while qpdf streams it. getStreamData(qpdf_dl_all)
 // materializes the whole decoded packet first, so a small compressed stream
@@ -1450,7 +1572,170 @@ static bool IsInfoMetadataKey(const std::string& key) {
            key == "/Title" || key == "/Keywords";
 }
 
-static int32_t xmp_redact_file_impl(const std::string& inputPath, const char** patterns,
+// Shared QPDF/pugixml redaction core used by both the in-memory fast path and
+// the file-backed fallback. Touches no PDFium handle.
+static int32_t redact_xmp_qpdf(QPDF& pdf, const std::vector<CompiledPattern>& compiled,
+                               pcre2_match_context* matchContext, int* fields_redacted) {
+    int redacted = 0;
+    QPDFObjectHandle root = pdf.getRoot();
+
+    // Catalog and page dictionaries may each carry /Metadata; a shared
+    // stream must be rewritten once and every referencing key updated.
+    std::map<QPDFObjGen, std::vector<QPDFObjectHandle>> metadataOwners;
+    auto collectMetadata = [&](const QPDFObjectHandle& owner) {
+        // QPDFObjectHandle::isDictionary() is false for streams even though
+        // a stream carries a dictionary. Inspect the dictionary view so
+        // /Metadata on image, form, embedded-file and ICC streams is not
+        // silently skipped.
+        QPDFObjectHandle dict = owner.isStream() ? owner.getDict() : owner;
+        if (!dict.isDictionary() || !dict.hasKey("/Metadata")) return;
+        QPDFObjectHandle metadata = dict.getKey("/Metadata");
+        if (!metadata.isStream()) return;
+        if (!metadata.isIndirect()) return;
+        metadataOwners[metadata.getObjGen()].push_back(owner);
+    };
+    collectMetadata(root);
+    // The trailer is not part of getAllObjects/pages and may be the only
+    // owner of a /Metadata stream.
+    collectMetadata(pdf.getTrailer());
+    std::set<QPDFObjGen> seenForms;
+    std::function<void(QPDFObjectHandle, int)> collectFormMetadata =
+        [&](const QPDFObjectHandle& resources, int depth) {
+            if (!resources.isDictionary() || depth > 32) return;
+            QPDFObjectHandle xobjects = resources.getKey("/XObject");
+            if (!xobjects.isDictionary()) return;
+            for (const std::string& name : xobjects.getKeys()) {
+                QPDFObjectHandle form = xobjects.getKey(name);
+                if (!form.isStream() || !form.getDict().getKey("/Subtype").isNameAndEquals("/Form"))
+                    continue;
+                if (form.isIndirect() && !seenForms.insert(form.getObjGen()).second) continue;
+                collectMetadata(form);
+                collectFormMetadata(form.getDict().getKey("/Resources"), depth + 1);
+            }
+        };
+    for (const QPDFObjectHandle& page : pdf.getAllPages()) {
+        collectMetadata(page);
+        collectFormMetadata(page.getKey("/Resources"), 0);
+    }
+    // Metadata can also hang off annotations, embedded files, structure
+    // elements and other indirect objects. Walk every indirect dictionary
+    // so a crafted packet cannot bypass redaction.
+    for (const QPDFObjectHandle& object : pdf.getAllObjects()) {
+        if (object.isDictionary() || object.isStream()) collectMetadata(object);
+    }
+
+    auto ownerDict = [](const QPDFObjectHandle& owner) {
+        return owner.isStream() ? owner.getDict() : owner;
+    };
+    size_t retainedReplacements = 0;
+    for (auto& [objgen, owners] : metadataOwners) {
+        (void)objgen;
+        QPDFObjectHandle metadata = ownerDict(owners.front()).getKey("/Metadata");
+        std::string xml;
+        LimitedXmpPipeline pipeline(xml, kMaxXmpRedactBytes);
+        if (!metadata.pipeStreamData(&pipeline, nullptr, 0, qpdf_dl_all, true, false) ||
+            pipeline.overflow()) {
+            return JPDFIUM_ERR_NATIVE;
+        }
+        if (xml.empty()) continue;
+        pugi::xml_document document;
+        const pugi::xml_parse_result parsed = document.load_buffer(
+            xml.data(), xml.size(),
+            pugi::parse_default | pugi::parse_pi | pugi::parse_comments | pugi::parse_ws_pcdata,
+            pugi::encoding_auto);
+        if (!parsed) return JPDFIUM_ERR_NATIVE;
+
+        NamespaceMap namespaces;
+        const int xmp_redacted = RedactXmpNode(document, compiled, matchContext, namespaces);
+        if (xmp_redacted < 0) return JPDFIUM_ERR_NATIVE;
+        if (xmp_redacted == 0) continue;
+
+        std::ostringstream serialized;
+        document.save(serialized, "", pugi::format_raw | pugi::format_no_declaration,
+                      pugi::encoding_utf8);
+        // Rewrite the referenced stream in place. If another key (for
+        // example /PrivateXmpCopy) points at the same stream, replacing
+        // only the /Metadata keys would leave the original secret behind.
+        const std::string replacement = serialized.str();
+        if (replacement.size() > kMaxXmpReplacementBytes - retainedReplacements)
+            return JPDFIUM_ERR_NATIVE;
+        retainedReplacements += replacement.size();
+        metadata.replaceStreamData(replacement, QPDFObjectHandle::newNull(),
+                                   QPDFObjectHandle::newNull());
+        redacted += xmp_redacted;
+    }
+    QPDFObjectHandle info = pdf.getTrailer().getKey("/Info");
+    if (info.isDictionary()) {
+        if (!info.isIndirect()) info = pdf.makeIndirectObject(info);
+        for (const std::string& key : info.getKeys()) {
+            QPDFObjectHandle value = info.getKey(key);
+            if (!value.isString()) continue;
+            std::string text = value.getUTF8Value();
+            const int match = XmpPatternMatches(text, compiled, matchContext);
+            if (match < 0) return JPDFIUM_ERR_NATIVE;
+            if (match > 0) {
+                info.replaceKey(key, QPDFObjectHandle::newUnicodeString(""));
+                ++redacted;
+            }
+        }
+        pdf.getTrailer().replaceKey("/Info", info);
+    }
+    // A matched string may be indirect and referenced from other
+    // dictionaries. Blank every matching string value, not just the
+    // /Info key that happened to be visited first.
+    for (const QPDFObjectHandle& object : pdf.getAllObjects()) {
+        QPDFObjectHandle dict = object.isStream() ? object.getDict() : object;
+        if (!dict.isDictionary()) continue;
+        for (const std::string& key : dict.getKeys()) {
+            if (!IsInfoMetadataKey(key)) continue;
+            QPDFObjectHandle value = dict.getKey(key);
+            if (!value.isString()) continue;
+            const std::string text = value.getUTF8Value();
+            const int match = XmpPatternMatches(text, compiled, matchContext);
+            if (match < 0) return JPDFIUM_ERR_NATIVE;
+            if (match > 0) {
+                dict.replaceKey(key, QPDFObjectHandle::newUnicodeString(""));
+                ++redacted;
+            }
+        }
+    }
+
+    *fields_redacted = redacted;
+    return JPDFIUM_OK;
+}
+
+// Write the redacted QPDF document to either an in-memory token or a temp
+// file. In-memory output is used when the snapshot arrived in memory and the
+// result fits within the per-entry and total registry budgets.
+static int32_t xmp_write_candidate(QPDF& pdf, bool preferMemory, std::string& outputPath,
+                                   int32_t fields_redacted, int32_t* fields_redacted_out) {
+    if (preferMemory) {
+        std::vector<uint8_t> bytes = qpdf_write(pdf);
+        std::string token;
+        if (storeXmpMemory("out", bytes, token)) {
+            outputPath = std::move(token);
+            *fields_redacted_out = fields_redacted;
+            return JPDFIUM_OK;
+        }
+        TempPdfFile output;
+        if (!write_bytes_to_temp_pdf(bytes, "xmp-out", output)) return JPDFIUM_ERR_NATIVE;
+        outputPath = output.path;
+        output.keep = true;
+        *fields_redacted_out = fields_redacted;
+        return JPDFIUM_OK;
+    }
+    TempPdfFile output;
+    output.path = temp_pdf_path("xmp-out");
+    if (output.path.empty() || !qpdf_write_to_file(pdf, output.path)) return JPDFIUM_ERR_NATIVE;
+    output.owns = true;
+    outputPath = output.path;
+    output.keep = true;
+    *fields_redacted_out = fields_redacted;
+    return JPDFIUM_OK;
+}
+
+static int32_t xmp_redact_file_impl(const std::vector<uint8_t>* memoryInput,
+                                    const std::string& inputPath, const char** patterns,
                                     int32_t pattern_count, std::string& outputPath,
                                     int32_t* fields_redacted) {
     outputPath.clear();
@@ -1486,153 +1771,30 @@ static int32_t xmp_redact_file_impl(const std::string& inputPath, const char** p
             pcre2_set_depth_limit(matchContext.get(), 1'000) != 0)
             return JPDFIUM_ERR_NATIVE;
 
-        if (inputPath.empty()) return JPDFIUM_ERR_IO;
-        // Keep the input FILE owned until after QPDF is destroyed; QPDF may
+        if (!memoryInput && inputPath.empty()) return JPDFIUM_ERR_IO;
+        if (memoryInput && memoryInput->empty()) return JPDFIUM_ERR_IO;
+        // Keep any input FILE owned until after QPDF is destroyed; QPDF may
         // read lazily during teardown, and close_file=true cannot clean up if
         // FileInputSource construction fails.
-        std::unique_ptr<FILE, int (*)(FILE*)> inputFile(open_path_read(inputPath), &std::fclose);
-        if (!inputFile) return JPDFIUM_ERR_IO;
+        std::unique_ptr<FILE, int (*)(FILE*)> inputFile(nullptr, &std::fclose);
         QPDF pdf;
         pdf.setSuppressWarnings(true);
         pdf.setAttemptRecovery(true);
-        pdf.processFile("xmp-in", inputFile.get(), false);
+        if (memoryInput) {
+            pdf.processMemoryFile("xmp-in", reinterpret_cast<const char*>(memoryInput->data()),
+                                  memoryInput->size());
+        } else {
+            inputFile = decltype(inputFile)(open_path_read(inputPath), &std::fclose);
+            if (!inputFile) return JPDFIUM_ERR_IO;
+            pdf.processFile("xmp-in", inputFile.get(), false);
+        }
 
         int redacted = 0;
-        QPDFObjectHandle root = pdf.getRoot();
-
-        // Catalog and page dictionaries may each carry /Metadata; a shared
-        // stream must be rewritten once and every referencing key updated.
-        std::map<QPDFObjGen, std::vector<QPDFObjectHandle>> metadataOwners;
-        auto collectMetadata = [&](const QPDFObjectHandle& owner) {
-            // QPDFObjectHandle::isDictionary() is false for streams even though
-            // a stream carries a dictionary. Inspect the dictionary view so
-            // /Metadata on image, form, embedded-file and ICC streams is not
-            // silently skipped.
-            QPDFObjectHandle dict = owner.isStream() ? owner.getDict() : owner;
-            if (!dict.isDictionary() || !dict.hasKey("/Metadata")) return;
-            QPDFObjectHandle metadata = dict.getKey("/Metadata");
-            if (!metadata.isStream()) return;
-            if (!metadata.isIndirect()) return;
-            metadataOwners[metadata.getObjGen()].push_back(owner);
-        };
-        collectMetadata(root);
-        // The trailer is not part of getAllObjects/pages and may be the only
-        // owner of a /Metadata stream.
-        collectMetadata(pdf.getTrailer());
-        std::set<QPDFObjGen> seenForms;
-        std::function<void(QPDFObjectHandle, int)> collectFormMetadata =
-            [&](const QPDFObjectHandle& resources, int depth) {
-                if (!resources.isDictionary() || depth > 32) return;
-                QPDFObjectHandle xobjects = resources.getKey("/XObject");
-                if (!xobjects.isDictionary()) return;
-                for (const std::string& name : xobjects.getKeys()) {
-                    QPDFObjectHandle form = xobjects.getKey(name);
-                    if (!form.isStream() ||
-                        !form.getDict().getKey("/Subtype").isNameAndEquals("/Form"))
-                        continue;
-                    if (form.isIndirect() && !seenForms.insert(form.getObjGen()).second) continue;
-                    collectMetadata(form);
-                    collectFormMetadata(form.getDict().getKey("/Resources"), depth + 1);
-                }
-            };
-        for (const QPDFObjectHandle& page : pdf.getAllPages()) {
-            collectMetadata(page);
-            collectFormMetadata(page.getKey("/Resources"), 0);
-        }
-        // Metadata can also hang off annotations, embedded files, structure
-        // elements and other indirect objects. Walk every indirect dictionary
-        // so a crafted packet cannot bypass redaction.
-        for (const QPDFObjectHandle& object : pdf.getAllObjects()) {
-            if (object.isDictionary() || object.isStream()) collectMetadata(object);
-        }
-
-        auto ownerDict = [](const QPDFObjectHandle& owner) {
-            return owner.isStream() ? owner.getDict() : owner;
-        };
-        size_t retainedReplacements = 0;
-        for (auto& [objgen, owners] : metadataOwners) {
-            (void)objgen;
-            QPDFObjectHandle metadata = ownerDict(owners.front()).getKey("/Metadata");
-            std::string xml;
-            LimitedXmpPipeline pipeline(xml, kMaxXmpRedactBytes);
-            if (!metadata.pipeStreamData(&pipeline, nullptr, 0, qpdf_dl_all, true, false) ||
-                pipeline.overflow()) {
-                return JPDFIUM_ERR_NATIVE;
-            }
-            if (xml.empty()) continue;
-            pugi::xml_document document;
-            const pugi::xml_parse_result parsed = document.load_buffer(
-                xml.data(), xml.size(),
-                pugi::parse_default | pugi::parse_pi | pugi::parse_comments | pugi::parse_ws_pcdata,
-                pugi::encoding_auto);
-            if (!parsed) return JPDFIUM_ERR_NATIVE;
-
-            NamespaceMap namespaces;
-            const int xmp_redacted =
-                RedactXmpNode(document, compiled, matchContext.get(), namespaces);
-            if (xmp_redacted < 0) return JPDFIUM_ERR_NATIVE;
-            if (xmp_redacted == 0) continue;
-
-            std::ostringstream serialized;
-            document.save(serialized, "", pugi::format_raw | pugi::format_no_declaration,
-                          pugi::encoding_utf8);
-            // Rewrite the referenced stream in place. If another key (for
-            // example /PrivateXmpCopy) points at the same stream, replacing
-            // only the /Metadata keys would leave the original secret behind.
-            const std::string replacement = serialized.str();
-            if (replacement.size() > kMaxXmpReplacementBytes - retainedReplacements)
-                return JPDFIUM_ERR_NATIVE;
-            retainedReplacements += replacement.size();
-            metadata.replaceStreamData(replacement, QPDFObjectHandle::newNull(),
-                                       QPDFObjectHandle::newNull());
-            redacted += xmp_redacted;
-        }
-        QPDFObjectHandle info = pdf.getTrailer().getKey("/Info");
-        if (info.isDictionary()) {
-            if (!info.isIndirect()) info = pdf.makeIndirectObject(info);
-            for (const std::string& key : info.getKeys()) {
-                QPDFObjectHandle value = info.getKey(key);
-                if (!value.isString()) continue;
-                std::string text = value.getUTF8Value();
-                const int match = XmpPatternMatches(text, compiled, matchContext.get());
-                if (match < 0) return JPDFIUM_ERR_NATIVE;
-                if (match > 0) {
-                    info.replaceKey(key, QPDFObjectHandle::newUnicodeString(""));
-                    ++redacted;
-                }
-            }
-            pdf.getTrailer().replaceKey("/Info", info);
-        }
-        // A matched string may be indirect and referenced from other
-        // dictionaries. Blank every matching string value, not just the
-        // /Info key that happened to be visited first.
-        for (const QPDFObjectHandle& object : pdf.getAllObjects()) {
-            QPDFObjectHandle dict = object.isStream() ? object.getDict() : object;
-            if (!dict.isDictionary()) continue;
-            for (const std::string& key : dict.getKeys()) {
-                if (!IsInfoMetadataKey(key)) continue;
-                QPDFObjectHandle value = dict.getKey(key);
-                if (!value.isString()) continue;
-                const std::string text = value.getUTF8Value();
-                const int match = XmpPatternMatches(text, compiled, matchContext.get());
-                if (match < 0) return JPDFIUM_ERR_NATIVE;
-                if (match > 0) {
-                    dict.replaceKey(key, QPDFObjectHandle::newUnicodeString(""));
-                    ++redacted;
-                }
-            }
-        }
-
+        const int32_t redact_rc = redact_xmp_qpdf(pdf, compiled, matchContext.get(), &redacted);
+        if (redact_rc != JPDFIUM_OK) return redact_rc;
         if (redacted == 0) return JPDFIUM_OK;
-
-        TempPdfFile output;
-        output.path = temp_pdf_path("xmp-out");
-        if (output.path.empty() || !qpdf_write_to_file(pdf, output.path)) return JPDFIUM_ERR_NATIVE;
-        output.owns = true;
-        outputPath = output.path;
-        output.keep = true;
-        *fields_redacted = redacted;
-        return JPDFIUM_OK;
+        return xmp_write_candidate(pdf, memoryInput != nullptr, outputPath, redacted,
+                                   fields_redacted);
     } catch (QPDFExc const& e) {
         return e.getErrorCode() == qpdf_e_password ? JPDFIUM_ERR_PASSWORD : JPDFIUM_ERR_NATIVE;
     } catch (...) {
@@ -1649,11 +1811,33 @@ int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char** path, int64_t* mutation_
     try {
         DocWrapper* w = decodeDoc(doc);
         if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+
+        // Fast path: serialize into a bounded in-memory buffer and hand QPDF a
+        // synthetic "mem://" token instead of a temp file. Large documents or
+        // an exhausted registry budget spill to the file-backed path.
+        std::vector<uint8_t> bytes;
+        const int32_t saved =
+            save_fpdf_to_memory_limit(w->core->doc, bytes, kXmpInMemoryEntryLimit);
         TempPdfFile snapshot;
-        snapshot.path = temp_pdf_path("xmp-in");
-        if (snapshot.path.empty() || !save_fpdf_to_file(w->core->doc, snapshot.path))
-            return JPDFIUM_ERR_IO;
-        snapshot.owns = true;
+        if (saved == JPDFIUM_OK && !bytes.empty()) {
+            std::string token;
+            if (storeXmpMemory("in", bytes, token)) {
+                *mutation_revision = w->core->metadataRevision;
+                *path = strdup(token.c_str());
+                if (!*path) {
+                    discardXmpMemory(token);
+                    return JPDFIUM_ERR_ALLOC;
+                }
+                return JPDFIUM_OK;
+            }
+            if (!write_bytes_to_temp_pdf(bytes, "xmp-in", snapshot)) return JPDFIUM_ERR_IO;
+        } else {
+            if (saved != JPDFIUM_OK && saved != JPDFIUM_ERR_TOO_LARGE) return JPDFIUM_ERR_IO;
+            snapshot.path = temp_pdf_path("xmp-in");
+            if (snapshot.path.empty() || !save_fpdf_to_file(w->core->doc, snapshot.path))
+                return JPDFIUM_ERR_IO;
+            snapshot.owns = true;
+        }
         *mutation_revision = w->core->metadataRevision;
         *path = strdup(snapshot.path.c_str());
         if (!*path) return JPDFIUM_ERR_ALLOC;
@@ -1669,16 +1853,32 @@ int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char** path, int64_t* mutation_
 // owned by the caller and must be freed with jpdfium_free_string.
 int32_t jpdfium_xmp_redact_file(const char* inputPath, const char** patterns, int32_t pattern_count,
                                 char** outputPath, int32_t* fields_redacted) {
+    const std::string input = inputPath ? inputPath : "";
+    const bool memoryInputToken = isXmpMemToken(input);
+    std::vector<uint8_t> memoryInput;
+    bool haveMemoryInput = false;
+    // Consume the snapshot token before any validation so a rejected call
+    // cannot leave the entry behind in the process-local registry.
+    if (memoryInputToken) haveMemoryInput = takeXmpMemory(input, memoryInput);
+
+    if (fields_redacted) *fields_redacted = 0;
     if (!outputPath || !fields_redacted) return JPDFIUM_ERR_INVALID;
     *outputPath = nullptr;
+    if (memoryInputToken && !haveMemoryInput) return JPDFIUM_ERR_IO;
+
     std::string candidate;
-    const int32_t rc = xmp_redact_file_impl(inputPath ? inputPath : "", patterns, pattern_count,
-                                            candidate, fields_redacted);
+    const int32_t rc = xmp_redact_file_impl(memoryInputToken ? &memoryInput : nullptr,
+                                            memoryInputToken ? std::string() : input, patterns,
+                                            pattern_count, candidate, fields_redacted);
     if (rc != JPDFIUM_OK || candidate.empty()) return rc;
     *outputPath = strdup(candidate.c_str());
     if (!*outputPath) {
-        std::error_code ec;
-        std::filesystem::remove(utf8_to_path(candidate), ec);
+        if (isXmpMemToken(candidate)) {
+            discardXmpMemory(candidate);
+        } else {
+            std::error_code ec;
+            std::filesystem::remove(utf8_to_path(candidate), ec);
+        }
         return JPDFIUM_ERR_ALLOC;
     }
     return JPDFIUM_OK;
@@ -1689,21 +1889,37 @@ int32_t jpdfium_xmp_redact_commit(int64_t doc, const char* outputPath, int64_t m
                                   int32_t* fields_redacted) {
     if (!outputPath || !fields_redacted) return JPDFIUM_ERR_INVALID;
     try {
+        const std::string output = outputPath;
+        const bool memoryOutput = isXmpMemToken(output);
+        std::vector<uint8_t> memoryBytes;
+        bool haveMemoryBytes = false;
+        // Always consume the candidate token first, including on revision
+        // mismatch or invalid document handles, so it can never leak.
+        if (memoryOutput) haveMemoryBytes = takeXmpMemory(output, memoryBytes);
+
         DocWrapper* w = decodeDoc(doc);
         if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
         if (w->core->metadataRevision != mutation_revision) {
-            std::error_code ec;
-            std::filesystem::remove(utf8_to_path(outputPath), ec);
+            if (!memoryOutput) {
+                std::error_code ec;
+                std::filesystem::remove(utf8_to_path(output), ec);
+            }
             return JPDFIUM_ERR_CONTENT_MUTATED;
         }
-        const int32_t reload = docwrapper_reload_file(w, outputPath);
-        if (reload != JPDFIUM_OK) {
-            std::error_code ec;
-            std::filesystem::remove(utf8_to_path(outputPath), ec);
-            return reload;
+        if (memoryOutput) {
+            if (!haveMemoryBytes || memoryBytes.empty()) return JPDFIUM_ERR_IO;
+            const int32_t reload = docwrapper_reload_memory(w, memoryBytes);
+            if (reload != JPDFIUM_OK) return reload;
+        } else {
+            const int32_t reload = docwrapper_reload_file(w, output);
+            if (reload != JPDFIUM_OK) {
+                std::error_code ec;
+                std::filesystem::remove(utf8_to_path(output), ec);
+                return reload;
+            }
+            // docwrapper_reload_file transfers ownership of outputPath to the
+            // document. Do not unlink it here; DocCore removes it on retirement.
         }
-        // docwrapper_reload_file transfers ownership of outputPath to the
-        // document. Do not unlink it here; DocCore removes it on retirement.
         ++w->core->metadataRevision;
         // A metadata-only redaction still appends a recoverable revision when
         // saved incrementally, so treat it as content redaction for save gating.
@@ -1724,8 +1940,10 @@ int32_t jpdfium_xmp_redact_patterns(int64_t doc, const char** patterns, int32_t 
     if (rc != JPDFIUM_OK) return rc;
     char* candidate = nullptr;
     rc = jpdfium_xmp_redact_file(snapshot, patterns, pattern_count, &candidate, fields_redacted);
-    std::error_code ec;
-    std::filesystem::remove(utf8_to_path(snapshot), ec);
+    if (!isXmpMemToken(snapshot)) {
+        std::error_code ec;
+        std::filesystem::remove(utf8_to_path(snapshot), ec);
+    }
     jpdfium_free_string(snapshot);
     if (rc != JPDFIUM_OK) return rc;
     if (!candidate) return JPDFIUM_OK;

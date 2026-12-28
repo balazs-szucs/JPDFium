@@ -97,21 +97,37 @@ public final class XmpLib {
                     committed = true;
                     return countSeg.get(JAVA_INT, 0);
                 } finally {
-                    JpdfiumH.jpdfium_free_string(candidate);
                     if (!committed) {
-                        try {
-                            Files.deleteIfExists(Path.of(candidatePath));
-                        } catch (IOException | RuntimeException ignored) {
-                            // Native commit also removes a rejected candidate.
+                        if (candidatePath.startsWith("mem://")) {
+                            // Native rejected commit consumes and discards the
+                            // in-memory candidate so it cannot leak.
+                            try {
+                                PdfiumRuntime.execute(() -> {
+                                    JpdfiumH.jpdfium_xmp_redact_commit(
+                                            doc, candidate, revision ^ 1L, countSeg);
+                                    return null;
+                                });
+                            } catch (RuntimeException ignored) {
+                                // Best-effort discard of an in-memory candidate.
+                            }
+                        } else {
+                            try {
+                                Files.deleteIfExists(Path.of(candidatePath));
+                            } catch (IOException | RuntimeException ignored) {
+                                // Native commit also removes a rejected candidate.
+                            }
                         }
                     }
+                    JpdfiumH.jpdfium_free_string(candidate);
                 }
             } finally {
                 JpdfiumH.jpdfium_free_string(snapshot);
-                try {
-                    Files.deleteIfExists(Path.of(snapshotPath));
-                } catch (IOException | RuntimeException ignored) {
-                    // Best-effort cleanup of the native snapshot.
+                if (!snapshotPath.startsWith("mem://")) {
+                    try {
+                        Files.deleteIfExists(Path.of(snapshotPath));
+                    } catch (IOException | RuntimeException ignored) {
+                        // Best-effort cleanup of the native snapshot.
+                    }
                 }
             }
         }
