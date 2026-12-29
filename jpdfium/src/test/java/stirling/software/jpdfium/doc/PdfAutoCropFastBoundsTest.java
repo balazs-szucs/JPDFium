@@ -223,7 +223,7 @@ class PdfAutoCropFastBoundsTest {
     }
 
     @Test
-    void parsedPdfWithNonPrintingLinkAndWhitespaceTextHitsFastPath() throws Throwable {
+    void parsedPdfWithNonPrintingLinkHitsFastPathAndDegenerateType3Bails() throws Throwable {
         assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
         byte[] pdf;
         try (PDDocument pd = new PDDocument()) {
@@ -234,11 +234,6 @@ class PdfAutoCropFastBoundsTest {
             page.getAnnotations().add(link);
             pd.addPage(page);
             try (PDPageContentStream cs = new PDPageContentStream(pd, page)) {
-                cs.beginText();
-                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12f);
-                cs.newLineAtOffset(100f, 700f);
-                cs.showText("   ");
-                cs.endText();
                 cs.beginText();
                 cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12f);
                 cs.newLineAtOffset(100f, 650f);
@@ -261,10 +256,23 @@ class PdfAutoCropFastBoundsTest {
                     page.rawHandle(), objCount, page.size().width(), page.size().height(),
                     0.98f, 0f, scratch);
             assertFalse(fast.bailed,
-                    "parsed PDF with no active clip and whitespace text should hit fast path");
+                    "parsed PDF with empty clip path and non-printing link should hit fast path");
             assertNotNull(fast.bounds);
             assertTrue(fast.bounds.x() >= 95f && fast.bounds.x() <= 105f);
             assertTrue(fast.bounds.y() >= 645f && fast.bounds.y() <= 655f);
+        }
+
+        // Type3 font with /FontBBox [0 0 0 0] reports zero-height text bounds yet renders visible
+        // ink: tryDetectObjectBounds must bail to raster instead of returning null (false blank).
+        byte[] type3Pdf;
+        try (InputStream in = PdfAutoCropFastBoundsTest.class.getResourceAsStream(
+                "/pdfs/general/type3-object-streams.pdf")) {
+            assertNotNull(in, "missing type3-object-streams.pdf");
+            type3Pdf = in.readAllBytes();
+        }
+        try (PdfDocument doc = PdfDocument.open(type3Pdf)) {
+            Rect bounds = PdfAutoCrop.detectContentBoundsBitmap(doc, 0, 72, 0.98f, 0f);
+            assertNotNull(bounds, "Type3 page must not return false blank");
         }
     }
 

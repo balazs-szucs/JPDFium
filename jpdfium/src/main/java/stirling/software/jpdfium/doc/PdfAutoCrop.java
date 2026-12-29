@@ -395,9 +395,8 @@ public final class PdfAutoCrop {
                 float r = bRight.get(ValueLayout.JAVA_FLOAT, 0);
                 float t = bTop.get(ValueLayout.JAVA_FLOAT, 0);
                 if (!(l < r) || !(b < t)) {
-                    // Empty/whitespace text runs have zero-area glyph bounds and paint no pixels;
-                    // degenerate paths (e.g. a stroked hairline) are safer rasterized.
-                    if (type == 1) continue;
+                    // Degenerate bounds (e.g. a stroked line or a Type3 font with empty /FontBBox)
+                    // can still paint visible pixels and must be rasterized.
                     return ObjectBoundsResult.bail();
                 }
                 MemorySegment clip = (MemorySegment) PageEditBindings.FPDFPageObj_GetClipPath
