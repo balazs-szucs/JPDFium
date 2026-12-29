@@ -3,7 +3,6 @@ package stirling.software.jpdfium.doc;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Optional;
@@ -13,7 +12,6 @@ import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.exception.JPDFiumException;
 import stirling.software.jpdfium.model.Rect;
 import stirling.software.jpdfium.panama.AnnotationBindings;
-import stirling.software.jpdfium.panama.JpdfiumLib;
 import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.RenderBindings;
@@ -40,8 +38,6 @@ import stirling.software.jpdfium.transform.PdfPageBoxes;
  */
 public final class PdfAutoCrop {
 
-    private static final int PACKED_HEADER_BYTES = 8;
-    private static final int PACKED_RECORD_BYTES = 32;
     private static final ValueLayout.OfInt PIXEL_LAYOUT =
             ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
@@ -67,69 +63,19 @@ public final class PdfAutoCrop {
      * @return the bounding box with margin, or null if page has no text
      */
     public static Rect detectContentBoundsText(PdfDocument doc, int pageIndex, float margin) {
-        return detectContentBoundsText(doc, pageIndex, margin, null);
+        try (TextScratch scratch = new TextScratch()) {
+            return detectContentBoundsText(doc, pageIndex, margin, scratch);
+        }
     }
 
     static Rect detectContentBoundsText(PdfDocument doc, int pageIndex, float margin,
-                                        Arena sharedArena) {
+                                        TextScratch scratch) {
         try (PdfPage page = doc.page(pageIndex)) {
-            if (NativeRuntime.isFull()) {
-                byte[] packed = null;
-                try {
-                    packed = JpdfiumLib.textGetCharsPacked(page.nativeHandle());
-                } catch (JPDFiumException e) {
-                    if (e.nativeCode() != JpdfiumLib.ERR_TOO_LARGE) {
-                        throw e;
-                    }
-                }
-                if (packed != null && packed.length >= PACKED_HEADER_BYTES) {
-                    ByteBuffer buf = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
-                    int count = buf.getInt(0);
-                    int fontCount = buf.getInt(4);
-                    long recordsEnd = PACKED_HEADER_BYTES + (long) count * PACKED_RECORD_BYTES;
-                    if (count >= 0 && fontCount >= 0 && recordsEnd <= packed.length) {
-                        return parsePackedBounds(buf, count, margin);
-                    }
-                }
-            }
-            return detectContentBoundsTextSlow(page, margin, sharedArena);
+            return scanPageTextBounds(page, margin, scratch);
         }
     }
 
-    private static Rect parsePackedBounds(ByteBuffer buf, int count, float margin) {
-        if (count == 0) return null;
-
-        float minLeft = Float.MAX_VALUE;
-        float minBottom = Float.MAX_VALUE;
-        float maxRight = -Float.MAX_VALUE;
-        float maxTop = -Float.MAX_VALUE;
-        boolean foundAny = false;
-        for (int c = 0; c < count; c++) {
-            int off = PACKED_HEADER_BYTES + c * PACKED_RECORD_BYTES;
-            float l = buf.getFloat(off + 8);
-            float b = buf.getFloat(off + 12);
-            float w = buf.getFloat(off + 16);
-            float h = buf.getFloat(off + 20);
-            float r = l + w;
-            float t2 = b + h;
-            if (Float.compare(l, r) == 0 && Float.compare(b, t2) == 0) continue;
-
-            if (l < minLeft) minLeft = l;
-            if (r > maxRight) maxRight = r;
-            if (b < minBottom) minBottom = b;
-            if (t2 > maxTop) maxTop = t2;
-            foundAny = true;
-        }
-        if (!foundAny) return null;
-
-        minLeft = Math.max(0, minLeft - margin);
-        minBottom = Math.max(0, minBottom - margin);
-        maxRight += margin;
-        maxTop += margin;
-        return new Rect(minLeft, minBottom, maxRight - minLeft, maxTop - minBottom);
-    }
-
-    private static Rect detectContentBoundsTextSlow(PdfPage page, float margin, Arena sharedArena) {
+    private static Rect scanPageTextBounds(PdfPage page, float margin, TextScratch scratch) {
         MemorySegment rawPage = page.rawHandle();
         MemorySegment textPage;
         try {
@@ -148,12 +94,7 @@ public final class PdfAutoCrop {
             }
             if (charCount <= 0) return null;
 
-            if (sharedArena != null) {
-                return scanCharBoxes(textPage, charCount, margin, sharedArena);
-            }
-            try (Arena arena = Arena.ofConfined()) {
-                return scanCharBoxes(textPage, charCount, margin, arena);
-            }
+            return scanCharBoxes(textPage, charCount, margin, scratch);
         } finally {
             try {
                 TextPageBindings.FPDFText_ClosePage.invokeExact(textPage);
@@ -164,17 +105,17 @@ public final class PdfAutoCrop {
     }
 
     private static Rect scanCharBoxes(MemorySegment textPage, int charCount, float margin,
-                                      Arena arena) {
+                                      TextScratch scratch) {
         float minLeft = Float.MAX_VALUE;
         float minBottom = Float.MAX_VALUE;
         float maxRight = -Float.MAX_VALUE;
         float maxTop = -Float.MAX_VALUE;
         boolean foundAny = false;
 
-        MemorySegment left = arena.allocate(ValueLayout.JAVA_DOUBLE);
-        MemorySegment right = arena.allocate(ValueLayout.JAVA_DOUBLE);
-        MemorySegment bottom = arena.allocate(ValueLayout.JAVA_DOUBLE);
-        MemorySegment top = arena.allocate(ValueLayout.JAVA_DOUBLE);
+        MemorySegment left = scratch.left;
+        MemorySegment right = scratch.right;
+        MemorySegment bottom = scratch.bottom;
+        MemorySegment top = scratch.top;
 
         for (int i = 0; i < charCount; i++) {
             int ok;
@@ -624,9 +565,9 @@ public final class PdfAutoCrop {
                     }
                 }
             } else {
-                try (Arena arena = Arena.ofConfined()) {
+                try (TextScratch scratch = new TextScratch()) {
                     for (int i = 0; i < count; i++) {
-                        Rect bounds = detectContentBoundsText(doc, i, margin, arena);
+                        Rect bounds = detectContentBoundsText(doc, i, margin, scratch);
                         if (bounds != null) {
                             float l = bounds.x();
                             float b = bounds.y();
@@ -671,9 +612,9 @@ public final class PdfAutoCrop {
                 }
             }
         } else {
-            try (Arena arena = Arena.ofConfined()) {
+            try (TextScratch scratch = new TextScratch()) {
                 for (int i = 0; i < count; i++) {
-                    Rect bounds = detectContentBoundsText(doc, i, margin, arena);
+                    Rect bounds = detectContentBoundsText(doc, i, margin, scratch);
                     if (bounds != null) {
                         try (PdfPage page = doc.page(i)) {
                             PdfPageBoxes.setCropBox(page.rawHandle(), bounds);
@@ -697,6 +638,28 @@ public final class PdfAutoCrop {
 
         static ObjectBoundsResult bail() {
             return new ObjectBoundsResult(true, null);
+        }
+    }
+
+    @SuppressWarnings("MustBeClosedChecker") // arena field is closed by close()
+    static final class TextScratch implements AutoCloseable {
+        final Arena arena;
+        final MemorySegment left;
+        final MemorySegment right;
+        final MemorySegment bottom;
+        final MemorySegment top;
+
+        TextScratch() {
+            arena = Arena.ofConfined();
+            left = arena.allocate(ValueLayout.JAVA_DOUBLE);
+            right = arena.allocate(ValueLayout.JAVA_DOUBLE);
+            bottom = arena.allocate(ValueLayout.JAVA_DOUBLE);
+            top = arena.allocate(ValueLayout.JAVA_DOUBLE);
+        }
+
+        @Override
+        public void close() {
+            arena.close();
         }
     }
 

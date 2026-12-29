@@ -13,6 +13,7 @@ import stirling.software.jpdfium.panama.NativeRuntime;
 import stirling.software.jpdfium.panama.TextPageBindings;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -203,6 +204,32 @@ class PdfAutoCropFastBoundsTest {
         try (PdfDocument doc = PdfDocument.open(pdf)) {
             int cropped = PdfAutoCrop.cropAll(doc, 0f, false, true);
             assertEquals(3, cropped);
+        }
+    }
+
+    @Test
+    void textBoundsPreservesUnmappedType3Glyphs() throws Throwable {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        String[] resources = {
+            "/pdfs/general/incremental-xref-update.pdf",
+            "/pdfs/general/type3-object-streams.pdf"
+        };
+        for (String resource : resources) {
+            byte[] pdf;
+            try (InputStream in = PdfAutoCropFastBoundsTest.class.getResourceAsStream(resource)) {
+                assertNotNull(in, "missing resource " + resource);
+                pdf = in.readAllBytes();
+            }
+            try (PdfDocument doc = PdfDocument.open(pdf)) {
+                Rect expected = legacyTextBounds(doc, 0, 0f);
+                Rect actual = PdfAutoCrop.detectContentBoundsText(doc, 0, 0f);
+                assertNotNull(expected, resource);
+                assertNotNull(actual, resource);
+                assertEquals(expected.x(), actual.x(), 0.01f, "x " + resource);
+                assertEquals(expected.y(), actual.y(), 0.01f, "y " + resource);
+                assertEquals(expected.width(), actual.width(), 0.01f, "width " + resource);
+                assertEquals(expected.height(), actual.height(), 0.01f, "height " + resource);
+            }
         }
     }
 
