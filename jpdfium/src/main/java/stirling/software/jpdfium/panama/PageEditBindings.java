@@ -159,6 +159,10 @@ public final class PageEditBindings {
     public static final MethodHandle FPDFPageObj_GetBounds = downcall("FPDFPageObj_GetBounds",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
 
+    /** Get the clip path of a page object, or NULL when it has no clip path. */
+    public static final MethodHandle FPDFPageObj_GetClipPath = downcallOptional(
+            "FPDFPageObj_GetClipPath", FunctionDescriptor.of(ADDRESS, ADDRESS));
+
     public static final MethodHandle FPDFPageObj_SetFillColor = downcall("FPDFPageObj_SetFillColor",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
 

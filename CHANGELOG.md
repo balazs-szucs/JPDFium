@@ -130,6 +130,11 @@ publishing workflows, not library releases, so they are not listed here.
 
 ### Changed
 
+- `PdfAutoCrop` now reads packed character boxes in one native call for text
+  bounds detection, short-circuits blank and unclipped opaque text/vector pages
+  via `FPDFPageObj_GetBounds` without rasterization, reuses scratch bitmaps and
+  row buffers across `cropAll`, and skips white rows via `Arrays.mismatch`.
+
 - `IccCmykTransform` caches up to 4 validated 33x33x33 RGB-to-CMYK lookup
   tables by profile SHA-256 and byte equality (about 576 KB maximum), keeping
   LUT generation local and thread-safe. `PdfFontEmbedder.embedMissing` and
