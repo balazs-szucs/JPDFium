@@ -204,8 +204,8 @@ public final class PdfAutoCrop {
             float pageWidth = page.size().width();
             float pageHeight = page.size().height();
 
-            if (annotCount == 0 && objCount > 0
-                    && whiteThreshold > 0f && whiteThreshold <= 1f) {
+            if (objCount > 0 && whiteThreshold > 0f && whiteThreshold <= 1f
+                    && (annotCount == 0 || !hasPrintingAnnotations(rawPage, annotCount))) {
                 ObjectBoundsResult fast = tryDetectObjectBounds(
                         rawPage, objCount, pageWidth, pageHeight,
                         whiteThreshold, margin, scratch);
@@ -297,11 +297,12 @@ public final class PdfAutoCrop {
             }
             Optional<Rect> effectiveBox = PdfPageBoxes.getCropBox(rawPage)
                     .or(() -> PdfPageBoxes.getMediaBox(rawPage));
+            float originX = 0f;
+            float originY = 0f;
             if (effectiveBox.isPresent()) {
                 Rect box = effectiveBox.get();
-                if (box.x() != 0f || box.y() != 0f) {
-                    return ObjectBoundsResult.bail();
-                }
+                originX = Math.min(box.x(), box.x() + box.width());
+                originY = Math.min(box.y(), box.y() + box.height());
             }
 
             MemorySegment bLeft = scratch.bLeft;
@@ -332,11 +333,6 @@ public final class PdfAutoCrop {
                     return ObjectBoundsResult.bail();
                 }
                 if ((int) PageEditBindings.FPDFPageObj_HasTransparency.invokeExact(obj) != 0) {
-                    return ObjectBoundsResult.bail();
-                }
-                MemorySegment clip = (MemorySegment) PageEditBindings.FPDFPageObj_GetClipPath
-                        .invokeExact(obj);
-                if (clip != null && !clip.equals(MemorySegment.NULL)) {
                     return ObjectBoundsResult.bail();
                 }
 
@@ -399,9 +395,20 @@ public final class PdfAutoCrop {
                 float r = bRight.get(ValueLayout.JAVA_FLOAT, 0);
                 float t = bTop.get(ValueLayout.JAVA_FLOAT, 0);
                 if (!(l < r) || !(b < t)) {
-                    // Degenerate bounds (e.g. a stroked line) are safer rasterized.
+                    // Empty/whitespace text runs have zero-area glyph bounds and paint no pixels;
+                    // degenerate paths (e.g. a stroked hairline) are safer rasterized.
+                    if (type == 1) continue;
                     return ObjectBoundsResult.bail();
                 }
+                MemorySegment clip = (MemorySegment) PageEditBindings.FPDFPageObj_GetClipPath
+                        .invokeExact(obj);
+                if (!clipIsNoOpOrContains(clip, l, b, r, t, scratch)) {
+                    return ObjectBoundsResult.bail();
+                }
+                l -= originX;
+                r -= originX;
+                b -= originY;
+                t -= originY;
                 if (l < 0f) l = 0f;
                 if (b < 0f) b = 0f;
                 if (r > pageWidth) r = pageWidth;
@@ -427,6 +434,93 @@ public final class PdfAutoCrop {
             NativeRuntime.rethrowFatal(t);
             return ObjectBoundsResult.bail();
         }
+    }
+
+    private static final int FPDF_ANNOT_LINK = AnnotationType.LINK.code();
+    private static final int FPDF_ANNOT_FLAG_PRINT = 1 << 2;
+    private static final int FPDF_SEGMENT_LINETO = 0;
+    private static final int FPDF_SEGMENT_MOVETO = 2;
+
+    static boolean hasPrintingAnnotations(MemorySegment rawPage, int annotCount) {
+        if (AnnotationBindings.FPDFAnnot_GetSubtype == null
+                || AnnotationBindings.FPDFAnnot_GetFlags == null) {
+            return true;
+        }
+        try {
+            for (int i = 0; i < annotCount; i++) {
+                MemorySegment annot = (MemorySegment) AnnotationBindings.FPDFPage_GetAnnot
+                        .invokeExact(rawPage, i);
+                if (annot == null || annot.equals(MemorySegment.NULL)) return true;
+                try {
+                    int subtype = (int) AnnotationBindings.FPDFAnnot_GetSubtype.invokeExact(annot);
+                    if (subtype != FPDF_ANNOT_LINK) return true;
+                    int flags = (int) AnnotationBindings.FPDFAnnot_GetFlags.invokeExact(annot);
+                    if ((flags & FPDF_ANNOT_FLAG_PRINT) != 0) return true;
+                } finally {
+                    AnnotationBindings.FPDFPage_CloseAnnot.invokeExact(annot);
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            NativeRuntime.rethrowFatal(t);
+            return true;
+        }
+    }
+
+    static boolean clipIsNoOpOrContains(MemorySegment clip, float l, float b, float r, float t,
+                                        BitmapScratch scratch) throws Throwable {
+        if (clip == null || clip.equals(MemorySegment.NULL)) return true;
+        if (PageEditBindings.FPDFClipPath_CountPaths == null) return false;
+        int pathCount = (int) PageEditBindings.FPDFClipPath_CountPaths.invokeExact(clip);
+        // PDFium returns -1 when m_ClipPath has no reference (no clip path on the object).
+        // 0 means a non-empty clip path with zero vector paths (i.e. a text clip path) -> bail.
+        if (pathCount < 0) return true;
+        if (pathCount == 0 || pathCount > 8
+                || PageEditBindings.FPDFClipPath_CountPathSegments == null
+                || PageEditBindings.FPDFClipPath_GetPathSegment == null
+                || PageEditBindings.FPDFPathSegment_GetPoint == null
+                || PageEditBindings.FPDFPathSegment_GetType == null) {
+            return false;
+        }
+        float[] xs = scratch.clipXs;
+        float[] ys = scratch.clipYs;
+        MemorySegment px = scratch.px;
+        MemorySegment py = scratch.py;
+        for (int p = 0; p < pathCount; p++) {
+            int segCount = (int) PageEditBindings.FPDFClipPath_CountPathSegments
+                    .invokeExact(clip, p);
+            if (segCount < 4 || segCount > 5) return false;
+            float minX = Float.MAX_VALUE;
+            float minY = Float.MAX_VALUE;
+            float maxX = -Float.MAX_VALUE;
+            float maxY = -Float.MAX_VALUE;
+            for (int s = 0; s < segCount; s++) {
+                MemorySegment seg = (MemorySegment) PageEditBindings.FPDFClipPath_GetPathSegment
+                        .invokeExact(clip, p, s);
+                if (seg == null || seg.equals(MemorySegment.NULL)) return false;
+                int segType = (int) PageEditBindings.FPDFPathSegment_GetType.invokeExact(seg);
+                if (segType != FPDF_SEGMENT_LINETO && segType != FPDF_SEGMENT_MOVETO) return false;
+                if ((int) PageEditBindings.FPDFPathSegment_GetPoint.invokeExact(seg, px, py) == 0) {
+                    return false;
+                }
+                float x = px.get(ValueLayout.JAVA_FLOAT, 0);
+                float y = py.get(ValueLayout.JAVA_FLOAT, 0);
+                xs[s] = x;
+                ys[s] = y;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+            for (int s = 0; s < segCount; s++) {
+                if ((xs[s] != minX && xs[s] != maxX) || (ys[s] != minY && ys[s] != maxY)) {
+                    return false;
+                }
+                if (s > 0 && xs[s] != xs[s - 1] && ys[s] != ys[s - 1]) return false;
+            }
+            if (l < minX || b < minY || r > maxX || t > maxY) return false;
+        }
+        return true;
     }
 
     static int[] findContentBounds(MemorySegment buffer, int bmpW, int bmpH, int stride,
@@ -676,6 +770,10 @@ public final class PdfAutoCrop {
         final MemorySegment cA;
         final MemorySegment fillModePtr;
         final MemorySegment strokePtr;
+        final MemorySegment px;
+        final MemorySegment py;
+        final float[] clipXs = new float[5];
+        final float[] clipYs = new float[5];
         MemorySegment bitmap = MemorySegment.NULL;
         int bmpW;
         int bmpH;
@@ -695,6 +793,8 @@ public final class PdfAutoCrop {
             cA = arena.allocate(ValueLayout.JAVA_INT);
             fillModePtr = arena.allocate(ValueLayout.JAVA_INT);
             strokePtr = arena.allocate(ValueLayout.JAVA_INT);
+            px = arena.allocate(ValueLayout.JAVA_FLOAT);
+            py = arena.allocate(ValueLayout.JAVA_FLOAT);
         }
 
         MemorySegment ensureBitmap(int width, int height) {

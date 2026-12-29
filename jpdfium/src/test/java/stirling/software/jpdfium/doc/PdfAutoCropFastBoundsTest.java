@@ -4,12 +4,17 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.junit.jupiter.api.Test;
 import stirling.software.jpdfium.PdfDocument;
 import stirling.software.jpdfium.PdfPage;
 import stirling.software.jpdfium.crop.CropTestPdfGenerator;
 import stirling.software.jpdfium.model.Rect;
+import stirling.software.jpdfium.panama.AnnotationBindings;
 import stirling.software.jpdfium.panama.NativeRuntime;
+import stirling.software.jpdfium.panama.PageEditBindings;
 import stirling.software.jpdfium.panama.TextPageBindings;
 
 import java.io.ByteArrayOutputStream;
@@ -23,8 +28,10 @@ import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -183,13 +190,102 @@ class PdfAutoCropFastBoundsTest {
     }
 
     @Test
-    void clippedPathFallsBackToBitmap() throws Exception {
+    void clippedPathFallsBackWhenClippingAndFastPathsWhenContaining() throws Throwable {
         assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
-        byte[] pdf = clippedRectPdf();
-        try (PdfDocument doc = PdfDocument.open(pdf)) {
+        // Clip rect [50, 50, 150, 150] fully contains object [80, 80, 130, 130] -> fast path hits.
+        byte[] containedPdf = clippedRectPdf(50f, 50f, 100f, 100f, 80f, 80f, 50f, 50f);
+        try (PdfDocument doc = PdfDocument.open(containedPdf);
+             PdfPage page = doc.page(0);
+             PdfAutoCrop.BitmapScratch scratch = new PdfAutoCrop.BitmapScratch()) {
+            int objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(page.rawHandle());
+            PdfAutoCrop.ObjectBoundsResult fast = PdfAutoCrop.tryDetectObjectBounds(
+                    page.rawHandle(), objCount, page.size().width(), page.size().height(),
+                    0.98f, 0f, scratch);
+            assertFalse(fast.bailed, "containing rectangular clip should hit fast path");
+            assertNotNull(fast.bounds);
+            assertRectNear(new Rect(80f, 80f, 50f, 50f), fast.bounds, 1.5f);
+        }
+
+        // Clip rect [90, 90, 120, 120] actively clips object [80, 80, 130, 130] -> must bail to raster.
+        byte[] activeClipPdf = clippedRectPdf(90f, 90f, 30f, 30f, 80f, 80f, 50f, 50f);
+        try (PdfDocument doc = PdfDocument.open(activeClipPdf);
+             PdfPage page = doc.page(0);
+             PdfAutoCrop.BitmapScratch scratch = new PdfAutoCrop.BitmapScratch()) {
+            int objCount = (int) PageEditBindings.FPDFPage_CountObjects.invokeExact(page.rawHandle());
+            PdfAutoCrop.ObjectBoundsResult fast = PdfAutoCrop.tryDetectObjectBounds(
+                    page.rawHandle(), objCount, page.size().width(), page.size().height(),
+                    0.98f, 0f, scratch);
+            assertTrue(fast.bailed, "active clip intersecting object must bail to bitmap");
             Rect bounds = PdfAutoCrop.detectContentBoundsBitmap(doc, 0, 72, 0.98f, 0f);
             assertNotNull(bounds);
-            assertRectNear(new Rect(80f, 80f, 50f, 50f), bounds, 2f);
+            assertRectNear(new Rect(90f, 90f, 30f, 30f), bounds, 2f);
+        }
+    }
+
+    @Test
+    void parsedPdfWithNonPrintingLinkAndWhitespaceTextHitsFastPath() throws Throwable {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        byte[] pdf;
+        try (PDDocument pd = new PDDocument()) {
+            PDPage page = new PDPage(new PDRectangle(612, 792));
+            PDAnnotationLink link = new PDAnnotationLink();
+            link.setRectangle(new PDRectangle(70f, 680f, 120f, 20f));
+            link.setPrinted(false);
+            page.getAnnotations().add(link);
+            pd.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(pd, page)) {
+                cs.beginText();
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12f);
+                cs.newLineAtOffset(100f, 700f);
+                cs.showText("   ");
+                cs.endText();
+                cs.beginText();
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12f);
+                cs.newLineAtOffset(100f, 650f);
+                cs.showText("Hello AutoCrop");
+                cs.endText();
+            }
+            pdf = save(pd);
+        }
+        try (PdfDocument doc = PdfDocument.open(pdf);
+             PdfPage page = doc.page(0);
+             PdfAutoCrop.BitmapScratch scratch = new PdfAutoCrop.BitmapScratch()) {
+            int annotCount = (int) AnnotationBindings.FPDFPage_GetAnnotCount
+                    .invokeExact(page.rawHandle());
+            assertEquals(1, annotCount);
+            assertFalse(PdfAutoCrop.hasPrintingAnnotations(page.rawHandle(), annotCount),
+                    "non-printing link annotation should not force rasterization");
+            int objCount = (int) PageEditBindings.FPDFPage_CountObjects
+                    .invokeExact(page.rawHandle());
+            PdfAutoCrop.ObjectBoundsResult fast = PdfAutoCrop.tryDetectObjectBounds(
+                    page.rawHandle(), objCount, page.size().width(), page.size().height(),
+                    0.98f, 0f, scratch);
+            assertFalse(fast.bailed,
+                    "parsed PDF with no active clip and whitespace text should hit fast path");
+            assertNotNull(fast.bounds);
+            assertTrue(fast.bounds.x() >= 95f && fast.bounds.x() <= 105f);
+            assertTrue(fast.bounds.y() >= 645f && fast.bounds.y() <= 655f);
+        }
+    }
+
+    @Test
+    void invertedMediaBoxNormalizesOriginForObjectBounds() throws Throwable {
+        assumeTrue(NativeRuntime.isFull(), "needs real PDFium native library");
+        byte[] pdf;
+        try (PDDocument pd = new PDDocument()) {
+            PDPage page = new PDPage(new PDRectangle(0f, 792f, 612f, -792f));
+            pd.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(pd, page)) {
+                cs.setNonStrokingColor(0f, 0f, 0f);
+                cs.addRect(100f, 200f, 120f, 60f);
+                cs.fill();
+            }
+            pdf = save(pd);
+        }
+        try (PdfDocument doc = PdfDocument.open(pdf)) {
+            Rect bounds = PdfAutoCrop.detectContentBoundsBitmap(doc, 0, 72, 0.98f, 0f);
+            assertNotNull(bounds, "inverted MediaBox must not return false blank");
+            assertRectNear(new Rect(100f, 200f, 120f, 60f), bounds, 2f);
         }
     }
 
@@ -355,16 +451,17 @@ class PdfAutoCropFastBoundsTest {
         }
     }
 
-    private static byte[] clippedRectPdf() throws Exception {
+    private static byte[] clippedRectPdf(float cx, float cy, float cw, float ch,
+                                         float rx, float ry, float rw, float rh) throws Exception {
         try (PDDocument doc = new PDDocument()) {
             PDPage page = new PDPage(new PDRectangle(612, 792));
             doc.addPage(page);
             try (PDPageContentStream cs = new PDPageContentStream(doc, page)) {
                 cs.saveGraphicsState();
-                cs.addRect(50f, 50f, 100f, 100f);
+                cs.addRect(cx, cy, cw, ch);
                 cs.clip();
                 cs.setNonStrokingColor(0f, 0f, 0f);
-                cs.addRect(80f, 80f, 50f, 50f);
+                cs.addRect(rx, ry, rw, rh);
                 cs.fill();
                 cs.restoreGraphicsState();
             }

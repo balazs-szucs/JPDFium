@@ -163,6 +163,27 @@ public final class PageEditBindings {
     public static final MethodHandle FPDFPageObj_GetClipPath = downcallOptional(
             "FPDFPageObj_GetClipPath", FunctionDescriptor.of(ADDRESS, ADDRESS));
 
+    /** Number of paths inside a clip path, or -1 when the object has no clip path reference. */
+    public static final MethodHandle FPDFClipPath_CountPaths = downcallOptional(
+            "FPDFClipPath_CountPaths", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
+    /** Number of segments in one path of a clip path. */
+    public static final MethodHandle FPDFClipPath_CountPathSegments = downcallOptional(
+            "FPDFClipPath_CountPathSegments", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+    /** Segment handle at (pathIndex, segmentIndex) inside a clip path. */
+    public static final MethodHandle FPDFClipPath_GetPathSegment = downcallOptional(
+            "FPDFClipPath_GetPathSegment",
+            FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
+
+    /** Get the (x, y) coordinates of a path segment. */
+    public static final MethodHandle FPDFPathSegment_GetPoint = downcallOptional(
+            "FPDFPathSegment_GetPoint", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+
+    /** Get the type of a path segment (0=LINETO, 1=BEZIERTO, 2=MOVETO). */
+    public static final MethodHandle FPDFPathSegment_GetType = downcallOptional(
+            "FPDFPathSegment_GetType", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+
     public static final MethodHandle FPDFPageObj_SetFillColor = downcall("FPDFPageObj_SetFillColor",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
 
