@@ -6,11 +6,13 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
 
 #include "jpdfium.h"
+#include "jpdfium_json.h"
 
 #ifdef JPDFIUM_HAS_OPENJPEG
 
@@ -68,18 +70,7 @@ static void opj_warn_cb(const char*, void*) {}
 static void opj_info_cb(const char*, void*) {}
 
 static std::string json_escape_opj(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        if (c == '"' || c == '\\') out += '\\';
-        if (c == '\n') {
-            out += "\\n";
-            continue;
-        }
-        if (c == '\r') continue;
-        out += c;
-    }
-    return out;
+    return jpdfium_json::escape(s);
 }
 
 // Try to decode with a specific codec type
@@ -136,6 +127,7 @@ JPDFIUM_EXPORT int32_t jpdfium_validate_jpx_stream(const uint8_t* jpxData, int64
                                                    char** resultJson) {
     try {
         if (!jpxData || jpxLen <= 0 || !resultJson) return JPDFIUM_ERR_INVALID;
+        *resultJson = nullptr;
 
         ErrorCtx errCtx;
         size_t len = static_cast<size_t>(jpxLen);
@@ -159,9 +151,17 @@ JPDFIUM_EXPORT int32_t jpdfium_validate_jpx_stream(const uint8_t* jpxData, int64
             return -1;
         }
 
-        int w = static_cast<int>(image->x1 - image->x0);
-        int h = static_cast<int>(image->y1 - image->y0);
-        int comps = static_cast<int>(image->numcomps);
+        const int64_t w64 = static_cast<int64_t>(image->x1) - image->x0;
+        const int64_t h64 = static_cast<int64_t>(image->y1) - image->y0;
+        const int64_t comps64 = static_cast<int64_t>(image->numcomps);
+        if (w64 < 0 || h64 < 0 || comps64 < 0 || w64 > std::numeric_limits<int32_t>::max() ||
+            h64 > std::numeric_limits<int32_t>::max() ||
+            comps64 > std::numeric_limits<int32_t>::max()) {
+            return -1;
+        }
+        int w = static_cast<int>(w64);
+        int h = static_cast<int>(h64);
+        int comps = static_cast<int>(comps64);
 
         const char* status = (errCtx.count > 0) ? "partial" : "valid";
         int rc = (errCtx.count > 0) ? 1 : 0;
@@ -186,6 +186,11 @@ JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t* jpxData, int64_t jpxLen
     try {
         if (!jpxData || jpxLen <= 0 || !rawPixels || !rawLen || !width || !height || !components)
             return JPDFIUM_ERR_INVALID;
+        *rawPixels = nullptr;
+        *rawLen = 0;
+        *width = 0;
+        *height = 0;
+        *components = 0;
 
         ErrorCtx errCtx;
         size_t len = static_cast<size_t>(jpxLen);
@@ -198,43 +203,66 @@ JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t* jpxData, int64_t jpxLen
 
         if (!image) return JPDFIUM_ERR_INVALID;
 
-        *width = static_cast<int32_t>(image->x1 - image->x0);
-        *height = static_cast<int32_t>(image->y1 - image->y0);
-        *components = static_cast<int32_t>(image->numcomps);
-        if (*width <= 0 || *height <= 0 || *components <= 0) {
+        const int64_t width64 = static_cast<int64_t>(image->x1) - image->x0;
+        const int64_t height64 = static_cast<int64_t>(image->y1) - image->y0;
+        const int64_t components64 = static_cast<int64_t>(image->numcomps);
+        if (width64 <= 0 || height64 <= 0 || components64 <= 0 ||
+            width64 > std::numeric_limits<int32_t>::max() ||
+            height64 > std::numeric_limits<int32_t>::max() ||
+            components64 > std::numeric_limits<int32_t>::max() || !image->comps) {
             opj_image_destroy(image);
             return JPDFIUM_ERR_INVALID;
         }
 
-        // Overflow-checked allocation: width * height * components must fit in
-        // both the pixel loop index arithmetic (int) and the malloc size_t.
-        uint64_t pixelCount = static_cast<uint64_t>(*width) * static_cast<uint64_t>(*height) *
-                              static_cast<uint64_t>(*components);
-        if (pixelCount > SIZE_MAX || pixelCount > static_cast<uint64_t>(INT32_MAX)) {
+        const uint64_t w = static_cast<uint64_t>(width64);
+        const uint64_t h = static_cast<uint64_t>(height64);
+        const uint64_t cCount = static_cast<uint64_t>(components64);
+        if (w > static_cast<uint64_t>(INT32_MAX) / h) {
             opj_image_destroy(image);
             return JPDFIUM_ERR_INVALID;
         }
-        *rawPixels = static_cast<uint8_t*>(malloc(static_cast<size_t>(pixelCount)));
-        if (!*rawPixels) {
+        const uint64_t pixels = w * h;
+        if (pixels > static_cast<uint64_t>(INT32_MAX) / cCount) {
+            opj_image_destroy(image);
+            return JPDFIUM_ERR_INVALID;
+        }
+        const uint64_t byteCount = pixels * cCount;
+        for (uint64_t c = 0; c < cCount; ++c) {
+            const opj_image_comp_t& comp = image->comps[c];
+            if (!comp.data || comp.w <= 0 || comp.h <= 0) {
+                opj_image_destroy(image);
+                return JPDFIUM_ERR_INVALID;
+            }
+        }
+
+        uint8_t* out = static_cast<uint8_t*>(malloc(static_cast<size_t>(byteCount)));
+        if (!out) {
             opj_image_destroy(image);
             return JPDFIUM_ERR_NATIVE;
         }
 
-        // Interleave component planes into contiguous pixel buffer
-        for (int y = 0; y < *height; y++) {
-            for (int x = 0; x < *width; x++) {
-                for (int c = 0; c < *components; c++) {
-                    int val = image->comps[c].data[y * (*width) + x];
-                    // Clamp to 8-bit
+        // Interleave component planes into a contiguous pixel buffer. Component
+        // planes may be subsampled independently, so index each plane using its
+        // own dimensions rather than assuming width x height.
+        for (uint64_t y = 0; y < h; ++y) {
+            for (uint64_t x = 0; x < w; ++x) {
+                for (uint64_t c = 0; c < cCount; ++c) {
+                    const opj_image_comp_t& comp = image->comps[c];
+                    const uint64_t sx = x * static_cast<uint64_t>(comp.w) / w;
+                    const uint64_t sy = y * static_cast<uint64_t>(comp.h) / h;
+                    int val = comp.data[sy * static_cast<uint64_t>(comp.w) + sx];
                     if (val < 0) val = 0;
                     if (val > 255) val = 255;
-                    (*rawPixels)[(y * (*width) + x) * (*components) + c] =
-                        static_cast<uint8_t>(val);
+                    out[(y * w + x) * cCount + c] = static_cast<uint8_t>(val);
                 }
             }
         }
 
-        *rawLen = static_cast<int64_t>(pixelCount);
+        *width = static_cast<int32_t>(width64);
+        *height = static_cast<int32_t>(height64);
+        *components = static_cast<int32_t>(components64);
+        *rawPixels = out;
+        *rawLen = static_cast<int64_t>(byteCount);
         opj_image_destroy(image);
         return JPDFIUM_OK;
 

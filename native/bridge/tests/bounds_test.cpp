@@ -53,12 +53,29 @@ void testPageGeometry() {
                   "page geometry width/height validation");
         }
     }
-    const float margins[] = {-INFINITY, -1.0f, 0.0f, 36.0f, INFINITY, NAN};
+    const float margins[] = {-INFINITY, -1.0f, 0.0f, 36.0f, 306.0f, 1000.0f, INFINITY, NAN};
     for (float margin : margins) {
-        const bool valid = std::isfinite(margin) && margin >= 0;
+        const bool valid = std::isfinite(margin) && margin >= 0.0f &&
+                           static_cast<double>(612.0f) - 2.0 * static_cast<double>(margin) > 0.0 &&
+                           static_cast<double>(792.0f) - 2.0 * static_cast<double>(margin) > 0.0;
         CHECK(jpdfium_bounds::pageGeometryValid(612.0f, 792.0f, margin) == valid,
               "page geometry margin validation");
     }
+}
+
+void testRectFinite() {
+    const float maxValue = std::numeric_limits<float>::max();
+    CHECK(jpdfium_bounds::rectFinite(0, 0, 10, 10, true), "ordinary positive rect valid");
+    CHECK(!jpdfium_bounds::rectFinite(0, 0, 0, 10, true), "zero width rejected when positive");
+    CHECK(jpdfium_bounds::rectFinite(0, 0, 0, 10, false), "zero width allowed when optional");
+    CHECK(!jpdfium_bounds::rectFinite(0, 0, -1, 10, true), "negative size rejected");
+    CHECK(!jpdfium_bounds::rectFinite(NAN, 0, 10, 10, false), "NaN x rejected");
+    CHECK(!jpdfium_bounds::rectFinite(0, INFINITY, 10, 10, false), "infinite y rejected");
+    CHECK(!jpdfium_bounds::rectFinite(maxValue, 0, maxValue, 10, false), "sum overflow rejected");
+    CHECK(!jpdfium_bounds::rectFinite(0, -maxValue, 10, -maxValue, false),
+          "negative sum overflow rejected");
+    CHECK(jpdfium_bounds::finiteFloat(1.5), "ordinary double in float range");
+    CHECK(!jpdfium_bounds::finiteFloat(1e300), "huge double outside float range");
 }
 
 void testRawImageGeometry() {
@@ -259,6 +276,7 @@ void testExtentReserve() {
 int main() {
     testReadLe32();
     testPageGeometry();
+    testRectFinite();
     testRawImageGeometry();
     testFramePayloadFits();
     testBrotliCapacity();

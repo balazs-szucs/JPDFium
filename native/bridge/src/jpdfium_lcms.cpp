@@ -6,10 +6,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <string>
 
 #include "jpdfium.h"
+#include "jpdfium_json.h"
 
 #ifdef JPDFIUM_HAS_LCMS2
 
@@ -18,27 +20,16 @@
 // Suppress lcms2 stderr noise
 static void lcms_error_handler(cmsContext, cmsUInt32Number, const char*) {}
 
-static std::string json_escape_lcms(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        if (c == '"' || c == '\\') out += '\\';
-        if (c == '\n') {
-            out += "\\n";
-            continue;
-        }
-        if (c == '\r') continue;
-        out += c;
-    }
-    return out;
-}
-
 extern "C" {
 
 JPDFIUM_EXPORT int32_t jpdfium_validate_icc_profile(const uint8_t* profileData, int64_t profileLen,
                                                     int32_t expectedComponents, char** resultJson) {
     try {
         if (!profileData || profileLen <= 0 || !resultJson) return JPDFIUM_ERR_INVALID;
+        if (profileLen > static_cast<int64_t>(std::numeric_limits<cmsUInt32Number>::max())) {
+            return JPDFIUM_ERR_INVALID;
+        }
+        *resultJson = nullptr;
 
         cmsSetLogErrorHandler(lcms_error_handler);
 
@@ -114,7 +105,7 @@ JPDFIUM_EXPORT int32_t jpdfium_validate_icc_profile(const uint8_t* profileData, 
         os << "\"colorspace\":\"" << csName << "\",";
         os << "\"components\":" << actualComponents << ",";
         os << "\"expected_components\":" << expectedComponents << ",";
-        os << "\"description\":\"" << json_escape_lcms(desc) << "\"}";
+        os << "\"description\":\"" << jpdfium_json::escape(desc) << "\"}";
 
         // Report the allocation failure instead of handing back a null pointer
         // with a success-looking status.
@@ -135,6 +126,8 @@ JPDFIUM_EXPORT int32_t jpdfium_generate_replacement_icc(int32_t numComponents,
                                                         int64_t* profileLen) {
     try {
         if (!profileOutput || !profileLen) return JPDFIUM_ERR_INVALID;
+        *profileOutput = nullptr;
+        *profileLen = 0;
 
         cmsSetLogErrorHandler(lcms_error_handler);
         cmsHPROFILE hProfile = nullptr;

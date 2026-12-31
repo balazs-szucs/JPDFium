@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_bounds.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
@@ -423,10 +424,7 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
                               int32_t remove_content) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) ||
-        w <= 0.0f || h <= 0.0f) {
-        return JPDFIUM_ERR_INVALID;
-    }
+    if (!jpdfium_bounds::rectFinite(x, y, w, h, true)) return JPDFIUM_ERR_INVALID;
     if (remove_content == 0) {
         // Doctrine: visual-only "cover" redaction is banned in the public
         // API. Content must be verified-gone, never painted over.
@@ -1193,6 +1191,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
                                 float padding, int32_t wholeWord, int32_t useRegex,
                                 int32_t remove_content, int32_t caseSensitive,
                                 int32_t* matchCount) noexcept {
+    if (!std::isfinite(padding) || padding < 0.0f) return JPDFIUM_ERR_INVALID;
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
     if (remove_content == 0) {
@@ -1430,8 +1429,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, float h, uint32_t argb,
                                     int32_t* annot_index) noexcept {
     PageWrapper* pw = decodePage(page);
-    if (!pw || !pw->page || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) ||
-        !std::isfinite(h)) {
+    if (!pw || !pw->page || !jpdfium_bounds::rectFinite(x, y, w, h, false)) {
         return JPDFIUM_ERR_INVALID;
     }
 
@@ -1576,6 +1574,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
                                   float padding, int32_t wholeWord, int32_t useRegex,
                                   int32_t caseSensitive, uint32_t argb,
                                   int32_t* matchCount) noexcept {
+    if (!std::isfinite(padding) || padding < 0.0f) return JPDFIUM_ERR_INVALID;
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
     if (!words || wordCount <= 0) {
@@ -1879,6 +1878,8 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
 // which drops orphaned revisions) instead.
 int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) noexcept {
     if (!data || !len) return JPDFIUM_ERR_INVALID;
+    *data = nullptr;
+    *len = 0;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     // A redaction that stopped half-way is not savable at all (see

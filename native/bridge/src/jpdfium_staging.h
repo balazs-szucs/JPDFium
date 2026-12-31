@@ -23,6 +23,36 @@
 
 namespace jpdfium_staging {
 
+// True when two path strings resolve to the same existing file (symlinks,
+// relative segments, hard links) or the same normalized absolute path when a
+// destination does not exist yet. Used to refuse in-place writes that would
+// truncate a source another library still reads lazily.
+inline bool SameFilePath(const char* a, const char* b) noexcept {
+    if (!a || !b) return false;
+    if (std::strcmp(a, b) == 0) return true;
+    try {
+        std::error_code ec;
+        if (std::filesystem::exists(a, ec) && !ec) {
+            ec.clear();
+            if (std::filesystem::exists(b, ec) && !ec) {
+                ec.clear();
+                if (std::filesystem::equivalent(a, b, ec) && !ec) return true;
+            }
+        }
+        ec.clear();
+        const std::filesystem::path pa =
+            std::filesystem::absolute(std::filesystem::path(a), ec).lexically_normal();
+        if (ec) return false;
+        ec.clear();
+        const std::filesystem::path pb =
+            std::filesystem::absolute(std::filesystem::path(b), ec).lexically_normal();
+        if (ec) return false;
+        return pa == pb;
+    } catch (...) {
+        return false;
+    }
+}
+
 inline std::filesystem::path NativePath(const std::string& utf8) {
     return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }

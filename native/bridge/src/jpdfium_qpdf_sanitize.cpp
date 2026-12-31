@@ -36,6 +36,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include "jpdfium_qpdf_writer_lock.h"
+#include "jpdfium_staging.h"
 
 namespace {
 
@@ -159,6 +160,7 @@ QpdfResult sanitize(std::span<const uint8_t> input, int32_t flags) {
 // Factored so memory and file paths cannot drift in which flags they honour.
 static int sanitizeFile(const char* in_path, const char* out_path, int32_t flags) {
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
+    if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         auto qpdf = QPDF::create();
         qpdf->processFile(in_path);

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,11 +51,59 @@ static char* putJsonUint(char* cur, char* end, unsigned value) {
 }
 
 static char* putJsonDouble(char* cur, char* end, double value) {
+    if (!std::isfinite(value)) {
+        if (cur < end) *cur++ = '0';
+        return cur;
+    }
     // Precision 6 general format matches the previous "%g" output.
     auto result = std::to_chars(cur, end, value, std::chars_format::general, 6);
     if (result.ec == std::errc()) return result.ptr;
     int n = std::snprintf(cur, static_cast<size_t>(end - cur), "%g", value);
     return n > 0 ? cur + n : cur;
+}
+
+static char* putJsonEscaped(char* cur, char* end, const char* value) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(value); *p; ++p) {
+        const unsigned char c = *p;
+        if (c == '"' || c == '\\') {
+            if (end - cur < 2) return cur;
+            *cur++ = '\\';
+            *cur++ = static_cast<char>(c);
+        } else if (c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') {
+            if (end - cur < 2) return cur;
+            *cur++ = '\\';
+            switch (c) {
+                case '\b':
+                    *cur++ = 'b';
+                    break;
+                case '\f':
+                    *cur++ = 'f';
+                    break;
+                case '\n':
+                    *cur++ = 'n';
+                    break;
+                case '\r':
+                    *cur++ = 'r';
+                    break;
+                default:
+                    *cur++ = 't';
+                    break;
+            }
+        } else if (c < 0x20) {
+            if (end - cur < 6) return cur;
+            *cur++ = '\\';
+            *cur++ = 'u';
+            *cur++ = '0';
+            *cur++ = '0';
+            *cur++ = kHex[(c >> 4) & 0x0F];
+            *cur++ = kHex[c & 0x0F];
+        } else {
+            if (cur >= end) return cur;
+            *cur++ = static_cast<char>(c);
+        }
+    }
+    return cur;
 }
 
 // UTF-8 -> UTF-16LE for FPDFText_FindStart (PDFium expects UTF-16LE, not wchar_t).
@@ -242,9 +291,9 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             FPDFText_GetFontInfo(tp.get(), i, fontbuf, sizeof(fontbuf), nullptr);
             float size = static_cast<float>(FPDFText_GetFontSize(tp.get(), i));
 
-            // Worst case is about 660 bytes: 510 of escaped font name plus
-            // keys and numbers.
-            char tmp[768];
+            // Worst case is about 1660 bytes: 255 font-name bytes each escaped
+            // to six bytes (\u00XX) plus keys and numbers.
+            char tmp[2048];
             char* cur = tmp;
             char* const tmpEnd = tmp + sizeof(tmp);
             if (!first) out.push_back(',');
@@ -262,10 +311,7 @@ int32_t jpdfium_text_get_chars(int64_t page, char** json) {
             cur = putJsonLit(cur, ",\"h\":");
             cur = putJsonDouble(cur, tmpEnd, t - b);
             cur = putJsonLit(cur, ",\"font\":\"");
-            for (const char* c = fontbuf; *c; ++c) {
-                if (*c == '"' || *c == '\\') *cur++ = '\\';
-                *cur++ = *c;
-            }
+            cur = putJsonEscaped(cur, tmpEnd, fontbuf);
             cur = putJsonLit(cur, "\",\"size\":");
             cur = putJsonDouble(cur, tmpEnd, static_cast<double>(size));
             *cur++ = '}';

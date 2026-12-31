@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_bounds.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
@@ -326,9 +327,15 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
                                        float margin) noexcept {
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) ||
-        w <= 0.0f || h <= 0.0f || !std::isfinite(margin) || margin < 0.0f)
+    if (!jpdfium_bounds::rectFinite(x, y, w, h, true) || !std::isfinite(margin) || margin < 0.0f ||
+        !jpdfium_bounds::finiteFloat(static_cast<double>(x) - static_cast<double>(margin)) ||
+        !jpdfium_bounds::finiteFloat(static_cast<double>(y) - static_cast<double>(margin)) ||
+        !jpdfium_bounds::finiteFloat(static_cast<double>(x) + static_cast<double>(w) +
+                                     static_cast<double>(margin)) ||
+        !jpdfium_bounds::finiteFloat(static_cast<double>(y) + static_cast<double>(h) +
+                                     static_cast<double>(margin))) {
         return JPDFIUM_ERR_INVALID;
+    }
     if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
 
     try {

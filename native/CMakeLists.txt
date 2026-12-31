@@ -1069,6 +1069,24 @@ if(JPDFIUM_BUILD_TESTS)
     endif()
     add_test(NAME rust_abi_test COMMAND rust_abi_test)
 
+    # Valid-path contracts for JSON escaping, ICU text processing, geometry
+    # validation, and qpdf file alias safety. Requires the real bridge and
+    # its linked ICU/qpdf/PDFium dependencies.
+    if(JPDFIUM_USE_PDFIUM)
+        add_executable(native_contract_test bridge/tests/native_contract_test.cpp)
+        target_include_directories(native_contract_test PRIVATE bridge/include)
+        target_compile_definitions(native_contract_test PRIVATE
+            JPDFIUM_TEST_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../jpdfium/src/test/resources/fonts/DejaVuSerif.ttf")
+        if(MSVC)
+            target_compile_options(native_contract_test PRIVATE /W4 /WX)
+        else()
+            target_compile_options(native_contract_test PRIVATE
+                -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        target_link_libraries(native_contract_test PRIVATE jpdfium)
+        add_test(NAME native_contract_test COMMAND native_contract_test)
+    endif()
+
     # qpdf-backed ToUnicode CMap parser tests: supplementary destinations and
     # explicit cap/unsupported results. Needs the system qpdf linked by the
     # real bridge; stub builds have no qpdf and skip this target.
@@ -1117,8 +1135,12 @@ if(JPDFIUM_BUILD_TESTS)
         endif()
     endif()
     if(NOT _jpdfium_test_env STREQUAL "")
-        set_tests_properties(native_smoke handle_safety native_api_safety_test rust_abi_test
-            PROPERTIES ENVIRONMENT "${_jpdfium_test_env}")
+        set(_jpdfium_env_tests native_smoke handle_safety native_api_safety_test rust_abi_test)
+        if(JPDFIUM_USE_PDFIUM)
+            list(APPEND _jpdfium_env_tests native_contract_test)
+        endif()
+        set_tests_properties(${_jpdfium_env_tests} PROPERTIES
+            ENVIRONMENT "${_jpdfium_test_env}")
     endif()
     # handle_safety reads a real PDF fixture by relative path, and CTest runs
     # from the build directory, so the path must be anchored at the repo root.

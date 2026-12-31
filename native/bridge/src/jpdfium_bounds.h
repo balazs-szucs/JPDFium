@@ -24,8 +24,32 @@ inline bool finiteNonNegative(double value) noexcept {
 }
 
 inline bool pageGeometryValid(float width, float height, float margin) noexcept {
-    return std::isfinite(width) && std::isfinite(height) && std::isfinite(margin) && width > 0 &&
-           height > 0 && margin >= 0;
+    if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(margin) || width <= 0 ||
+        height <= 0 || margin < 0) {
+        return false;
+    }
+    // The drawable area must remain positive. Computing in double first avoids
+    // overflowing float when a caller passes an enormous margin.
+    const double availableWidth = static_cast<double>(width) - 2.0 * static_cast<double>(margin);
+    const double availableHeight = static_cast<double>(height) - 2.0 * static_cast<double>(margin);
+    return availableWidth > 0.0 && availableHeight > 0.0;
+}
+
+inline bool finiteFloat(double value) noexcept {
+    const double maxFloat = static_cast<double>(std::numeric_limits<float>::max());
+    return std::isfinite(value) && value >= -maxFloat && value <= maxFloat;
+}
+
+// Validates an axis-aligned rectangle and that x+w / y+h remain finite floats.
+// When requirePositiveSize is true, w and h must also both be > 0.
+inline bool rectFinite(float x, float y, float w, float h,
+                       bool requirePositiveSize = false) noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h)) {
+        return false;
+    }
+    if (requirePositiveSize && (w <= 0.0f || h <= 0.0f)) return false;
+    return finiteFloat(static_cast<double>(x) + static_cast<double>(w)) &&
+           finiteFloat(static_cast<double>(y) + static_cast<double>(h));
 }
 
 struct RawImageGeometry {

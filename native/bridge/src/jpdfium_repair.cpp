@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_json.h"
 
 // File helpers shared by the in-memory and file-backed repair entry points.
 // Defined outside the qpdf guard so both builds expose the file route.
@@ -190,20 +191,7 @@ static std::string warnings_to_json(const std::vector<QPDFExc>& warnings) {
     for (const auto& w : warnings) {
         if (!first) os << ",";
         first = false;
-        // Escape the warning message for JSON
-        std::string msg = w.what();
-        std::string escaped;
-        escaped.reserve(msg.size());
-        for (char c : msg) {
-            if (c == '"' || c == '\\') escaped += '\\';
-            if (c == '\n') {
-                escaped += "\\n";
-                continue;
-            }
-            if (c == '\r') continue;
-            escaped += c;
-        }
-        os << "{\"message\":\"" << escaped << "\"}";
+        os << "{\"message\":\"" << jpdfium_json::escape(w.what()) << "\"}";
     }
     os << "]";
     return os.str();
@@ -458,6 +446,7 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_pdf_file(const char* inputPath, const char
 JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inputLen,
                                               char** diagnosticJson) {
     if (!input || inputLen <= 0 || !diagnosticJson) return JPDFIUM_ERR_INVALID;
+    *diagnosticJson = nullptr;
 
     std::ostringstream os;
     os << "{";
@@ -493,24 +482,12 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
         // qpdf throws std::runtime_error here as well as QPDFExc. Catching
         // only QPDFExc let it escape across the C ABI and terminate the
         // process. Regression: fuzz/regressions/repair-inspect-exception-escape.pdf
-        std::string msg = e.what();
-        std::string escaped;
-        escaped.reserve(msg.size());
-        for (char c : msg) {
-            if (c == '"' || c == '\\') escaped += '\\';
-            if (c == '\n') {
-                escaped += "\\n";
-                continue;
-            }
-            if (c == '\r') continue;
-            escaped += c;
-        }
         os << "\"status\":\"fatal\",";
         os << "\"warning_count\":0,";
         os << "\"page_count\":0,";
         os << "\"xref_valid\":false,";
         os << "\"trailer_valid\":false,";
-        os << "\"issues\":[{\"message\":\"" << escaped << "\"}]";
+        os << "\"issues\":[{\"message\":\"" << jpdfium_json::escape(e.what()) << "\"}]";
     } catch (...) {
         os << "\"status\":\"fatal\",";
         os << "\"warning_count\":0,";
@@ -522,7 +499,9 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inpu
 
     os << "}";
 
-    *diagnosticJson = strdup(os.str().c_str());
+    char* out = strdup(os.str().c_str());
+    if (!out) return JPDFIUM_ERR_ALLOC;
+    *diagnosticJson = out;
     return 0;
 }
 
@@ -537,10 +516,14 @@ extern "C" {
 JPDFIUM_EXPORT int32_t jpdfium_repair_pdf(const uint8_t* input, int64_t inputLen, uint8_t** output,
                                           int64_t* outputLen, int32_t) {
     if (!input || inputLen <= 0 || !output || !outputLen) return JPDFIUM_REPAIR_FAILED;
+    *output = nullptr;
+    *outputLen = 0;
     // Without qpdf, just pass through the bytes unchanged
+    auto* copy = static_cast<uint8_t*>(malloc(static_cast<size_t>(inputLen)));
+    if (!copy) return JPDFIUM_REPAIR_FAILED;
+    memcpy(copy, input, static_cast<size_t>(inputLen));
+    *output = copy;
     *outputLen = inputLen;
-    *output = (uint8_t*)malloc(static_cast<size_t>(inputLen));
-    memcpy(*output, input, static_cast<size_t>(inputLen));
     return JPDFIUM_REPAIR_CLEAN;
 }
 

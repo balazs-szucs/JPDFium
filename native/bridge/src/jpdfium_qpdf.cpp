@@ -60,6 +60,7 @@
 
 #include "jpdfium_qpdf_writer_lock.h"
 #include "jpdfium_rust.h"
+#include "jpdfium_staging.h"
 #include FT_FREETYPE_H
 #include FT_ADVANCES_H
 #include FT_FONT_FORMATS_H
@@ -1487,7 +1488,8 @@ QpdfResult setDocInfo(std::span<const uint8_t> input, const char* const* keys,
 
 int setDocInfoFile(const char* in_path, const char* out_path, const char* const* keys,
                    const char* const* values, int32_t count, const char* password) {
-    if (!in_path || !out_path) return -1;
+    if (!in_path || !*in_path || !out_path || !*out_path) return -1;
+    if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         auto pdf = QPDF::create();
         if (password && *password) {
@@ -1531,7 +1533,8 @@ int setDocInfoFile(const char* in_path, const char* out_path, const char* const*
 }
 
 int forceVersionFile(const char* in_path, const char* out_path, const char* version) {
-    if (!in_path || !out_path || !version || !*version) return -1;
+    if (!in_path || !*in_path || !out_path || !*out_path || !version || !*version) return -1;
+    if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         auto pdf = QPDF::create();
         pdf->processFile(in_path);
@@ -3060,7 +3063,11 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char* in_path, const 
                                                      const uint8_t* const* fonts,
                                                      const int64_t* fontLens, int32_t onlyMissing) {
     try {
-        if (!in_path || !out_path || count <= 0 || !names || !fonts || !fontLens) return -1;
+        if (!in_path || !*in_path || !out_path || !*out_path || count <= 0 || !names || !fonts ||
+            !fontLens) {
+            return -1;
+        }
+        if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
         std::vector<FontSource> sources;
         for (int32_t i = 0; i < count; ++i) {
             if (!names[i] || !*names[i] || !fonts[i] || fontLens[i] <= 0) return -1;
@@ -3241,6 +3248,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex_file(const char* in_path, const 
                                                      int32_t streamDataMode, int32_t decodeLevel,
                                                      int32_t jpegQuality) {
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
+    if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         OptimizeOptions options;
         options.flags = flags;
@@ -3271,7 +3279,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_file(const char* in_path, const cha
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_t count,
                                                 const char* out_path) {
-    if (!paths || count <= 0 || !out_path) return -1;
+    if (!paths || count <= 0 || !out_path || !*out_path) return -1;
+    for (int32_t i = 0; i < count; ++i) {
+        if (paths[i] && jpdfium_staging::SameFilePath(paths[i], out_path)) return -1;
+    }
     try {
         std::vector<std::shared_ptr<QPDF>> sources;
         sources.reserve(static_cast<size_t>(count));
@@ -3329,7 +3340,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge_files(const char* const* paths, int32_
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages_file(const char* in_path,
                                                        const int32_t* pageIndices,
                                                        int32_t pageCount, const char* out_path) {
-    if (!in_path || !pageIndices || pageCount <= 0 || !out_path) return -1;
+    if (!in_path || !*in_path || !pageIndices || pageCount <= 0 || !out_path || !*out_path) {
+        return -1;
+    }
+    if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         auto dest = QPDF::create();
         dest->processFile(in_path);
@@ -3374,7 +3388,12 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
                                                          const int32_t* lastPages,
                                                          int32_t rangeCount,
                                                          const char* const* out_paths) {
-    if (!in_path || !firstPages || !lastPages || rangeCount <= 0 || !out_paths) return -1;
+    if (!in_path || !*in_path || !firstPages || !lastPages || rangeCount <= 0 || !out_paths) {
+        return -1;
+    }
+    for (int32_t i = 0; i < rangeCount; ++i) {
+        if (out_paths[i] && jpdfium_staging::SameFilePath(in_path, out_paths[i])) return -1;
+    }
     std::shared_ptr<QPDF> src;
     try {
         src = QPDF::create();
@@ -3523,6 +3542,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt_file(const char* in_path, const char
                                                  const char* ownerPassword, int32_t permissions,
                                                  int32_t keyLength) {
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
+    if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         auto qpdf = QPDF::create();
         qpdf->processFile(in_path);
@@ -3560,6 +3580,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt_file(const char* in_path, const char
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt_file(const char* in_path, const char* out_path,
                                                  const char* password) {
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
+    if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         auto qpdf = QPDF::create();
         if (password && *password) {
@@ -3606,6 +3627,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_copy_encryption_file(const char* in_path, co
                                                          const char* password) {
     if (!in_path || !*in_path || !out_path || !*out_path || !source_path || !*source_path ||
         !password) {
+        return -1;
+    }
+    if (jpdfium_staging::SameFilePath(in_path, out_path) ||
+        jpdfium_staging::SameFilePath(source_path, out_path)) {
         return -1;
     }
     try {

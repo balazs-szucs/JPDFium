@@ -4,7 +4,9 @@
 // PDFio has its own independent XRef repair implementation (repair_xref),
 // giving a third parse opinion after PDFium and qpdf.
 
+#include <cerrno>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -50,9 +52,12 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t* input, int64_t in
                                                 uint8_t** output, int64_t* outputLen,
                                                 int32_t* pagesRecovered) {
     try {
-        if (!input || inputLen <= 0 || !output || !outputLen || !pagesRecovered)
+        if (!input || inputLen <= 0 || !output || !outputLen || !pagesRecovered ||
+            static_cast<uint64_t>(inputLen) > SIZE_MAX) {
             return JPDFIUM_REPAIR_FAILED;
-
+        }
+        *output = nullptr;
+        *outputLen = 0;
         *pagesRecovered = 0;
 
         // PDFio requires file paths. Both temp files hold untrusted input, so
@@ -63,9 +68,18 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t* input, int64_t in
         if (fdIn < 0) return JPDFIUM_REPAIR_FAILED;
         ScopedUnlink unlinkIn(tmpIn);
 
-        ssize_t written = write(fdIn, input, static_cast<size_t>(inputLen));
+        size_t written = 0;
+        const size_t input_size = static_cast<size_t>(inputLen);
+        while (written < input_size) {
+            const ssize_t n = write(fdIn, input + written, input_size - written);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) {
+                close(fdIn);
+                return JPDFIUM_REPAIR_FAILED;
+            }
+            written += static_cast<size_t>(n);
+        }
         close(fdIn);
-        if (written != static_cast<ssize_t>(inputLen)) return JPDFIUM_REPAIR_FAILED;
 
         char tmpOut[] = "/tmp/jpdfium_pdfio_out_XXXXXX";
         int fdOut = mkstemp(tmpOut);
