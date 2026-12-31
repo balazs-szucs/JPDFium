@@ -20,6 +20,8 @@ extern "C" {
 
 JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t compressedLen,
                                              uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
         if (!compressed || !output || !outputLen) return JPDFIUM_ERR_INVALID;
         size_t outCapacity = 0;
@@ -87,6 +89,8 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t 
 
 JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t* compressed, int64_t compressedLen,
                                                uint8_t** flateOutput, int64_t* flateLen) {
+    if (flateOutput) *flateOutput = nullptr;
+    if (flateLen) *flateLen = 0;
     try {
         if (!compressed || compressedLen <= 0 || !flateOutput || !flateLen)
             return JPDFIUM_ERR_INVALID;
@@ -134,11 +138,17 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t* compressed, int64_
 
 extern "C" {
 
-JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t*, int64_t, uint8_t**, int64_t*) {
+JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t*, int64_t, uint8_t** output,
+                                             int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     return JPDFIUM_ERR_NATIVE;
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t*, int64_t, uint8_t**, int64_t*) {
+JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t*, int64_t, uint8_t** flateOutput,
+                                               int64_t* flateLen) {
+    if (flateOutput) *flateOutput = nullptr;
+    if (flateLen) *flateLen = 0;
     return JPDFIUM_ERR_NATIVE;
 }
 

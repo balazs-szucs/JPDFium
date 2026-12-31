@@ -40,6 +40,7 @@
 #include "jpdfium.h"
 #include "jpdfium_bounds.h"
 #include "jpdfium_internal.h"
+#include "jpdfium_json.h"
 #include "jpdfium_redact_internal.h"
 
 #ifdef JPDFIUM_HAS_QPDF
@@ -430,6 +431,7 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
         // API. Content must be verified-gone, never painted over.
         return JPDFIUM_ERR_INVALID;
     }
+    if (pw->core) ++pw->core->metadataRevision;
 
     try {
         // Char-level fission is the ONLY region redaction path. When the
@@ -533,6 +535,7 @@ int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
         return JPDFIUM_ERR_INVALID;
     }
     if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
+    if (pw->core) ++pw->core->metadataRevision;
 
     try {
         if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
@@ -1063,38 +1066,55 @@ bool pageTreeGenerateSafe(DocCore* core) {
 }
 
 int32_t jpdfium_page_flatten(int64_t page) noexcept {
-    PageWrapper* pw = decodePage(page);
-    if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
-    const int rc = flattenPage(pw->page, false, guard, pw->pageIndex);
-    return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
+    try {
+        PageWrapper* pw = decodePage(page);
+        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+        if (pw->core) ++pw->core->metadataRevision;
+        AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
+        const int rc = flattenPage(pw->page, false, guard, pw->pageIndex);
+        return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK
+                                                                    : JPDFIUM_ERR_NATIVE;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
 }
 
 int32_t jpdfium_page_flatten_display(int64_t page) noexcept {
-    PageWrapper* pw = decodePage(page);
-    if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-    AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
-    const int rc = flattenPage(pw->page, true, guard, pw->pageIndex);
-    return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
+    try {
+        PageWrapper* pw = decodePage(page);
+        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+        if (pw->core) ++pw->core->metadataRevision;
+        AppearanceGuard guard(pw->core ? pw->core->doc : nullptr);
+        const int rc = flattenPage(pw->page, true, guard, pw->pageIndex);
+        return (rc == FLATTEN_SUCCESS || rc == FLATTEN_NOTHINGTODO) ? JPDFIUM_OK
+                                                                    : JPDFIUM_ERR_NATIVE;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
+    }
 }
 
 int32_t flattenDocument(int64_t docHandle, bool displayOnly) {
-    DocWrapper* w = decodeDoc(docHandle);
-    if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
-    const int pages = FPDF_GetPageCount(w->core->doc);
-    AppearanceGuard guard(w->core->doc);
-    bool failed = false;
-    for (int i = 0; i < pages; ++i) {
-        FPDF_PAGE page = FPDF_LoadPage(w->core->doc, i);
-        if (!page) {
-            failed = true;
-            continue;
+    try {
+        DocWrapper* w = decodeDoc(docHandle);
+        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        const int pages = FPDF_GetPageCount(w->core->doc);
+        ++w->core->metadataRevision;
+        AppearanceGuard guard(w->core->doc);
+        bool failed = false;
+        for (int i = 0; i < pages; ++i) {
+            FPDF_PAGE page = FPDF_LoadPage(w->core->doc, i);
+            if (!page) {
+                failed = true;
+                continue;
+            }
+            const int rc = flattenPage(page, displayOnly, guard, i);
+            FPDF_ClosePage(page);
+            if (rc != FLATTEN_SUCCESS && rc != FLATTEN_NOTHINGTODO) failed = true;
         }
-        const int rc = flattenPage(page, displayOnly, guard, i);
-        FPDF_ClosePage(page);
-        if (rc != FLATTEN_SUCCESS && rc != FLATTEN_NOTHINGTODO) failed = true;
+        return failed ? JPDFIUM_ERR_NATIVE : JPDFIUM_OK;
+    } catch (...) {
+        return JPDFIUM_ERR_NATIVE;
     }
-    return failed ? JPDFIUM_ERR_NATIVE : JPDFIUM_OK;
 }
 
 int32_t jpdfium_doc_flatten_annotations(int64_t docHandle) noexcept {
@@ -1191,6 +1211,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
                                 float padding, int32_t wholeWord, int32_t useRegex,
                                 int32_t remove_content, int32_t caseSensitive,
                                 int32_t* matchCount) noexcept {
+    if (matchCount) *matchCount = 0;
     if (!std::isfinite(padding) || padding < 0.0f) return JPDFIUM_ERR_INVALID;
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
@@ -1203,6 +1224,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
         return JPDFIUM_OK;
     }
     if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
+    if (pw->core) ++pw->core->metadataRevision;
 
     try {
         if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
@@ -1428,6 +1450,7 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 
 int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, float h, uint32_t argb,
                                     int32_t* annot_index) noexcept {
+    if (annot_index) *annot_index = 0;
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page || !jpdfium_bounds::rectFinite(x, y, w, h, false)) {
         return JPDFIUM_ERR_INVALID;
@@ -1469,8 +1492,10 @@ int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, flo
 }
 
 int32_t jpdfium_annot_count_redacts(int64_t page, int32_t* count) noexcept {
+    if (!count) return JPDFIUM_ERR_INVALID;
+    *count = 0;
     PageWrapper* pw = decodePage(page);
-    if (!pw || !pw->page || !count) return JPDFIUM_ERR_INVALID;
+    if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
 
     int total = FPDFPage_GetAnnotCount(pw->page);
     int redacts = 0;
@@ -1486,13 +1511,14 @@ int32_t jpdfium_annot_count_redacts(int64_t page, int32_t* count) noexcept {
 }
 
 int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
+    if (!json) return JPDFIUM_ERR_INVALID;
+    *json = nullptr;
     PageWrapper* pw = decodePage(page);
-    if (!pw || !pw->page || !json) return JPDFIUM_ERR_INVALID;
+    if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
 
     try {
         int total = FPDFPage_GetAnnotCount(pw->page);
-        std::ostringstream os;
-        os << '[';
+        std::string out = "[";
         bool first = true;
 
         for (int i = 0; i < total; ++i) {
@@ -1502,21 +1528,28 @@ int32_t jpdfium_annot_get_redacts_json(int64_t page, char** json) noexcept {
             if (FPDFAnnot_GetSubtype(a.get()) == FPDF_ANNOT_REDACT) {
                 FS_RECTF rect;
                 if (FPDFAnnot_GetRect(a.get(), &rect)) {
-                    if (!first) os << ',';
+                    if (!first) out.push_back(',');
                     first = false;
-                    os << "{\"idx\":" << i << ",\"x\":" << rect.left << ",\"y\":" << rect.bottom
-                       << ",\"w\":" << (rect.right - rect.left)
-                       << ",\"h\":" << (rect.top - rect.bottom) << '}';
+                    out += "{\"idx\":";
+                    out += std::to_string(i);
+                    out += ",\"x\":";
+                    jpdfium_json::appendNumber(out, rect.left);
+                    out += ",\"y\":";
+                    jpdfium_json::appendNumber(out, rect.bottom);
+                    out += ",\"w\":";
+                    jpdfium_json::appendNumber(out, static_cast<double>(rect.right) - rect.left);
+                    out += ",\"h\":";
+                    jpdfium_json::appendNumber(out, static_cast<double>(rect.top) - rect.bottom);
+                    out.push_back('}');
                 }
             }
         }
-        os << ']';
+        out.push_back(']');
 
-        std::string s = os.str();
-        char* out = static_cast<char*>(malloc(s.size() + 1));
-        if (!out) return JPDFIUM_ERR_NATIVE;
-        memcpy(out, s.c_str(), s.size() + 1);
-        *json = out;
+        char* raw = static_cast<char*>(malloc(out.size() + 1));
+        if (!raw) return JPDFIUM_ERR_NATIVE;
+        memcpy(raw, out.c_str(), out.size() + 1);
+        *json = raw;
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
@@ -1539,8 +1572,11 @@ int32_t jpdfium_annot_remove_redact(int64_t page, int32_t annot_index) noexcept 
     if (!isRedact) return JPDFIUM_ERR_INVALID;
 
     bool ok = FPDFPage_RemoveAnnot(pw->page, annot_index);
-    if (ok && pw->core && pw->core->unappliedRedactMarksCount > 0) {
-        pw->core->unappliedRedactMarksCount--;
+    if (ok && pw->core) {
+        if (pw->core->unappliedRedactMarksCount > 0) {
+            pw->core->unappliedRedactMarksCount--;
+        }
+        ++pw->core->metadataRevision;
     }
     return ok ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
 }
@@ -1565,6 +1601,7 @@ int32_t jpdfium_annot_clear_redacts(int64_t page) noexcept {
     if (pw->core) {
         pw->core->unappliedRedactMarksCount =
             std::max(0, pw->core->unappliedRedactMarksCount - removedCount);
+        if (removedCount > 0) ++pw->core->metadataRevision;
     }
     return JPDFIUM_OK;
 }
@@ -1574,6 +1611,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
                                   float padding, int32_t wholeWord, int32_t useRegex,
                                   int32_t caseSensitive, uint32_t argb,
                                   int32_t* matchCount) noexcept {
+    if (matchCount) *matchCount = 0;
     if (!std::isfinite(padding) || padding < 0.0f) return JPDFIUM_ERR_INVALID;
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
@@ -1581,6 +1619,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
         if (matchCount) *matchCount = 0;
         return JPDFIUM_OK;
     }
+    if (pw->core) ++pw->core->metadataRevision;
 
     try {
         ScratchGuard scratchGuard;
@@ -1664,6 +1703,7 @@ int32_t jpdfium_redact_mark_words(int64_t page, const char** words, int32_t word
 // Commit phase: burn all REDACT annotations using Object Fission
 int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_content,
                               int32_t* commitCount) noexcept {
+    if (commitCount) *commitCount = 0;
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
     if (remove_content == 0) {
@@ -1671,6 +1711,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
         return JPDFIUM_ERR_INVALID;
     }
     if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
+    if (pw->core) ++pw->core->metadataRevision;
 
     try {
         if (!pageAllowsGenerateContent(pw)) return JPDFIUM_ERR_NATIVE;
@@ -1702,8 +1743,6 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
             }
             FPDFPage_CloseAnnot(a);
         }
-
-        if (commitCount) *commitCount = static_cast<int32_t>(redactAnnots.size());
 
         if (redactAnnots.empty()) {
             return JPDFIUM_OK;
@@ -1863,6 +1902,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
                 std::max(0, pw->core->unappliedRedactMarksCount -
                                 static_cast<int32_t>(redactIndices.size()));
         }
+        if (commitCount) *commitCount = static_cast<int32_t>(redactIndices.size());
         return resolveIncompleteRedaction(pw) ? JPDFIUM_OK : JPDFIUM_ERR_REDACT_INCOMPLETE;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;

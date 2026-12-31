@@ -1281,6 +1281,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_page_images_to_cmyk_ex(int64_t doc_handle, 
         if (failure != JPDFIUM_OK) return failure;
         if (converted > 0 && !FPDFPage_GenerateContent(page.get())) return JPDFIUM_ERR_NATIVE;
 
+        if (converted > 0) ++wrapper->core->metadataRevision;
         *out_converted = converted;
         return JPDFIUM_OK;
 #endif
@@ -1363,6 +1364,7 @@ JPDFIUM_EXPORT int32_t jpdfium_color_document_images_to_cmyk_ex(int64_t doc_hand
         for (FPDF_PAGE page : changed_pages) {
             if (!FPDFPage_GenerateContent(page)) return JPDFIUM_ERR_NATIVE;
         }
+        if (converted > 0) ++wrapper->core->metadataRevision;
         *out_converted = converted;
         return JPDFIUM_OK;
 #endif

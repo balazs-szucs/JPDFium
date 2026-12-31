@@ -828,11 +828,21 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     out_w: *mut i32,
     out_h: *mut i32,
 ) -> i32 {
+    if !out_ptr.is_null() {
+        *out_ptr = std::ptr::null_mut();
+    }
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
+    if !out_w.is_null() {
+        *out_w = 0;
+    }
+    if !out_h.is_null() {
+        *out_h = 0;
+    }
     if svg.is_null() || svg_len == 0 || out_ptr.is_null() || out_len.is_null() {
         return JPDFIUM_ERR_GENERIC;
     }
-    *out_ptr = std::ptr::null_mut();
-    *out_len = 0;
     let data = slice::from_raw_parts(svg, svg_len);
     // Untrusted SVG: allow only inline data: images. The default string
     // resolver reads image files from the local filesystem, which would let a
@@ -1084,13 +1094,21 @@ pub unsafe extern "C" fn jpdfium_rust_encode_jbig2(
     globals_out: *mut *mut u8,
     globals_len: *mut i64,
 ) -> i32 {
+    if !page_out.is_null() {
+        *page_out = std::ptr::null_mut();
+    }
+    if !page_len.is_null() {
+        *page_len = 0;
+    }
+    if !globals_out.is_null() {
+        *globals_out = std::ptr::null_mut();
+    }
+    if !globals_len.is_null() {
+        *globals_len = 0;
+    }
     if page_out.is_null() || page_len.is_null() || globals_out.is_null() || globals_len.is_null() {
         return JPDFIUM_ERR_INVALID;
     }
-    *page_out = std::ptr::null_mut();
-    *page_len = 0;
-    *globals_out = std::ptr::null_mut();
-    *globals_len = 0;
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         encode_jbig2(
             pixels,
@@ -1697,6 +1715,13 @@ fn subset_font_bytes_inner(
     flags: SubsetFlags,
 ) -> Option<Vec<u8>> {
     let font = read_fonts::FontRef::from_index(data, 0).ok()?;
+    // skera unwraps maxp while building its subset plan; reject fonts without a
+    // usable maxp up front instead of relying on catch_unwind (which still
+    // prints a panic for every malformed input).
+    let maxp = font.maxp().ok()?;
+    if maxp.num_glyphs() == 0 {
+        return None;
+    }
     let mut glyph_set = IntSet::<GlyphId>::empty();
     for &g in glyphs {
         glyph_set.insert(GlyphId::new(g));
@@ -1791,6 +1816,12 @@ pub unsafe extern "C" fn jpdfium_rust_font_subset(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if !out_ptr.is_null() {
+        *out_ptr = std::ptr::null_mut();
+    }
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
     if font_data.is_null()
         || font_len <= 0
         || codepoints.is_null()
@@ -1829,6 +1860,12 @@ pub unsafe extern "C" fn jpdfium_rust_font_subset_glyphs(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if !out_ptr.is_null() {
+        *out_ptr = std::ptr::null_mut();
+    }
+    if !out_len.is_null() {
+        *out_len = 0;
+    }
     if font_data.is_null()
         || font_len <= 0
         || glyphs.is_null()

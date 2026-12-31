@@ -52,13 +52,13 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t* input, int64_t in
                                                 uint8_t** output, int64_t* outputLen,
                                                 int32_t* pagesRecovered) {
     try {
+        if (output) *output = nullptr;
+        if (outputLen) *outputLen = 0;
+        if (pagesRecovered) *pagesRecovered = 0;
         if (!input || inputLen <= 0 || !output || !outputLen || !pagesRecovered ||
             static_cast<uint64_t>(inputLen) > SIZE_MAX) {
             return JPDFIUM_REPAIR_FAILED;
         }
-        *output = nullptr;
-        *outputLen = 0;
-        *pagesRecovered = 0;
 
         // PDFio requires file paths. Both temp files hold untrusted input, so
         // each name is owned the moment it exists and released on every exit,
@@ -153,8 +153,11 @@ JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t* input, int64_t in
 
 extern "C" {
 
-JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t*, int64_t, uint8_t**, int64_t*,
-                                                int32_t*) {
+JPDFIUM_EXPORT int32_t jpdfium_pdfio_try_repair(const uint8_t*, int64_t, uint8_t** output,
+                                                int64_t* outputLen, int32_t* pagesRecovered) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
+    if (pagesRecovered) *pagesRecovered = 0;
     return JPDFIUM_ERR_NATIVE;
 }
 

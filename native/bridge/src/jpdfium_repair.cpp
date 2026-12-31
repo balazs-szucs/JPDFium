@@ -228,12 +228,17 @@ static int try_qpdf_repair(const uint8_t* input, int64_t inputLen, uint8_t** out
         auto warnings = pdf.getWarnings();
 
         std::shared_ptr<Buffer> buf = writer.getBufferSharedPointer();
-        *outputLen = static_cast<int64_t>(buf->getSize());
+        if (!buf) return JPDFIUM_REPAIR_FAILED;
+        const size_t size = buf->getSize();
+        if (size == 0) return JPDFIUM_REPAIR_FAILED;
         // malloc (not new[]) - the caller frees this buffer with
         // jpdfium_free_buffer, which calls free().
-        *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(*outputLen)));
-        if (!*output) return JPDFIUM_REPAIR_FAILED;
-        memcpy(*output, buf->getBuffer(), static_cast<size_t>(*outputLen));
+        auto* copy = static_cast<uint8_t*>(malloc(size));
+        if (!copy) return JPDFIUM_REPAIR_FAILED;
+        memcpy(copy, buf->getBuffer(), size);
+        // Publish outputs only after every step succeeds.
+        *output = copy;
+        *outputLen = static_cast<int64_t>(size);
 
         return warnings.empty() ? JPDFIUM_REPAIR_CLEAN : JPDFIUM_REPAIR_FIXED;
     } catch (QPDFExc& e) {
@@ -357,6 +362,8 @@ static StartXrefSpan find_startxref_span(const uint8_t* data, int64_t len) {
 static int32_t repair_pipeline(const uint8_t* input, int64_t inputLen, uint8_t** output,
                                int64_t* outputLen, int32_t flags) {
     try {
+        if (output) *output = nullptr;
+        if (outputLen) *outputLen = 0;
         if (!input || inputLen <= 0 || !output || !outputLen) return JPDFIUM_REPAIR_FAILED;
 
         // Stage 1: Direct qpdf recovery (handles most xref, trailer, stream issues)
@@ -445,8 +452,9 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_pdf_file(const char* inputPath, const char
 
 JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inputLen,
                                               char** diagnosticJson) {
-    if (!input || inputLen <= 0 || !diagnosticJson) return JPDFIUM_ERR_INVALID;
+    if (!diagnosticJson) return JPDFIUM_ERR_INVALID;
     *diagnosticJson = nullptr;
+    if (!input || inputLen <= 0) return JPDFIUM_ERR_INVALID;
 
     std::ostringstream os;
     os << "{";
@@ -515,9 +523,9 @@ extern "C" {
 
 JPDFIUM_EXPORT int32_t jpdfium_repair_pdf(const uint8_t* input, int64_t inputLen, uint8_t** output,
                                           int64_t* outputLen, int32_t) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     if (!input || inputLen <= 0 || !output || !outputLen) return JPDFIUM_REPAIR_FAILED;
-    *output = nullptr;
-    *outputLen = 0;
     // Without qpdf, just pass through the bytes unchanged
     auto* copy = static_cast<uint8_t*>(malloc(static_cast<size_t>(inputLen)));
     if (!copy) return JPDFIUM_REPAIR_FAILED;
@@ -538,8 +546,11 @@ JPDFIUM_EXPORT int32_t jpdfium_repair_pdf_file(const char* inputPath, const char
 
 JPDFIUM_EXPORT int32_t jpdfium_repair_inspect(const uint8_t* input, int64_t inputLen,
                                               char** diagnosticJson) {
+    if (diagnosticJson) *diagnosticJson = nullptr;
     if (!input || inputLen <= 0 || !diagnosticJson) return JPDFIUM_ERR_INVALID;
-    *diagnosticJson = strdup("{\"status\":\"unavailable\",\"message\":\"qpdf not linked\"}");
+    char* out = strdup("{\"status\":\"unavailable\",\"message\":\"qpdf not linked\"}");
+    if (!out) return JPDFIUM_ERR_ALLOC;
+    *diagnosticJson = out;
     return 0;
 }
 

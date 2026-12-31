@@ -338,6 +338,12 @@ struct DocWrapper {
     DocWrapper& operator=(const DocWrapper&) = delete;
 };
 
+// Retire resources tied to the document currently owned by |w|: close live
+// page wrappers (after abandoning pending progressive renders), close loaded
+// fonts and clear per-document caches. Redaction page-object maps are left for
+// the caller to remap or clear before replacing the document.
+void jpdfium_retire_document_state(DocWrapper* w);
+
 struct PageWrapper {
     FPDF_PAGE page = nullptr;
     FPDF_DOCUMENT doc = nullptr;  // non-owning reference; needed by page-level APIs that also

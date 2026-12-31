@@ -28,7 +28,8 @@ struct MemStream {
 static OPJ_SIZE_T mem_read(void* buf, OPJ_SIZE_T bytes, void* userData) {
     auto* ms = static_cast<MemStream*>(userData);
     if (ms->pos >= ms->len) return static_cast<OPJ_SIZE_T>(-1);
-    size_t toRead = (ms->pos + bytes > ms->len) ? (ms->len - ms->pos) : bytes;
+    const size_t remaining = ms->len - ms->pos;
+    const size_t toRead = bytes > remaining ? remaining : static_cast<size_t>(bytes);
     memcpy(buf, ms->data + ms->pos, toRead);
     ms->pos += toRead;
     return static_cast<OPJ_SIZE_T>(toRead);
@@ -37,13 +38,15 @@ static OPJ_SIZE_T mem_read(void* buf, OPJ_SIZE_T bytes, void* userData) {
 static OPJ_OFF_T mem_skip(OPJ_OFF_T bytes, void* userData) {
     auto* ms = static_cast<MemStream*>(userData);
     if (bytes < 0) {
-        if (ms->pos < static_cast<size_t>(-bytes))
+        const uint64_t back = static_cast<uint64_t>(-(bytes + 1)) + 1;
+        if (ms->pos < back)
             ms->pos = 0;
         else
-            ms->pos += bytes;
+            ms->pos -= static_cast<size_t>(back);
     } else {
-        ms->pos += static_cast<size_t>(bytes);
-        if (ms->pos > ms->len) ms->pos = ms->len;
+        const uint64_t forward = static_cast<uint64_t>(bytes);
+        const size_t remaining = ms->len - ms->pos;
+        ms->pos += forward > remaining ? remaining : static_cast<size_t>(forward);
     }
     return static_cast<OPJ_OFF_T>(bytes);
 }
@@ -54,6 +57,13 @@ static OPJ_BOOL mem_seek(OPJ_OFF_T bytes, void* userData) {
     ms->pos = static_cast<size_t>(bytes);
     return OPJ_TRUE;
 }
+
+struct OpjImageDeleter {
+    void operator()(opj_image_t* image) const noexcept {
+        if (image) opj_image_destroy(image);
+    }
+};
+using UniqueOpjImage = std::unique_ptr<opj_image_t, OpjImageDeleter>;
 
 // Error capture
 struct ErrorCtx {
@@ -126,8 +136,8 @@ extern "C" {
 JPDFIUM_EXPORT int32_t jpdfium_validate_jpx_stream(const uint8_t* jpxData, int64_t jpxLen,
                                                    char** resultJson) {
     try {
+        if (resultJson) *resultJson = nullptr;
         if (!jpxData || jpxLen <= 0 || !resultJson) return JPDFIUM_ERR_INVALID;
-        *resultJson = nullptr;
 
         ErrorCtx errCtx;
         size_t len = static_cast<size_t>(jpxLen);
@@ -183,14 +193,14 @@ JPDFIUM_EXPORT int32_t jpdfium_validate_jpx_stream(const uint8_t* jpxData, int64
 JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t* jpxData, int64_t jpxLen,
                                           uint8_t** rawPixels, int64_t* rawLen, int32_t* width,
                                           int32_t* height, int32_t* components) {
+    if (rawPixels) *rawPixels = nullptr;
+    if (rawLen) *rawLen = 0;
+    if (width) *width = 0;
+    if (height) *height = 0;
+    if (components) *components = 0;
     try {
         if (!jpxData || jpxLen <= 0 || !rawPixels || !rawLen || !width || !height || !components)
             return JPDFIUM_ERR_INVALID;
-        *rawPixels = nullptr;
-        *rawLen = 0;
-        *width = 0;
-        *height = 0;
-        *components = 0;
 
         ErrorCtx errCtx;
         size_t len = static_cast<size_t>(jpxLen);
@@ -278,12 +288,19 @@ JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t* jpxData, int64_t jpxLen
 extern "C" {
 
 JPDFIUM_EXPORT int32_t jpdfium_validate_jpx_stream(const uint8_t*, int64_t, char** resultJson) {
-    if (resultJson) *resultJson = strdup("{\"status\":\"unavailable\"}");
-    return JPDFIUM_ERR_NATIVE;
+    if (!resultJson) return JPDFIUM_ERR_INVALID;
+    *resultJson = strdup("{\"status\":\"unavailable\"}");
+    return *resultJson ? JPDFIUM_ERR_NATIVE : JPDFIUM_ERR_ALLOC;
 }
 
-JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t*, int64_t, uint8_t**, int64_t*, int32_t*,
-                                          int32_t*, int32_t*) {
+JPDFIUM_EXPORT int32_t jpdfium_jpx_to_raw(const uint8_t*, int64_t, uint8_t** rawPixels,
+                                          int64_t* rawLen, int32_t* width, int32_t* height,
+                                          int32_t* components) {
+    if (rawPixels) *rawPixels = nullptr;
+    if (rawLen) *rawLen = 0;
+    if (width) *width = 0;
+    if (height) *height = 0;
+    if (components) *components = 0;
     return JPDFIUM_ERR_NATIVE;
 }
 

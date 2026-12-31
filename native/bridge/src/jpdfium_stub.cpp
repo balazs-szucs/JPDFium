@@ -255,10 +255,40 @@ class JsonBuf {
 // Escape a string for inclusion inside a JSON string literal.
 [[nodiscard]] std::string json_escape(std::string_view s) {
     std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        if (c == '"' || c == '\\') out.push_back('\\');
-        out.push_back(c);
+    out.reserve(s.size() + 8);
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':
+            case '\\':
+                out.push_back('\\');
+                out.push_back(static_cast<char>(c));
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out.push_back(kHex[(c >> 4) & 0x0F]);
+                    out.push_back(kHex[c & 0x0F]);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
     }
     return out;
 }
@@ -1451,8 +1481,10 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t, int32_t remove_content,
 void jpdfium_set_image_decoder(jpdfium_image_decoder_fn) noexcept {}
 
 int32_t jpdfium_doc_sanitize_report(int64_t doc, char** json) noexcept {
+    if (!json) return JPDFIUM_ERR_INVALID;
+    *json = nullptr;
     auto it = g_docs.find(doc);
-    if (it == g_docs.end() || !json) return JPDFIUM_ERR_INVALID;
+    if (it == g_docs.end()) return JPDFIUM_ERR_INVALID;
     const std::string& rep = it->second.sanitizeReport;
     char* out = static_cast<char*>(std::malloc(rep.size() + 1));
     if (!out) return JPDFIUM_ERR_NATIVE;

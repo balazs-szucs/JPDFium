@@ -69,6 +69,10 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
     if (!jpdfium_bounds::pageGeometryValid(page_width, page_height, margin)) {
         return JPDFIUM_ERR_INVALID;
     }
+    if (position < POSITION_TOP_LEFT || position > POSITION_BOTTOM_RIGHT || image_format < 0 ||
+        image_format > 3) {
+        return JPDFIUM_ERR_INVALID;
+    }
     if (!pageTreeGenerateSafe(dw->core.get())) return JPDFIUM_ERR_NATIVE;
 
     int img_width = 0, img_height = 0;
@@ -205,32 +209,36 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
     }
 
     // Insert page at specified index
-    FPDF_PAGE page = nullptr;
-    if (page_index < 0 || page_index >= FPDF_GetPageCount(dw->core->doc)) {
-        page =
-            FPDFPage_New(dw->core->doc, FPDF_GetPageCount(dw->core->doc), page_width, page_height);
-    } else {
-        page = FPDFPage_New(dw->core->doc, page_index, page_width, page_height);
-    }
+    const int page_count = FPDF_GetPageCount(dw->core->doc);
+    const int created_index =
+        (page_index < 0 || page_index >= page_count) ? page_count : page_index;
+    FPDF_PAGE page = FPDFPage_New(dw->core->doc, created_index, page_width, page_height);
 
     if (!page) {
         FPDFBitmap_Destroy(bmp);
         return JPDFIUM_ERR_NATIVE;
     }
 
+    // Any failure after FPDFPage_New has already inserted the page into the
+    // document; delete it so a failed call leaves the document untouched.
+    auto rollback_page = [&]() {
+        FPDF_ClosePage(page);
+        FPDFPage_Delete(dw->core->doc, created_index);
+    };
+
     // Create image object
     FPDF_PAGEOBJECT img_obj = FPDFPageObj_NewImageObj(dw->core->doc);
     if (!img_obj) {
-        FPDF_ClosePage(page);
         FPDFBitmap_Destroy(bmp);
+        rollback_page();
         return JPDFIUM_ERR_NATIVE;
     }
 
     // Set bitmap to image object
     if (!FPDFImageObj_SetBitmap(nullptr, 0, img_obj, bmp)) {
         FPDFPageObj_Destroy(img_obj);
-        FPDF_ClosePage(page);
         FPDFBitmap_Destroy(bmp);
+        rollback_page();
         return JPDFIUM_ERR_NATIVE;
     }
 
@@ -239,16 +247,21 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
     // Set transform matrix: scale and position
     FPDFImageObj_SetMatrix(img_obj, scaled_width, 0, 0, scaled_height, offset_x, offset_y);
 
-    // Insert image object into page
-    FPDFPage_InsertObject(page, img_obj);
+    // Insert image object into page. Ownership moves to the page on success;
+    // PDFium frees the object itself on failure.
+    if (!FPDFPage_InsertObject(page, img_obj)) {
+        rollback_page();
+        return JPDFIUM_ERR_NATIVE;
+    }
 
     // Generate content stream
     if (!FPDFPage_GenerateContent(page)) {
-        FPDF_ClosePage(page);
+        rollback_page();
         return JPDFIUM_ERR_NATIVE;
     }
 
     FPDF_ClosePage(page);
+    ++dw->core->metadataRevision;
     return JPDFIUM_OK;
 }
 
@@ -268,6 +281,7 @@ JPDFIUM_EXPORT int32_t jpdfium_image_to_pdf(const uint8_t* image_data, int64_t i
     // try so the catch can see it.
     DocWrapper* provisional = nullptr;
     std::unique_ptr<DocWrapper> dw;
+    if (doc_handle) *doc_handle = 0;
     try {
         if (!image_data || image_len <= 0 || !doc_handle ||
             static_cast<uint64_t>(image_len) > SIZE_MAX) {

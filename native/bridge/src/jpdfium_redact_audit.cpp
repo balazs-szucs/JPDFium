@@ -337,6 +337,7 @@ int32_t jpdfium_crop_remove_content_ex(int64_t page, float x, float y, float w, 
         return JPDFIUM_ERR_INVALID;
     }
     if (!pageTreeGenerateSafe(pw->core.get())) return JPDFIUM_ERR_NATIVE;
+    if (pw->core) ++pw->core->metadataRevision;
 
     try {
         const float cL = x, cB = y, cR = x + w, cT = y + h;

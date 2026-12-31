@@ -25,6 +25,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include "jpdfium_cmap_tounicode.h"
+#include "jpdfium_json.h"
 #include "jpdfium_qpdf_writer_lock.h"
 
 #ifdef JPDFIUM_HAS_PUGIXML
@@ -688,7 +689,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
         reportJson = statsToJson(st);
         return 0;
     } catch (const std::exception& e) {
-        reportJson = std::string("{\"error\":\"") + e.what() + "\"}";
+        reportJson = "{\"error\":\"" + jpdfium_json::escape(e.what()) + "\"}";
         return -1;
     } catch (...) {
         reportJson = std::string("{\"error\":\"unknown exception\"}");

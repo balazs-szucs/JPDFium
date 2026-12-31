@@ -58,8 +58,13 @@ static char* putJsonDouble(char* cur, char* end, double value) {
     // Precision 6 general format matches the previous "%g" output.
     auto result = std::to_chars(cur, end, value, std::chars_format::general, 6);
     if (result.ec == std::errc()) return result.ptr;
-    int n = std::snprintf(cur, static_cast<size_t>(end - cur), "%g", value);
-    return n > 0 ? cur + n : cur;
+    const size_t available = static_cast<size_t>(end - cur);
+    int n = std::snprintf(cur, available, "%g", value);
+    if (n <= 0 || static_cast<size_t>(n) >= available) {
+        if (cur < end) *cur++ = '0';
+        return cur;
+    }
+    return cur + n;
 }
 
 static char* putJsonEscaped(char* cur, char* end, const char* value) {
@@ -181,8 +186,10 @@ static std::vector<uint16_t> utf8_to_utf16le(const char* utf8) {
 
 int32_t jpdfium_text_get_char_positions(int64_t page, char** json) {
     try {
+        if (!json) return JPDFIUM_ERR_INVALID;
+        *json = nullptr;
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page || !json) return JPDFIUM_ERR_INVALID;
+        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
 
         UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;
@@ -252,13 +259,14 @@ int32_t jpdfium_text_get_char_positions(int64_t page, char** json) {
 
 int32_t jpdfium_text_get_chars(int64_t page, char** json) {
     try {
+        // Validate the out-pointer before doing any work: it is dereferenced on
+        // the way out, so a null value would be a crash, not an error return.
+        if (!json) return JPDFIUM_ERR_INVALID;
+        *json = nullptr;
         PageWrapper* pw = decodePage(page);
         // decodePage() rejects a stale page (one whose document was freed and
         // replaced) instead of letting the caller dereference freed PDFium state.
         if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-        // Validate the out-pointer before doing any work: it is dereferenced on
-        // the way out, so a null value would be a crash, not an error return.
-        if (!json) return JPDFIUM_ERR_INVALID;
 
         UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;
@@ -352,8 +360,11 @@ void writeF32(uint8_t*& cursor, float value) {
 
 int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len) {
     try {
+        if (data) *data = nullptr;
+        if (len) *len = 0;
+        if (!data || !len) return JPDFIUM_ERR_INVALID;
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page || !data || !len) return JPDFIUM_ERR_INVALID;
+        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
 
         UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;
@@ -454,10 +465,12 @@ int32_t jpdfium_text_get_chars_packed(int64_t page, uint8_t** data, int64_t* len
 
 int32_t jpdfium_text_find(int64_t page, const char* query, char** json) {
     try {
+        if (!json) return JPDFIUM_ERR_INVALID;
+        *json = nullptr;
+        // utf8_to_utf16le calls strlen(), so a null query must be rejected here.
+        if (!query) return JPDFIUM_ERR_INVALID;
         PageWrapper* pw = decodePage(page);
         if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
-        // utf8_to_utf16le calls strlen(), so a null query must be rejected here.
-        if (!query || !json) return JPDFIUM_ERR_INVALID;
 
         UniqueTextPage tp(FPDFText_LoadPage(pw->page));
         if (!tp) return JPDFIUM_ERR_NATIVE;

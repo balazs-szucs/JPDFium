@@ -111,6 +111,7 @@ std::string sigString(EPDF_SIGNATURE_MODEL model, int index, int key) {
 
 int32_t jpdfium_signature_count(int64_t doc, int32_t* count) {
     if (!count) return JPDFIUM_ERR_INVALID;
+    *count = 0;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
     return jpdfium_guarded([&] {
@@ -130,6 +131,7 @@ int32_t jpdfium_signature_count(int64_t doc, int32_t* count) {
 // Number of byte revisions (signed prefixes) in the loaded document.
 int32_t jpdfium_signature_revision_count(int64_t doc, int32_t* count) {
     if (!count) return JPDFIUM_ERR_INVALID;
+    *count = 0;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
     return jpdfium_guarded([&] {
@@ -146,6 +148,7 @@ int32_t jpdfium_signature_revision_count(int64_t doc, int32_t* count) {
 //    "contactInfo":...,"signingTime":...,"contentsLength":N}
 int32_t jpdfium_signature_info(int64_t doc, int32_t index, char** json) {
     if (!json) return JPDFIUM_ERR_INVALID;
+    *json = nullptr;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc) return JPDFIUM_ERR_INVALID;
     return jpdfium_guarded([&] {
@@ -202,6 +205,8 @@ int32_t jpdfium_signature_info(int64_t doc, int32_t index, char** json) {
 // the digest with jpdfium_free_buffer. Fails for unsigned fields.
 int32_t jpdfium_signature_digest(int64_t doc, int32_t index, int32_t algorithm, uint8_t** digest,
                                  int64_t* len) {
+    if (digest) *digest = nullptr;
+    if (len) *len = 0;
     if (!digest || !len) return JPDFIUM_ERR_INVALID;
     if (algorithm < EPDF_DIGEST_SHA1 || algorithm > EPDF_DIGEST_SHA512) {
         return JPDFIUM_ERR_INVALID;

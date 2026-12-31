@@ -213,10 +213,10 @@ extern "C" {
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_sanitize(const uint8_t* input, int64_t inputLen,
                                              uint8_t** output, int64_t* outputLen, int32_t flags) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
         if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
 
         auto result = sanitize({input, static_cast<size_t>(inputLen)}, flags);
         if (!result.ok()) {

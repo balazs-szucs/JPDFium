@@ -4,9 +4,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <string>
 #include <vector>
 
 #include "jpdfium_bounds.h"
+#include "jpdfium_json.h"
 
 namespace {
 
@@ -271,6 +273,20 @@ void testExtentReserve() {
     }
 }
 
+void testJsonHelpers() {
+    std::string raw = "a\"\\\b\f\n\r\t";
+    raw.push_back('\x01');
+    CHECK(jpdfium_json::escape(raw) == "a\\\"\\\\\\b\\f\\n\\r\\t\\u0001",
+          "JSON escape covers quotes, escapes and control bytes");
+    std::string number;
+    jpdfium_json::appendNumber(number, NAN);
+    jpdfium_json::appendNumber(number, INFINITY);
+    CHECK(number == "00", "JSON non-finite numbers become zero");
+    number.clear();
+    jpdfium_json::appendNumber(number, -1.5);
+    CHECK(number == "-1.5", "JSON finite number formatting");
+}
+
 }  // namespace
 
 int main() {
@@ -285,6 +301,7 @@ int main() {
     testPixelCountFitsSize();
     testExtentToInt();
     testExtentReserve();
+    testJsonHelpers();
     if (g_failures != 0) {
         std::fprintf(stderr, "bounds_test: %d failure(s) in %lld checks\n", g_failures, g_checks);
         return 1;

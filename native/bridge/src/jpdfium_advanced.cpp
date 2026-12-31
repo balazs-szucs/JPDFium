@@ -52,7 +52,9 @@ struct Pcre2Pattern8 {
 
 int32_t jpdfium_pcre2_compile(const char* pattern, uint32_t flags, int64_t* handle) {
     try {
-        if (!pattern || !handle) return JPDFIUM_ERR_INVALID;
+        if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
+        if (!pattern) return JPDFIUM_ERR_INVALID;
 
         uint32_t pcre2_opts = 0;
         if (flags & JPDFIUM_PCRE2_CASELESS) pcre2_opts |= PCRE2_CASELESS;
@@ -93,7 +95,9 @@ int32_t jpdfium_pcre2_compile(const char* pattern, uint32_t flags, int64_t* hand
 
 int32_t jpdfium_pcre2_match_all(int64_t pattern_handle, const char* text, char** json_result) {
     try {
-        if (!text || !json_result) return JPDFIUM_ERR_INVALID;
+        if (!json_result) return JPDFIUM_ERR_INVALID;
+        *json_result = nullptr;
+        if (!text) return JPDFIUM_ERR_INVALID;
         auto* pw = reinterpret_cast<Pcre2Pattern8*>(pattern_handle);
         if (!pw || !Pcre2HandleRegistry::instance().contains(pw)) return JPDFIUM_ERR_INVALID;
         if (!pw->code) return JPDFIUM_ERR_INVALID;
@@ -141,7 +145,9 @@ int32_t jpdfium_pcre2_match_all(int64_t pattern_handle, const char* text, char**
         }
 
         json += ']';
-        *json_result = strdup(json.c_str());
+        char* out = strdup(json.c_str());
+        if (!out) return JPDFIUM_ERR_ALLOC;
+        *json_result = out;
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -167,7 +173,10 @@ int32_t jpdfium_pcre2_compile(const char*, uint32_t, int64_t* handle) {
     return JPDFIUM_ERR_NOT_FOUND;
 }
 int32_t jpdfium_pcre2_match_all(int64_t, const char*, char** json_result) {
-    if (json_result) *json_result = strdup("[]");
+    if (json_result) {
+        *json_result = strdup("[]");
+        if (!*json_result) return JPDFIUM_ERR_ALLOC;
+    }
     return JPDFIUM_ERR_NOT_FOUND;
 }
 void jpdfium_pcre2_free(int64_t) noexcept {}
@@ -298,11 +307,238 @@ struct FlashTextProcessor {
     }
 };
 
+struct JsonReader {
+    const char* p;
+    const char* end;
+
+    void skipSpace() {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
+    }
+
+    bool consume(char c) {
+        skipSpace();
+        if (p < end && *p == c) {
+            ++p;
+            return true;
+        }
+        return false;
+    }
+
+    bool peek(char c) {
+        skipSpace();
+        return p < end && *p == c;
+    }
+
+    static int hexValue(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+
+    bool readHex4(uint32_t& out) {
+        if (end - p < 4) return false;
+        uint32_t value = 0;
+        for (int i = 0; i < 4; ++i) {
+            const int digit = hexValue(p[i]);
+            if (digit < 0) return false;
+            value = (value << 4) | static_cast<uint32_t>(digit);
+        }
+        p += 4;
+        out = value;
+        return true;
+    }
+
+    static void appendUtf8(std::string& out, uint32_t cp) {
+        if (cp <= 0x7F) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FF) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+
+    bool parseString(std::string& out) {
+        skipSpace();
+        if (p >= end || *p != '"') return false;
+        ++p;
+        out.clear();
+        while (p < end) {
+            const unsigned char c = static_cast<unsigned char>(*p++);
+            if (c == '"') return true;
+            if (c < 0x20) return false;
+            if (c != '\\') {
+                out.push_back(static_cast<char>(c));
+                continue;
+            }
+            if (p >= end) return false;
+            const char esc = *p++;
+            switch (esc) {
+                case '"':
+                case '\\':
+                case '/':
+                    out.push_back(esc);
+                    break;
+                case 'b':
+                    out.push_back('\b');
+                    break;
+                case 'f':
+                    out.push_back('\f');
+                    break;
+                case 'n':
+                    out.push_back('\n');
+                    break;
+                case 'r':
+                    out.push_back('\r');
+                    break;
+                case 't':
+                    out.push_back('\t');
+                    break;
+                case 'u': {
+                    uint32_t cp = 0;
+                    if (!readHex4(cp)) return false;
+                    if (cp >= 0xD800 && cp <= 0xDBFF && end - p >= 6 && p[0] == '\\' &&
+                        p[1] == 'u') {
+                        const char* save = p;
+                        p += 2;
+                        uint32_t low = 0;
+                        if (readHex4(low) && low >= 0xDC00 && low <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                        } else {
+                            p = save;
+                            cp = 0xFFFD;
+                        }
+                    } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                        cp = 0xFFFD;
+                    }
+                    appendUtf8(out, cp);
+                    break;
+                }
+                default:
+                    return false;
+            }
+        }
+        return false;
+    }
+
+    bool skipValue(int depth) {
+        if (depth > 64) return false;
+        skipSpace();
+        if (p >= end) return false;
+        if (*p == '"') {
+            std::string ignored;
+            return parseString(ignored);
+        }
+        if (*p == '{') {
+            ++p;
+            if (consume('}')) return true;
+            while (true) {
+                std::string key;
+                if (!parseString(key) || !consume(':') || !skipValue(depth + 1)) return false;
+                if (consume(',')) continue;
+                return consume('}');
+            }
+        }
+        if (*p == '[') {
+            ++p;
+            if (consume(']')) return true;
+            while (true) {
+                if (!skipValue(depth + 1)) return false;
+                if (consume(',')) continue;
+                return consume(']');
+            }
+        }
+        if (*p == '-' || (*p >= '0' && *p <= '9')) {
+            if (*p == '-') ++p;
+            if (p >= end || *p < '0' || *p > '9') return false;
+            if (*p == '0') {
+                ++p;
+            } else {
+                while (p < end && *p >= '0' && *p <= '9') ++p;
+            }
+            if (p < end && *p == '.') {
+                ++p;
+                if (p >= end || *p < '0' || *p > '9') return false;
+                while (p < end && *p >= '0' && *p <= '9') ++p;
+            }
+            if (p < end && (*p == 'e' || *p == 'E')) {
+                ++p;
+                if (p < end && (*p == '+' || *p == '-')) ++p;
+                if (p >= end || *p < '0' || *p > '9') return false;
+                while (p < end && *p >= '0' && *p <= '9') ++p;
+            }
+            return true;
+        }
+        for (const char* lit : {"true", "false", "null"}) {
+            const size_t n = std::strlen(lit);
+            if (static_cast<size_t>(end - p) >= n && std::memcmp(p, lit, n) == 0) {
+                p += n;
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+bool parseKeywordArray(const char* json,
+                       std::vector<std::pair<std::string, std::string>>& keywords) {
+    JsonReader reader{json, json + std::strlen(json)};
+    if (!reader.consume('[')) return false;
+    if (reader.consume(']')) {
+        reader.skipSpace();
+        return reader.p == reader.end;
+    }
+    while (true) {
+        if (!reader.consume('{')) return false;
+        std::string keyword;
+        std::string label;
+        bool hasKeyword = false;
+        if (!reader.consume('}')) {
+            while (true) {
+                std::string key;
+                if (!reader.parseString(key) || !reader.consume(':')) return false;
+                if (key == "keyword" || key == "label") {
+                    std::string value;
+                    if (!reader.parseString(value)) return false;
+                    if (key == "keyword") {
+                        keyword = std::move(value);
+                        hasKeyword = true;
+                    } else {
+                        label = std::move(value);
+                    }
+                } else if (!reader.skipValue(0)) {
+                    return false;
+                }
+                if (reader.consume(',')) continue;
+                if (reader.consume('}')) break;
+                return false;
+            }
+        }
+        if (hasKeyword) keywords.emplace_back(std::move(keyword), std::move(label));
+        if (reader.consume(',')) continue;
+        if (reader.consume(']')) {
+            reader.skipSpace();
+            return reader.p == reader.end;
+        }
+        return false;
+    }
+}
+
 }  // anonymous namespace
 
 int32_t jpdfium_flashtext_create(int64_t* handle) {
     try {
         if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
         auto ftOwner = std::make_unique<FlashTextProcessor>();
         FlashTextHandleRegistry::instance().add(ftOwner.get());
         *handle = reinterpret_cast<int64_t>(ftOwner.release());
@@ -332,26 +568,13 @@ int32_t jpdfium_flashtext_add_keywords_json(int64_t handle, const char* json) {
         if (!ft || !FlashTextHandleRegistry::instance().contains(ft)) return JPDFIUM_ERR_INVALID;
         if (!json) return JPDFIUM_ERR_INVALID;
 
-        // Simple JSON parser for: [{"keyword":"...","label":"..."}, ...]
-        const char* p = json;
-        while (*p) {
-            const char* kw_start = strstr(p, "\"keyword\":\"");
-            if (!kw_start) break;
-            kw_start += 11;  // skip "keyword":"
-            const char* kw_end = strchr(kw_start, '"');
-            if (!kw_end) break;
-            std::string keyword(kw_start, kw_end - kw_start);
-
-            std::string label;
-            const char* lb_start = strstr(kw_end, "\"label\":\"");
-            if (lb_start) {
-                lb_start += 9;
-                const char* lb_end = strchr(lb_start, '"');
-                if (lb_end) label.assign(lb_start, lb_end - lb_start);
-            }
-
-            ft->addKeyword(keyword.c_str(), label.c_str());
-            p = kw_end + 1;
+        // Parse the documented array of {"keyword":"...","label":"..."}
+        // objects, decoding JSON escapes so quotes, backslashes, control
+        // characters and \uXXXX sequences survive.
+        std::vector<std::pair<std::string, std::string>> keywords;
+        if (!parseKeywordArray(json, keywords)) return JPDFIUM_ERR_INVALID;
+        for (const auto& entry : keywords) {
+            ft->addKeyword(entry.first.c_str(), entry.second.c_str());
         }
         return JPDFIUM_OK;
 
@@ -362,10 +585,10 @@ int32_t jpdfium_flashtext_add_keywords_json(int64_t handle, const char* json) {
 
 int32_t jpdfium_flashtext_find(int64_t handle, const char* text, char** json_result) {
     try {
-        auto* ft = reinterpret_cast<FlashTextProcessor*>(handle);
-        if (!ft || !FlashTextHandleRegistry::instance().contains(ft)) return JPDFIUM_ERR_INVALID;
         if (!json_result) return JPDFIUM_ERR_INVALID;
         *json_result = nullptr;
+        auto* ft = reinterpret_cast<FlashTextProcessor*>(handle);
+        if (!ft || !FlashTextHandleRegistry::instance().contains(ft)) return JPDFIUM_ERR_INVALID;
         std::string result = ft->findAll(text);
         char* out = strdup(result.c_str());
         if (!out) return JPDFIUM_ERR_ALLOC;
@@ -411,10 +634,10 @@ static void ensure_freetype_init() {
 
 int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, int64_t* len) {
     try {
+        if (data) *data = nullptr;
+        if (len) *len = 0;
         PageWrapper* pw = decodePage(page);
         if (!pw || !pw->page || !data || !len) return JPDFIUM_ERR_INVALID;
-        *data = nullptr;
-        *len = 0;
 
         // Enumerate unique fonts on the page by walking text objects.
         int objCount = FPDFPage_CountObjects(pw->page);
@@ -445,7 +668,7 @@ int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, 
         if (!buf) return JPDFIUM_ERR_NATIVE;
 
         size_t actual = 0;
-        if (!FPDFFont_GetFontData(font, buf, buflen, &actual)) {
+        if (!FPDFFont_GetFontData(font, buf, buflen, &actual) || actual > buflen) {
             free(buf);
             return JPDFIUM_ERR_NATIVE;
         }
@@ -461,8 +684,11 @@ int32_t jpdfium_font_get_data(int64_t page, int32_t font_index, uint8_t** data, 
 
 int32_t jpdfium_font_classify(const uint8_t* data, int64_t len, char** json) {
     try {
-        if (!data || len <= 0 || !json) return JPDFIUM_ERR_INVALID;
+        if (!json) return JPDFIUM_ERR_INVALID;
         *json = nullptr;
+        if (!data || len <= 0 || len > static_cast<int64_t>(std::numeric_limits<FT_Long>::max())) {
+            return JPDFIUM_ERR_INVALID;
+        }
         ensure_freetype_init();
         if (!ft_lib) return JPDFIUM_ERR_NATIVE;
 
@@ -541,12 +767,17 @@ int32_t jpdfium_font_classify(const uint8_t* data, int64_t len, char** json) {
 int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len, const int32_t* codepoints,
                                  int32_t count, uint8_t* out_covered) {
     try {
-        if (!data || len <= 0 || !codepoints || count <= 0 || !out_covered)
+        if (!data || len <= 0 || !codepoints || count <= 0 || !out_covered ||
+            len > static_cast<int64_t>(std::numeric_limits<FT_Long>::max())) {
             return JPDFIUM_ERR_INVALID;
+        }
         ensure_freetype_init();
+        if (!ft_lib) return JPDFIUM_ERR_NATIVE;
 
-        FT_Face face;
-        if (FT_New_Memory_Face(ft_lib, data, (FT_Long)len, 0, &face)) return JPDFIUM_ERR_INVALID;
+        FT_Face face = nullptr;
+        if (FT_New_Memory_Face(ft_lib, data, (FT_Long)len, 0, &face) || !face) {
+            return JPDFIUM_ERR_INVALID;
+        }
         // Map codepoints, not glyph ids: without this a symbol charmap misreports.
         if (face->num_charmaps > 0) FT_Select_Charmap(face, FT_ENCODING_UNICODE);
 
@@ -566,6 +797,8 @@ int32_t jpdfium_font_covers_text(const uint8_t* data, int64_t len, const int32_t
 JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64_t font_len,
                                                  const char* utf8_text, float font_size, void** out,
                                                  int32_t* count) {
+    if (out) *out = nullptr;
+    if (count) *count = 0;
     return jpdfium_rust_text_shape_packed(font_data, font_len, utf8_text, font_size,
                                           reinterpret_cast<jpdfium_shaped_glyph**>(out), count);
 }
@@ -573,6 +806,7 @@ JPDFIUM_EXPORT int32_t jpdfium_text_shape_packed(const uint8_t* font_data, int64
 int32_t jpdfium_text_shape(const uint8_t* font_data, int64_t font_len, const char* utf8_text,
                            float font_size, char** json) {
     if (!json) return JPDFIUM_ERR_INVALID;
+    *json = nullptr;
     char* out = jpdfium_rust_text_shape(font_data, font_len, utf8_text, font_size);
     if (!out) return JPDFIUM_ERR_INVALID;
     *json = out;
@@ -641,6 +875,8 @@ int32_t jpdfium_font_normalize_page(int64_t doc, int32_t page_index, char** json
 int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const uint32_t* codepoints,
                             int32_t num_codepoints, int32_t retain_gids, uint8_t** out_data,
                             int64_t* out_len) {
+    if (out_data) *out_data = nullptr;
+    if (out_len) *out_len = 0;
     return jpdfium_rust_font_subset(font_data, font_len, codepoints, num_codepoints, retain_gids,
                                     out_data, out_len);
 }
@@ -653,7 +889,10 @@ int32_t jpdfium_font_get_data(int64_t, int32_t, uint8_t** data, int64_t* len) {
     return JPDFIUM_ERR_NOT_FOUND;
 }
 int32_t jpdfium_font_classify(const uint8_t*, int64_t, char** json) {
-    if (json) *json = strdup("{\"type\":\"unknown\",\"error\":\"FreeType not available\"}");
+    if (json) {
+        *json = strdup("{\"type\":\"unknown\",\"error\":\"FreeType not available\"}");
+        if (!*json) return JPDFIUM_ERR_ALLOC;
+    }
     return JPDFIUM_ERR_NOT_FOUND;
 }
 int32_t jpdfium_font_covers_text(const uint8_t*, int64_t, const int32_t*, int32_t, uint8_t*) {
@@ -672,7 +911,10 @@ int32_t jpdfium_font_repair_widths(int64_t, int32_t, int32_t* f) {
     return JPDFIUM_ERR_NOT_FOUND;
 }
 int32_t jpdfium_font_normalize_page(int64_t, int32_t, char** json) {
-    if (json) *json = strdup("{\"error\":\"FreeType/HarfBuzz not available\"}");
+    if (json) {
+        *json = strdup("{\"error\":\"FreeType/HarfBuzz not available\"}");
+        if (!*json) return JPDFIUM_ERR_ALLOC;
+    }
     return JPDFIUM_ERR_NOT_FOUND;
 }
 int32_t jpdfium_font_subset(const uint8_t*, int64_t, const uint32_t*, int32_t, int32_t,
@@ -695,6 +937,8 @@ int32_t jpdfium_redact_glyph_aware(int64_t page, const char** words, int32_t wor
                                    uint32_t argb, float padding, uint32_t flags,
                                    int32_t* match_count, char** result_json) {
     try {
+        if (match_count) *match_count = 0;
+        if (result_json) *result_json = nullptr;
         if (!words || word_count <= 0 || !match_count || !result_json || !std::isfinite(padding) ||
             padding < 0.0f) {
             return JPDFIUM_ERR_INVALID;
@@ -722,7 +966,11 @@ int32_t jpdfium_redact_glyph_aware(int64_t page, const char** words, int32_t wor
 int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, float, uint32_t,
                                    int32_t* match_count, char** result_json) {
     if (match_count) *match_count = 0;
-    if (result_json) *result_json = strdup("[]");
+    if (result_json) {
+        *result_json = nullptr;
+        *result_json = strdup("[]");
+        if (!*result_json) return JPDFIUM_ERR_ALLOC;
+    }
     return JPDFIUM_ERR_NOT_FOUND;
 }
 
@@ -932,7 +1180,8 @@ static bool qpdf_write_to_file(QPDF& pdf, const std::string& path) {
 
 // Retire native state tied to the old document before committing a
 // replacement. Redaction audit state is preserved across the round trip.
-static void retire_document_state(DocWrapper* w) {
+void jpdfium_retire_document_state(DocWrapper* w) {
+    if (!w || !w->core) return;
     // Page wrappers keep FPDF_PAGE handles into the document being replaced.
     // Close the ones belonging to this document before freeing it; their
     // destructors run later and see page == nullptr.
@@ -941,6 +1190,8 @@ static void retire_document_state(DocWrapper* w) {
     for (const void* raw : livePages) {
         auto* pw = const_cast<PageWrapper*>(static_cast<const PageWrapper*>(raw));
         if (pw && pw->core.get() == w->core.get() && pw->page && !pw->stale()) {
+            // Retire any progressive render before closing its page identity.
+            jpdfium_render_abandon_progressive(pw->page);
             FPDF_ClosePage(pw->page);
             pw->page = nullptr;
         }
@@ -1042,7 +1293,7 @@ static int32_t docwrapper_reload(DocWrapper* w, const std::vector<uint8_t>& newB
         // Everything that can allocate is prepared. From here through the
         // generation bump the commit is non-throwing, so a failure cannot
         // leave Java handles pointing at a retired document.
-        retire_document_state(w);
+        jpdfium_retire_document_state(w);
         FPDF_CloseDocument(w->core->doc);
         w->core->doc = nullptr;
         free(w->core->buf);
@@ -1089,7 +1340,7 @@ static int32_t docwrapper_reload_file(DocWrapper* w, const std::string& path) {
             return JPDFIUM_ERR_NATIVE;
         }
 
-        retire_document_state(w);
+        jpdfium_retire_document_state(w);
         FPDF_CloseDocument(w->core->doc);
         w->core->doc = nullptr;
         free(w->core->buf);
@@ -1181,9 +1432,9 @@ int32_t jpdfium_metadata_strip_all(int64_t doc) {
 }
 
 int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed) {
+    if (fonts_removed) *fonts_removed = 0;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc || !fonts_removed) return JPDFIUM_ERR_INVALID;
-    *fonts_removed = 0;
 
     std::vector<uint8_t> pdfBytes;
     if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;
@@ -1219,7 +1470,10 @@ int32_t jpdfium_strip_fonts(int64_t doc, int32_t* fonts_removed) {
         }
 
         const int32_t rc = docwrapper_reload(w, qpdf_write(pdf));
-        if (rc == JPDFIUM_OK) *fonts_removed = count;
+        if (rc == JPDFIUM_OK) {
+            *fonts_removed = count;
+            ++w->core->metadataRevision;
+        }
         return rc;
     } catch (std::exception&) {
         return JPDFIUM_ERR_NATIVE;
@@ -1666,9 +1920,10 @@ int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char** path, int64_t* mutation_
         if (snapshot.path.empty() || !save_fpdf_to_file(w->core->doc, snapshot.path))
             return JPDFIUM_ERR_IO;
         snapshot.owns = true;
+        char* out = strdup(snapshot.path.c_str());
+        if (!out) return JPDFIUM_ERR_ALLOC;
         *mutation_revision = w->core->metadataRevision;
-        *path = strdup(snapshot.path.c_str());
-        if (!*path) return JPDFIUM_ERR_ALLOC;
+        *path = out;
         snapshot.keep = true;
         return JPDFIUM_OK;
     } catch (...) {
@@ -1681,8 +1936,9 @@ int32_t jpdfium_xmp_redact_snapshot(int64_t doc, char** path, int64_t* mutation_
 // owned by the caller and must be freed with jpdfium_free_string.
 int32_t jpdfium_xmp_redact_file(const char* inputPath, const char** patterns, int32_t pattern_count,
                                 char** outputPath, int32_t* fields_redacted) {
+    if (outputPath) *outputPath = nullptr;
+    if (fields_redacted) *fields_redacted = 0;
     if (!outputPath || !fields_redacted) return JPDFIUM_ERR_INVALID;
-    *outputPath = nullptr;
     std::string candidate;
     const int32_t rc = xmp_redact_file_impl(inputPath ? inputPath : "", patterns, pattern_count,
                                             candidate, fields_redacted);
@@ -1768,8 +2024,9 @@ void ensureIcuInit();
 
 int32_t jpdfium_icu_normalize_nfc(const char* text, char** result) {
     try {
-        if (!text || !result) return JPDFIUM_ERR_INVALID;
+        if (!result) return JPDFIUM_ERR_INVALID;
         *result = nullptr;
+        if (!text) return JPDFIUM_ERR_INVALID;
 
         UErrorCode status = U_ZERO_ERROR;
         icu::UnicodeString src = icu::UnicodeString::fromUTF8(text);
@@ -1794,8 +2051,9 @@ int32_t jpdfium_icu_normalize_nfc(const char* text, char** result) {
 
 int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
     try {
-        if (!text || !json_result) return JPDFIUM_ERR_INVALID;
+        if (!json_result) return JPDFIUM_ERR_INVALID;
         *json_result = nullptr;
+        if (!text) return JPDFIUM_ERR_INVALID;
 
         ensureIcuInit();
         UErrorCode status = U_ZERO_ERROR;
@@ -1804,7 +2062,7 @@ int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
 
         if (!bi || U_FAILURE(status)) {
             *json_result = strdup("[]");
-            return JPDFIUM_ERR_NATIVE;
+            return *json_result ? JPDFIUM_ERR_NATIVE : JPDFIUM_ERR_ALLOC;
         }
 
         icu::UnicodeString utext = icu::UnicodeString::fromUTF8(text);
@@ -1850,8 +2108,9 @@ int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
 
 int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
     try {
-        if (!text || !result) return JPDFIUM_ERR_INVALID;
+        if (!result) return JPDFIUM_ERR_INVALID;
         *result = nullptr;
+        if (!text) return JPDFIUM_ERR_INVALID;
 
         icu::UnicodeString utext = icu::UnicodeString::fromUTF8(text);
         int32_t length = utext.length();
@@ -1875,35 +2134,21 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
             return JPDFIUM_OK;
         }
 
-        // Get visual ordering. The third constructor argument is the string
-        // length; passing 0 made the result always empty.
-        icu::UnicodeString visual(length, 0, length);
-        int32_t runCount = ubidi_countRuns(bidi, &status);
-        if (U_FAILURE(status) || runCount < 0) {
-            ubidi_close(bidi);
+        // Ask ICU for the visual reordering so bidi mirroring and run ordering
+        // follow UAX #9 instead of a hand-rolled run reversal. (The previous
+        // UnicodeString(length, 0, 0) length argument also made the result
+        // always empty.)
+        std::vector<UChar> reordered(static_cast<size_t>(length), 0);
+        const int32_t reorderedLen =
+            ubidi_writeReordered(bidi, reordered.data(), length, UBIDI_DO_MIRRORING, &status);
+        ubidi_close(bidi);
+        if (U_FAILURE(status) || reorderedLen <= 0) {
             char* out = strdup(text);
             if (!out) return JPDFIUM_ERR_ALLOC;
             *result = out;
             return JPDFIUM_OK;
         }
-        int32_t visPos = 0;
-
-        for (int32_t i = 0; i < runCount; i++) {
-            int32_t logStart = 0, runLen = 0;
-            UBiDiDirection dir = ubidi_getVisualRun(bidi, i, &logStart, &runLen);
-            if (logStart < 0 || runLen < 0 || logStart + runLen > length) continue;
-            if (dir == UBIDI_RTL) {
-                for (int32_t j = logStart + runLen - 1; j >= logStart; --j) {
-                    visual.setCharAt(visPos++, utext.charAt(j));
-                }
-            } else {
-                for (int32_t j = logStart; j < logStart + runLen; ++j) {
-                    visual.setCharAt(visPos++, utext.charAt(j));
-                }
-            }
-        }
-
-        ubidi_close(bidi);
+        icu::UnicodeString visual(reordered.data(), reorderedLen);
 
         std::string utf8;
         visual.toUTF8String(utf8);
@@ -1920,16 +2165,19 @@ int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
 #else  // !JPDFIUM_HAS_ICU
 
 int32_t jpdfium_icu_normalize_nfc(const char* text, char** result) {
-    if (result) *result = strdup(text ? text : "");
-    return JPDFIUM_ERR_NOT_FOUND;
+    if (!result) return JPDFIUM_ERR_INVALID;
+    *result = strdup(text ? text : "");
+    return *result ? JPDFIUM_ERR_NOT_FOUND : JPDFIUM_ERR_ALLOC;
 }
 int32_t jpdfium_icu_break_sentences(const char*, char** json_result) {
-    if (json_result) *json_result = strdup("[]");
-    return JPDFIUM_ERR_NOT_FOUND;
+    if (!json_result) return JPDFIUM_ERR_INVALID;
+    *json_result = strdup("[]");
+    return *json_result ? JPDFIUM_ERR_NOT_FOUND : JPDFIUM_ERR_ALLOC;
 }
 int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
-    if (result) *result = strdup(text ? text : "");
-    return JPDFIUM_ERR_NOT_FOUND;
+    if (!result) return JPDFIUM_ERR_INVALID;
+    *result = strdup(text ? text : "");
+    return *result ? JPDFIUM_ERR_NOT_FOUND : JPDFIUM_ERR_ALLOC;
 }
 
 #endif  // JPDFIUM_HAS_ICU

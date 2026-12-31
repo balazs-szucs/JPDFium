@@ -1,8 +1,11 @@
 // jpdfium_json.h - Minimal JSON string escaping shared by the C bridge.
 #pragma once
 
+#include <charconv>
+#include <cmath>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace jpdfium_json {
 
@@ -49,6 +52,22 @@ inline std::string escape(std::string_view value) {
     out.reserve(value.size() + 8);
     appendEscaped(out, value);
     return out;
+}
+
+// Append a JSON number, substituting 0 for NaN/Infinity which JSON cannot
+// represent. Precision 6 matches the bridge's previous "%g" formatting.
+inline void appendNumber(std::string& out, double value) {
+    if (!std::isfinite(value)) {
+        out.push_back('0');
+        return;
+    }
+    char buf[32];
+    auto result = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::general, 6);
+    if (result.ec == std::errc()) {
+        out.append(buf, result.ptr);
+    } else {
+        out.push_back('0');
+    }
 }
 
 }  // namespace jpdfium_json

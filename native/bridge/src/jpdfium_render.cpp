@@ -1,5 +1,6 @@
 // jpdfium_render.cpp - Page rendering and page-to-image conversion.
 
+#include <epdf_view.h>
 #include <fpdf_edit.h>
 #include <fpdf_formfill.h>
 #include <fpdf_ppo.h>
@@ -16,10 +17,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -344,6 +348,9 @@ int32_t renderIntoBuffer(FPDF_PAGE page, FPDF_FORMHANDLE form, uint8_t* target,
 
 int32_t jpdfium_render_page_flags(int64_t page, int32_t dpi, int32_t flags, uint8_t** rgba,
                                   int32_t* width, int32_t* height) JPDFIUM_NOEXCEPT {
+    if (rgba) *rgba = nullptr;
+    if (width) *width = 0;
+    if (height) *height = 0;
     PageWrapper* pw = decodePage(page);
     if (!pw || !pw->page || !rgba || !width || !height) return JPDFIUM_ERR_INVALID;
     if (dpi == INT32_MIN || dpi == 0) return JPDFIUM_ERR_INVALID;
@@ -408,6 +415,9 @@ int32_t jpdfium_render_page_flags(int64_t page, int32_t dpi, int32_t flags, uint
 
 int32_t jpdfium_render_page(int64_t page, int32_t dpi, uint8_t** rgba, int32_t* width,
                             int32_t* height) {
+    if (rgba) *rgba = nullptr;
+    if (width) *width = 0;
+    if (height) *height = 0;
     try {
         return jpdfium_render_page_flags(page, dpi, 0, rgba, width, height);
 
@@ -908,6 +918,7 @@ int32_t rasterize_page_into(DocWrapper* dw, int32_t pageIndex, UniquePage& page,
 
         // Commit: the replacement now occupies the slot the original is leaving.
         FPDFPage_Delete(dw->core->doc, pageIndex);
+        ++dw->core->metadataRevision;
         ++dw->core->generation;
         // The replacement must now occupy the slot. On a malformed tree
         // where the original page object doubled as a structural object
@@ -1010,6 +1021,7 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
                 // index on a restructured tree. Invalidate page state and
                 // report the committed mutation.
                 committed = true;
+                ++core.metadataRevision;
                 ++core.generation;
                 return rc;
             }
@@ -1022,6 +1034,7 @@ int32_t jpdfium_doc_flatten_to_images(int64_t docHandle, int32_t dpi) noexcept {
         // slots. Past this point the document can no longer be restored.
         for (int i = count - 1; i >= 0; --i) FPDFPage_Delete(core.doc, i);
         committed = true;
+        ++core.metadataRevision;
         for (int i = 0; i < count; ++i) ++core.generation;
         // Same structural-object hazard as the single-page path: if an
         // original page doubled as the catalog//Pages root, deleting it
@@ -1055,19 +1068,68 @@ int jpegMemGetBlock(void* param, unsigned long position, unsigned char* pBuf, un
 int32_t jpdfium_doc_rebuild_clean(int64_t docHandle) JPDFIUM_NOEXCEPT {
     try {
         DocWrapper* dw = decodeDoc(docHandle);
-        if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!dw || !dw->core || !dw->core->doc) return JPDFIUM_ERR_INVALID;
 
-        FPDF_DOCUMENT clean = FPDF_CreateNewDocument();
-        if (!clean) return JPDFIUM_ERR_NATIVE;
-
-        int pageCount = FPDF_GetPageCount(dw->core->doc);
-        if (pageCount > 0 && !FPDF_ImportPages(clean, dw->core->doc, nullptr, 0)) {
-            FPDF_CloseDocument(clean);
-            return JPDFIUM_ERR_NATIVE;
+        const int pageCount = FPDF_GetPageCount(dw->core->doc);
+        std::vector<unsigned int> oldObjects;
+        oldObjects.reserve(static_cast<size_t>(pageCount > 0 ? pageCount : 0));
+        for (int i = 0; i < pageCount; ++i) {
+            oldObjects.push_back(EPDFDoc_GetPageObjectNumberByIndex(dw->core->doc, i));
         }
 
-        FPDF_CloseDocument(dw->core->doc);
-        dw->core->doc = clean;
+        struct DocumentCloser {
+            void operator()(FPDF_DOCUMENT document) const noexcept {
+                if (document) FPDF_CloseDocument(document);
+            }
+        };
+        std::unique_ptr<std::remove_pointer_t<FPDF_DOCUMENT>, DocumentCloser> clean(
+            FPDF_CreateNewDocument());
+        if (!clean) return JPDFIUM_ERR_NATIVE;
+
+        if (pageCount > 0 && !FPDF_ImportPages(clean.get(), dw->core->doc, nullptr, 0)) {
+            return JPDFIUM_ERR_NATIVE;
+        }
+        if (FPDF_GetPageCount(clean.get()) != pageCount) return JPDFIUM_ERR_NATIVE;
+
+        // Prepare every allocation needed to remap redaction bookkeeping
+        // before retiring the old document, so a failure leaves it untouched.
+        std::map<unsigned int, unsigned int> remap;
+        for (int i = 0; i < pageCount; ++i) {
+            const unsigned int oldObject = oldObjects[static_cast<size_t>(i)];
+            const unsigned int freshObject = EPDFDoc_GetPageObjectNumberByIndex(clean.get(), i);
+            if (oldObject && freshObject) remap.emplace(oldObject, freshObject);
+        }
+        auto remapKeys = [&](const auto& values) {
+            using Map = std::remove_cvref_t<decltype(values)>;
+            Map result;
+            for (const auto& entry : values) {
+                const auto target = remap.find(entry.first);
+                if (target != remap.end()) result.emplace(target->second, entry.second);
+            }
+            return result;
+        };
+        auto redactedMcids = remapKeys(dw->core->redactedMcids);
+        auto coverTags = remapKeys(dw->core->coverTags);
+        auto nextCoverMcid = remapKeys(dw->core->nextCoverMcid);
+
+        const std::string oldOwned = dw->core->ownedPath;
+        jpdfium_retire_document_state(dw);
+        FPDF_DOCUMENT oldDoc = dw->core->doc;
+        FPDF_DOCUMENT candidate = clean.release();
+        FPDF_CloseDocument(oldDoc);
+        dw->core->doc = candidate;
+        free(dw->core->buf);
+        dw->core->buf = nullptr;
+        dw->core->blen = 0;
+        if (!oldOwned.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(jpdfium_staging::NativePath(oldOwned), ec);
+        }
+        dw->core->ownedPath.clear();
+        dw->core->redactedMcids.swap(redactedMcids);
+        dw->core->coverTags.swap(coverTags);
+        dw->core->nextCoverMcid.swap(nextCoverMcid);
+        ++dw->core->metadataRevision;
         ++dw->core->generation;
         return JPDFIUM_OK;
     } catch (...) {
@@ -1135,6 +1197,7 @@ int32_t pageReplaceWithJpegImpl(int64_t docHandle, int32_t pageIndex, const uint
         }
 
         FPDFPage_Delete(dw->core->doc, pageIndex);
+        ++dw->core->metadataRevision;
         ++dw->core->generation;
         if (verify && !documentRoundTrips(dw->core->doc, true)) return JPDFIUM_ERR_CONTENT_MUTATED;
         return JPDFIUM_OK;

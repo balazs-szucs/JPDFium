@@ -369,14 +369,15 @@ void jpdfium_destroy() noexcept {
 int32_t jpdfium_doc_create(int64_t* handle) {
     try {
         if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
+        auto w = std::make_unique<DocWrapper>();
         FPDF_DOCUMENT doc = FPDF_CreateNewDocument();
         if (!doc) return JPDFIUM_ERR_NATIVE;
-
-        auto w = std::make_unique<DocWrapper>();
         w->core = makeDocCore(doc);
-        auto* raw = w.release();
+        auto* raw = w.get();
         DocHandleRegistry::instance().add(raw);
         *handle = encodeHandle(raw);
+        w.release();
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -386,16 +387,19 @@ int32_t jpdfium_doc_create(int64_t* handle) {
 
 int32_t jpdfium_doc_open(const char* path, int64_t* handle) {
     try {
-        if (!path || !handle) return JPDFIUM_ERR_INVALID;
+        if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
+        if (!path) return JPDFIUM_ERR_INVALID;
+        auto w = std::make_unique<DocWrapper>();
         FPDF_DOCUMENT doc = FPDF_LoadDocument(path, nullptr);
         if (!doc) return translatePdfiumError();
 
-        auto w = std::make_unique<DocWrapper>();
         // Record the source path so a later save can refuse to overwrite it.
         w->core = makeDocCore(doc, nullptr, 0, path);
-        auto* raw = w.release();
+        auto* raw = w.get();
         DocHandleRegistry::instance().add(raw);
         *handle = encodeHandle(raw);
+        w.release();
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -407,7 +411,10 @@ int32_t jpdfium_doc_open_bytes(const uint8_t* data, int64_t len, int64_t* handle
     try {
         // FPDF_LoadMemDocument takes a 32-bit int length; reject negative lengths
         // and documents larger than PDFium's API can address before copying.
-        if (!data || !handle || len <= 0 || len > INT32_MAX) return JPDFIUM_ERR_INVALID;
+        if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
+        if (!data || len <= 0 || len > INT32_MAX) return JPDFIUM_ERR_INVALID;
+        auto w = std::make_unique<DocWrapper>();
         uint8_t* copy = static_cast<uint8_t*>(malloc(static_cast<size_t>(len)));
         if (!copy) return JPDFIUM_ERR_NATIVE;
         memcpy(copy, data, static_cast<size_t>(len));
@@ -418,11 +425,11 @@ int32_t jpdfium_doc_open_bytes(const uint8_t* data, int64_t len, int64_t* handle
             return translatePdfiumError();
         }
 
-        auto w = std::make_unique<DocWrapper>();
         w->core = makeDocCore(doc, copy, len);
-        auto* raw = w.release();
+        auto* raw = w.get();
         DocHandleRegistry::instance().add(raw);
         *handle = encodeHandle(raw);
+        w.release();
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -433,7 +440,10 @@ int32_t jpdfium_doc_open_bytes(const uint8_t* data, int64_t len, int64_t* handle
 int32_t jpdfium_doc_open_bytes_protected(const uint8_t* data, int64_t len, const char* password,
                                          int64_t* handle) {
     try {
-        if (!data || !handle || len <= 0 || len > INT32_MAX) return JPDFIUM_ERR_INVALID;
+        if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
+        if (!data || len <= 0 || len > INT32_MAX) return JPDFIUM_ERR_INVALID;
+        auto w = std::make_unique<DocWrapper>();
         uint8_t* copy = static_cast<uint8_t*>(malloc(static_cast<size_t>(len)));
         if (!copy) return JPDFIUM_ERR_NATIVE;
         memcpy(copy, data, static_cast<size_t>(len));
@@ -444,11 +454,11 @@ int32_t jpdfium_doc_open_bytes_protected(const uint8_t* data, int64_t len, const
             return translatePdfiumError();
         }
 
-        auto w = std::make_unique<DocWrapper>();
         w->core = makeDocCore(doc, copy, len);
-        auto* raw = w.release();
+        auto* raw = w.get();
         DocHandleRegistry::instance().add(raw);
         *handle = encodeHandle(raw);
+        w.release();
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -458,18 +468,21 @@ int32_t jpdfium_doc_open_bytes_protected(const uint8_t* data, int64_t len, const
 
 int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64_t* handle) {
     try {
-        if (!path || !handle) return JPDFIUM_ERR_INVALID;
+        if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
+        if (!path) return JPDFIUM_ERR_INVALID;
+        auto w = std::make_unique<DocWrapper>();
         FPDF_DOCUMENT doc = FPDF_LoadDocument(path, password);
         if (!doc) return translatePdfiumError();
 
-        auto w = std::make_unique<DocWrapper>();
         // Record the source path like jpdfium_doc_open so a later save refuses
         // to overwrite its own backing file (O_TRUNC would destroy the input
         // PDFium is still reading).
         w->core = makeDocCore(doc, nullptr, 0, path);
-        auto* raw = w.release();
+        auto* raw = w.get();
         DocHandleRegistry::instance().add(raw);
         *handle = encodeHandle(raw);
+        w.release();
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -479,8 +492,10 @@ int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64
 
 int32_t jpdfium_doc_page_count(int64_t doc, int32_t* count) {
     try {
+        if (!count) return JPDFIUM_ERR_INVALID;
+        *count = 0;
         DocWrapper* w = decodeDoc(doc);
-        if (!count || !w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
         *count = FPDF_GetPageCount(w->core->doc);
         return JPDFIUM_OK;
 
@@ -561,6 +576,7 @@ bool isSaveAlias(const std::string& sourcePath, const char* destPath) {
 
 int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_bytes,
                                  int64_t* out_bytes) {
+    if (out_bytes) *out_bytes = 0;
     try {
         DocWrapper* w = decodeDoc(doc);
         if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
@@ -572,7 +588,6 @@ int32_t jpdfium_doc_save_to_file(int64_t doc, const char* path, int64_t max_byte
         // guard so the caller sees the more specific error.
         if (w->core->hasIncompleteRedaction()) return JPDFIUM_ERR_REDACT_INCOMPLETE;
         if (w->core->hasUnappliedRedactMarks()) return JPDFIUM_ERR_UNCOMMITTED_MARKS;
-        if (out_bytes) *out_bytes = 0;
 
         // Alias protection first: every save branch stages and renames over the
         // source, which would destroy the input PDFium is still reading from.
@@ -864,12 +879,14 @@ int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t add
             if (!updated) {
                 UniquePage page(FPDF_LoadPage(pdf, update.index));
                 if (!page) {
+                    if (mutated) ++w->core->metadataRevision;
                     return mutated ? JPDFIUM_ERR_CONTENT_MUTATED : JPDFIUM_ERR_NOT_FOUND;
                 }
                 FPDFPage_SetRotation(page.get(), update.target);
             }
             mutated = true;
         }
+        if (mutated) ++w->core->metadataRevision;
         return JPDFIUM_OK;
     } catch (...) {
         return JPDFIUM_ERR_NATIVE;
@@ -879,15 +896,19 @@ int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t add
 int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
     try {
         if (!handle) return JPDFIUM_ERR_INVALID;
+        *handle = 0;
         DocWrapper* w = decodeDoc(doc);
         if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
 
-        FPDF_PAGE page = FPDF_LoadPage(w->core->doc, idx);
+        UniquePage page(FPDF_LoadPage(w->core->doc, idx));
         if (!page) return JPDFIUM_ERR_NOT_FOUND;
 
-        auto* pw = new PageWrapper(page, w->core->doc, idx, w->core);
-        PageHandleRegistry::instance().add(pw);
-        *handle = encodeHandle(pw);
+        auto pw = std::make_unique<PageWrapper>(page.get(), w->core->doc, idx, w->core);
+        (void)page.release();
+        auto* raw = pw.get();
+        PageHandleRegistry::instance().add(raw);
+        *handle = encodeHandle(raw);
+        pw.release();
         return JPDFIUM_OK;
 
     } catch (...) {
@@ -958,8 +979,10 @@ void jpdfium_page_close(int64_t page) noexcept {
 
 // JSON report of the last sanitize stage ("" when none has run).
 int32_t jpdfium_doc_sanitize_report(int64_t doc, char** json) noexcept {
+    if (!json) return JPDFIUM_ERR_INVALID;
+    *json = nullptr;
     DocWrapper* w = decodeDoc(doc);
-    if (!w || !w->core || !json) return JPDFIUM_ERR_INVALID;
+    if (!w || !w->core) return JPDFIUM_ERR_INVALID;
     const std::string& rep = w->core->sanitizeReport;
     char* out = static_cast<char*>(malloc(rep.size() + 1));
     if (!out) return JPDFIUM_ERR_NATIVE;
@@ -996,12 +1019,12 @@ int64_t jpdfium_page_doc_raw_handle(int64_t page) noexcept {
 int32_t jpdfium_import_n_pages_to_one(void* srcDoc, float outputWidth, float outputHeight,
                                       int32_t cols, int32_t rows, uint8_t** output,
                                       int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     if (!srcDoc || !output || !outputLen || cols < 1 || rows < 1) return JPDFIUM_ERR_INVALID;
     if (!jpdfium_bounds::pageGeometryValid(outputWidth, outputHeight, 0.0f)) {
         return JPDFIUM_ERR_INVALID;
     }
-    *output = nullptr;
-    *outputLen = 0;
 
     // FPDF_ImportNPagesToOne constructs every source page internally and
     // dereferences a malformed page dictionary without checking it. Reject a

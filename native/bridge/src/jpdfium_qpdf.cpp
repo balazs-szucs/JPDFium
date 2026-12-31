@@ -2945,8 +2945,9 @@ extern "C" {
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts(const uint8_t* input, int64_t inputLen,
                                                   char** json) {
-    if (!input || inputLen <= 0 || !json) return -1;
+    if (!json) return -1;
     *json = nullptr;
+    if (!input || inputLen <= 0) return -1;
     try {
         auto qpdf = QPDF::create();
         qpdf->processMemoryFile("font-in", reinterpret_cast<const char*>(input),
@@ -2960,8 +2961,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts(const uint8_t* input, int64_t 
 }
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts_file(const char* in_path, char** json) {
-    if (!in_path || !*in_path || !json) return -1;
+    if (!json) return -1;
     *json = nullptr;
+    if (!in_path || !*in_path) return -1;
     try {
         auto qpdf = QPDF::create();
         qpdf->processFile(in_path);
@@ -2978,10 +2980,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex(const uint8_t* input, int64_t in
                                                 int32_t compressionLevel, int32_t objectStreamMode,
                                                 int32_t streamDataMode, int32_t decodeLevel,
                                                 int32_t jpegQuality) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
         if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
 
         OptimizeOptions options;
         options.flags = flags;
@@ -3023,13 +3025,13 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts(const uint8_t* input, int64_t in
                                                 const uint8_t* const* fonts,
                                                 const int64_t* fontLens, int32_t onlyMissing,
                                                 uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
         if (!input || inputLen <= 0 || count <= 0 || !names || !fonts || !fontLens || !output ||
             !outputLen) {
             return -1;
         }
-        *output = nullptr;
-        *outputLen = 0;
         std::vector<FontSource> sources;
         for (int32_t i = 0; i < count; ++i) {
             if (!names[i] || !*names[i] || !fonts[i] || fontLens[i] <= 0) return -1;
@@ -3093,6 +3095,8 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_replace_font_stream(const uint8_t* input, in
                                                         const char* baseFont,
                                                         const uint8_t* fontData, int64_t fontLen,
                                                         uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     if (!baseFont || !*baseFont) return -1;
     const char* names[1] = {baseFont};
     const uint8_t* fonts[1] = {fontData};
@@ -3121,9 +3125,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_force_version_file(const char* in_path, cons
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_force_version(const uint8_t* input, int64_t inputLen,
                                                   const char* version, uint8_t** output,
                                                   int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     if (!input || inputLen <= 0 || !version || !*version || !output || !outputLen) return -1;
-    *output = nullptr;
-    *outputLen = 0;
     try {
         auto pdf = QPDF::create();
         pdf->processMemoryFile("jpdfium-mem", reinterpret_cast<const char*>(input),
@@ -3151,8 +3155,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_force_version(const uint8_t* input, int64_t 
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect(const uint8_t* input, int64_t inputLen,
                                             const char* password, char** json) {
-    if (!input || inputLen <= 0 || !json) return -1;
+    if (!json) return -1;
     *json = nullptr;
+    if (!input || inputLen <= 0) return -1;
     try {
         std::string result = inspectPdf(input, inputLen, password);
         *json = strdup(result.c_str());
@@ -3164,8 +3169,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect(const uint8_t* input, int64_t inputL
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_file(const char* in_path, const char* password,
                                                  char** json) {
-    if (!in_path || !*in_path || !json) return -1;
+    if (!json) return -1;
     *json = nullptr;
+    if (!in_path || !*in_path) return -1;
     try {
         std::string result = inspectPdfFile(in_path, password);
         *json = strdup(result.c_str());
@@ -3179,9 +3185,9 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_set_docinfo(const uint8_t* input, int64_t in
                                                 const char* const* keys, const char* const* values,
                                                 int32_t count, const char* password,
                                                 uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-    *output = nullptr;
-    *outputLen = 0;
     try {
         auto result =
             setDocInfo({input, static_cast<size_t>(inputLen)}, keys, values, count, password);
@@ -3212,10 +3218,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_set_docinfo_file(const char* in_path, const 
 
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_merge(const uint8_t* const* inputs, const int64_t* inputLens,
                                           int32_t count, uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
         if (!inputs || !inputLens || count <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
 
         auto result = mergePdfs(inputs, inputLens, count);
         if (!result.ok()) {
@@ -3426,11 +3432,12 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_ranges_files(const char* in_path,
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_extract_pages(const uint8_t* input, int64_t inputLen,
                                                   const int32_t* pageIndices, int32_t pageCount,
                                                   uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
-        if (!input || inputLen <= 0 || !pageIndices || pageCount <= 0 || !output || !outputLen)
+        if (!input || inputLen <= 0 || !pageIndices || pageCount <= 0 || !output || !outputLen) {
             return -1;
-        *output = nullptr;
-        *outputLen = 0;
+        }
 
         auto result = extractPages({input, static_cast<size_t>(inputLen)}, pageIndices, pageCount);
         if (!result.ok()) {
@@ -3457,10 +3464,11 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt(const uint8_t* input, int64_t inputL
                                             const char* userPassword, const char* ownerPassword,
                                             int32_t permissions, int32_t keyLength,
                                             uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
         if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
+        if (keyLength != 128 && keyLength != 256) return -1;
 
         auto result = encryptPdf({input, static_cast<size_t>(inputLen)}, userPassword,
                                  ownerPassword, permissions, keyLength);
@@ -3487,10 +3495,10 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt(const uint8_t* input, int64_t inputL
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_decrypt(const uint8_t* input, int64_t inputLen,
                                             const char* password, uint8_t** output,
                                             int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     try {
         if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-        *output = nullptr;
-        *outputLen = 0;
 
         auto result = decryptPdf({input, static_cast<size_t>(inputLen)}, password);
         if (!result.ok()) {
@@ -3542,6 +3550,7 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_encrypt_file(const char* in_path, const char
                                                  const char* ownerPassword, int32_t permissions,
                                                  int32_t keyLength) {
     if (!in_path || !*in_path || !out_path || !*out_path) return -1;
+    if (keyLength != 128 && keyLength != 256) return -1;
     if (jpdfium_staging::SameFilePath(in_path, out_path)) return -1;
     try {
         auto qpdf = QPDF::create();
@@ -3722,14 +3731,13 @@ extern "C" {
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_optimize_ex(const uint8_t* input, int64_t inputLen,
                                                 uint8_t** output, int64_t* outputLen, int32_t,
                                                 int32_t, int32_t, int32_t, int32_t, int32_t) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-    *outputLen = inputLen;
     *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(inputLen)));
-    if (!*output) {
-        *outputLen = 0;
-        return -1;
-    }
+    if (!*output) return -1;
     memcpy(*output, input, static_cast<size_t>(inputLen));
+    *outputLen = inputLen;
     return 0;
 }
 
@@ -3747,17 +3755,65 @@ JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect(const uint8_t*, int64_t, const char*
     return *json ? 0 : -1;
 }
 
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_file(const char*, const char*, char** json) {
+    if (json) *json = nullptr;
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts(const uint8_t*, int64_t, char** json) {
+    if (json) *json = nullptr;
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_inspect_fonts_file(const char*, char** json) {
+    if (json) *json = nullptr;
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts(const uint8_t*, int64_t, int32_t,
+                                                const char* const*, const uint8_t* const*,
+                                                const int64_t*, int32_t, uint8_t** output,
+                                                int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_embed_fonts_file(const char*, const char*, int32_t,
+                                                     const char* const*, const uint8_t* const*,
+                                                     const int64_t*, int32_t) {
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_replace_font_stream(const uint8_t*, int64_t, const char*,
+                                                        const uint8_t*, int64_t, uint8_t** output,
+                                                        int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_force_version_file(const char*, const char*, const char*) {
+    return -1;
+}
+
+JPDFIUM_EXPORT int32_t jpdfium_qpdf_force_version(const uint8_t*, int64_t, const char*,
+                                                  uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
+    return -1;
+}
+
 JPDFIUM_EXPORT int32_t jpdfium_qpdf_set_docinfo(const uint8_t* input, int64_t inputLen,
                                                 const char* const*, const char* const*, int32_t,
                                                 const char*, uint8_t** output, int64_t* outputLen) {
+    if (output) *output = nullptr;
+    if (outputLen) *outputLen = 0;
     if (!input || inputLen <= 0 || !output || !outputLen) return -1;
-    *outputLen = inputLen;
     *output = static_cast<uint8_t*>(malloc(static_cast<size_t>(inputLen)));
-    if (!*output) {
-        *outputLen = 0;
-        return -1;
-    }
+    if (!*output) return -1;
     memcpy(*output, input, static_cast<size_t>(inputLen));
+    *outputLen = inputLen;
     return 0;
 }
 

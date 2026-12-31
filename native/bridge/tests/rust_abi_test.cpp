@@ -232,6 +232,15 @@ void checkSvgRasterizer() {
                                   0, &out, &outLen, nullptr, nullptr);
     CHECK(rc != JPDFIUM_OK, "svg_to_rgba rejects malformed SVG");
     CHECK(out == nullptr && outLen == 0, "svg_to_rgba clears outputs on failure");
+
+    out = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0x1234));
+    outLen = 99;
+    outW = 99;
+    outH = 99;
+    rc = jpdfium_rust_svg_to_rgba(reinterpret_cast<const uint8_t*>(badSvg), std::strlen(badSvg), 0,
+                                  0, &out, &outLen, &outW, &outH);
+    CHECK(rc != JPDFIUM_OK && out == nullptr && outLen == 0 && outW == 0 && outH == 0,
+          "svg_to_rgba clears all outputs including dimensions");
 }
 
 bool readFont(std::vector<uint8_t>& font) {
@@ -324,6 +333,17 @@ void checkFontShapingAndSubsetting() {
     CHECK(rc == JPDFIUM_OK && subset != nullptr && subsetLen > 0,
           "rust font_subset_glyphs succeeds");
     jpdfium_free_buffer(subset);
+
+    subset = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0x1234));
+    subsetLen = 99;
+    rc = jpdfium_rust_font_subset(nullptr, 0, nullptr, 0, 0, &subset, &subsetLen);
+    CHECK(rc != JPDFIUM_OK && subset == nullptr && subsetLen == 0,
+          "rust font_subset clears outputs on invalid input");
+    subset = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0x1234));
+    subsetLen = 99;
+    rc = jpdfium_rust_font_subset_glyphs(nullptr, 0, nullptr, 1, nullptr, 0, &subset, &subsetLen);
+    CHECK(rc != JPDFIUM_OK && subset == nullptr && subsetLen == 0,
+          "rust font_subset_glyphs clears outputs on invalid input");
 }
 
 }  // namespace
