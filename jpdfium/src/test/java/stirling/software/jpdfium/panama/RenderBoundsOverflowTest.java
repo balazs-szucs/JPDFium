@@ -16,4 +16,12 @@ class RenderBoundsOverflowTest {
                 () -> RenderBounds.check(Math.scalb(1.0f, 33), Math.scalb(1.0f, 33), 36, 1_000_000L));
         assertDoesNotThrow(() -> RenderBounds.check(612.0f, 792.0f, 72, 1_000_000L));
     }
+
+    @Test
+    void matchesMultiplyThenDivideGeometryAtBudgetBoundary() {
+        // (6637.5 * 1392) / 72 truncates to 128325; precomputing 1392/72 gave 128324.
+        long oldProduct = 128324L * 128324L;
+        assertThrows(JPDFiumException.class,
+                () -> RenderBounds.check(6637.5f, 6637.5f, 1392, oldProduct));
+    }
 }

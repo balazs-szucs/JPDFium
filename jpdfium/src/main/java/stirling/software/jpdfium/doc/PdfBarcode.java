@@ -227,16 +227,25 @@ public final class PdfBarcode {
             }
             /** Size of the QR code in PDF points. */
             public Builder size(float size) {
+                if (!Float.isFinite(size) || size <= 0) {
+                    throw new IllegalArgumentException("QR size must be finite and > 0");
+                }
                 this.size = size;
                 return this;
             }
             /** Position on the page. */
             public Builder position(Position pos) {
+                if (pos == null) {
+                    throw new IllegalArgumentException("QR position must not be null");
+                }
                 this.position = pos;
                 return this;
             }
             /** Margin from page edge in PDF points. */
             public Builder margin(float margin) {
+                if (!Float.isFinite(margin) || margin < 0) {
+                    throw new IllegalArgumentException("QR margin must be finite and >= 0");
+                }
                 this.margin = margin;
                 return this;
             }
@@ -252,6 +261,9 @@ public final class PdfBarcode {
             }
             /** Error correction level. */
             public Builder eccLevel(EccLevel level) {
+                if (level == null) {
+                    throw new IllegalArgumentException("QR ECC level must not be null");
+                }
                 this.eccLevel = level;
                 return this;
             }

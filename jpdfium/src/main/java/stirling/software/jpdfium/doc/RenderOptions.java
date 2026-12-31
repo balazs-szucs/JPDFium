@@ -190,6 +190,9 @@ public final class RenderOptions {
         private Builder() {}
 
         public Builder dpi(int dpi) {
+            if (dpi <= 0) {
+                throw new IllegalArgumentException("dpi must be > 0, got " + dpi);
+            }
             this.dpi = dpi;
             return this;
         }
@@ -223,6 +226,9 @@ public final class RenderOptions {
         }
         /** Set processing mode for batch operations (streaming, parallel, or both). */
         public Builder processingMode(ProcessingMode mode) {
+            if (mode == null) {
+                throw new IllegalArgumentException("processingMode must not be null");
+            }
             this.processingMode = mode;
             return this;
         }

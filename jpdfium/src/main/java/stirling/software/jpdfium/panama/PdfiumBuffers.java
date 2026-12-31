@@ -58,10 +58,16 @@ public final class PdfiumBuffers {
      * Post-generation cap for a single shared render allocation
      * ({@code jpdfium.maxRenderBytes}, 0 = disabled). Pixel count alone does
      * not express padded stride or concurrent outputs, so large retained
-     * targets are bounded in bytes as well as pixels.
+     * targets are bounded in bytes as well as pixels. Negative values are
+     * rejected with {@link IllegalStateException}.
      */
     public static long maxRenderBytes() {
-        return Long.getLong("jpdfium.maxRenderBytes", 0);
+        long v = Long.getLong("jpdfium.maxRenderBytes", 0);
+        if (v < 0) {
+            throw new IllegalStateException(
+                    "invalid jpdfium.maxRenderBytes=" + v + " (use 0 for unlimited)");
+        }
+        return v;
     }
 
     /**

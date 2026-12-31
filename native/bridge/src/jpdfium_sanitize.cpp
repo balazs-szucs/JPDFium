@@ -213,6 +213,21 @@ struct CmapEntry {
     std::string utf16be;  // destination UTF-16BE bytes
 };
 
+// A ToUnicode source code is at most 4 bytes (ISO 32000-2, 9.10.3); cap the
+// expanded table too so a malformed bfrange cannot force unbounded work.
+constexpr size_t kMaxCmapCodeBytes = 4;
+constexpr size_t kMaxCmapEntries = 1u << 20;
+
+// Parse a 1..maxBytes big-endian unsigned integer without signed shifts or
+// overflow. Rejects empty and overlong byte strings.
+bool parseCmapCode(const std::string& bytes, size_t maxBytes, uint32_t& out) {
+    if (bytes.empty() || bytes.size() > maxBytes) return false;
+    uint32_t v = 0;
+    for (unsigned char c : bytes) v = (v << 8) | c;
+    out = v;
+    return true;
+}
+
 // NOTE: qpdf's tokenizer returns the DECODED BYTES of hex strings in
 // getValue(), so CMap operands arrive as raw byte strings and are consumed
 // as such (no hex re-parse). bfchar/bfrange operands are required to be hex
@@ -243,13 +258,13 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
     bool havePending = false;
 
     auto flushBfChar = [&]() {
-        if (pendingHex.size() >= 2) {
+        if (pendingHex.size() >= 2 && out.size() < kMaxCmapEntries) {
             const std::string& codeBytes = pendingHex[0];
             const std::string& uniBytes = pendingHex[1];
-            if (!codeBytes.empty()) {
-                int code = 0;
-                for (unsigned char c : codeBytes) code = (code << 8) | c;
-                out.push_back(CmapEntry{code, static_cast<int>(codeBytes.size()), uniBytes});
+            uint32_t code = 0;
+            if (parseCmapCode(codeBytes, kMaxCmapCodeBytes, code)) {
+                out.push_back(CmapEntry{static_cast<int>(code), static_cast<int>(codeBytes.size()),
+                                        uniBytes});
             }
         }
         pendingHex.clear();
@@ -260,27 +275,33 @@ bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& 
             const std::string& loBytes = pendingHex[0];
             const std::string& hiBytes = pendingHex[1];
             const std::string& uniBytes = pendingHex[2];
-            if (!loBytes.empty() && loBytes.size() == hiBytes.size() && !uniBytes.empty()) {
-                int lo = 0, hi = 0;
-                for (unsigned char c : loBytes) lo = (lo << 8) | c;
-                for (unsigned char c : hiBytes) hi = (hi << 8) | c;
+            uint32_t lo = 0;
+            uint32_t hi = 0;
+            if (loBytes.size() == hiBytes.size() && parseCmapCode(loBytes, kMaxCmapCodeBytes, lo) &&
+                parseCmapCode(hiBytes, kMaxCmapCodeBytes, hi) && lo <= hi) {
                 if (pendingHex.size() == 3) {
-                    // consecutive form: lo..hi -> u..u+n
-                    int unicode = 0;
-                    for (unsigned char c : uniBytes) unicode = (unicode << 8) | c;
-                    for (int code = lo; code <= hi; code++) {
-                        std::string ub(2, '\0');
-                        ub[0] = static_cast<char>((unicode >> 8) & 0xFF);
-                        ub[1] = static_cast<char>(unicode & 0xFF);
-                        out.push_back(CmapEntry{code, static_cast<int>(loBytes.size()), ub});
-                        unicode++;
+                    // consecutive form: lo..hi -> u..u+n (2-byte UTF-16 code units)
+                    uint32_t unicode = 0;
+                    if (parseCmapCode(uniBytes, 2, unicode)) {
+                        for (uint32_t code = lo; code <= hi && out.size() < kMaxCmapEntries;
+                             code++) {
+                            std::string ub(2, '\0');
+                            ub[0] = static_cast<char>((unicode >> 8) & 0xFF);
+                            ub[1] = static_cast<char>(unicode & 0xFF);
+                            out.push_back(CmapEntry{static_cast<int>(code),
+                                                    static_cast<int>(loBytes.size()), ub});
+                            unicode = (unicode + 1) & 0xFFFFu;
+                            if (code == hi) break;
+                        }
                     }
                 } else {
                     // list form: pendingHex[2..] are the unicodes
-                    for (int code = lo, k = 2;
-                         code <= hi && k < static_cast<int>(pendingHex.size()); code++, k++) {
-                        out.push_back(
-                            CmapEntry{code, static_cast<int>(loBytes.size()), pendingHex[k]});
+                    uint32_t code = lo;
+                    for (size_t k = 2; k < pendingHex.size() && out.size() < kMaxCmapEntries; k++) {
+                        out.push_back(CmapEntry{static_cast<int>(code),
+                                                static_cast<int>(loBytes.size()), pendingHex[k]});
+                        if (code == hi) break;
+                        code++;
                     }
                 }
             }
@@ -358,11 +379,11 @@ std::string rebuildCmap(const std::vector<CmapEntry>& entries, const std::set<in
     os << kept.size() << " beginbfchar\n";
     for (const auto* e : kept) {
         os << '<';
-        if (e->codeBytes == 1) {
-            os << hexd[(e->code >> 4) & 0xF] << hexd[e->code & 0xF];
-        } else {
-            os << hexd[(e->code >> 12) & 0xF] << hexd[(e->code >> 8) & 0xF]
-               << hexd[(e->code >> 4) & 0xF] << hexd[e->code & 0xF];
+        int width = e->codeBytes >= 1 && e->codeBytes <= 4 ? e->codeBytes : 2;
+        uint32_t raw = static_cast<uint32_t>(e->code);
+        for (int b = width - 1; b >= 0; b--) {
+            unsigned byteVal = (raw >> (8 * b)) & 0xFFu;
+            os << hexd[byteVal >> 4] << hexd[byteVal & 0xF];
         }
         os << "> <";
         for (unsigned char c : e->utf16be) os << hexd[(c >> 4) & 0xF] << hexd[c & 0xF];

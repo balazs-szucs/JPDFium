@@ -758,6 +758,9 @@ public final class PdfColorConverter {
 
             /** JPEG quality 1-100 for CMYK image re-encoding. */
             public Builder jpegQuality(int v) {
+                if (v < 1 || v > 100) {
+                    throw new IllegalArgumentException("jpegQuality must be 1-100, got " + v);
+                }
                 this.jpegQuality = v;
                 return this;
             }

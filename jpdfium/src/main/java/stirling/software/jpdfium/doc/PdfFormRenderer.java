@@ -86,8 +86,12 @@ public final class PdfFormRenderer {
         // must not first reserve width*height*4 bytes of native memory.
         int stride = Math.multiplyExact(width, 4);
         long required = (long) stride * height;
+        long pixels = (long) width * height;
+        if (pixels > Integer.MAX_VALUE) {
+            throw new FormFillException("render size " + width + "x" + height + " is too large");
+        }
         long maxPixels = JpdfiumLib.maxRenderPixels();
-        if (maxPixels > 0 && (long) width * height > maxPixels) {
+        if (maxPixels > 0 && pixels > maxPixels) {
             throw new FormFillException("render size " + width + "x" + height
                     + " exceeds jpdfium.maxRenderPixels=" + maxPixels);
         }

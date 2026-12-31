@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -383,6 +384,8 @@ static int32_t repair_pipeline(const uint8_t* input, int64_t inputLen, uint8_t**
                 std::vector<uint8_t> patched;
                 patched.reserve(static_cast<size_t>(inputLen) + 32);
                 for (int delta : deltas) {
+                    if (delta > 0 && span.offset > std::numeric_limits<long long>::max() - delta)
+                        continue;
                     const long long newOffset = span.offset + delta;
                     if (newOffset < 0) continue;
                     const std::string newOffsetStr = std::to_string(newOffset);

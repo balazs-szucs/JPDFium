@@ -278,6 +278,7 @@ static bool renderIntoArgsValid(uint64_t target_capacity, int32_t width, int32_t
     if (width <= 0 || height <= 0 || stride <= 0) return false;
     int64_t minStride = static_cast<int64_t>(width) * 4;
     if (minStride > INT32_MAX) return false;
+    if (static_cast<int64_t>(width) * static_cast<int64_t>(height) > INT32_MAX) return false;
     if (static_cast<int64_t>(stride) < minStride) return false;
     // Capacity must cover all padded rows, not just the last pixel: every
     // native write path (bitmap creation, background fill, conversion) walks

@@ -106,18 +106,27 @@ public final class ProcessingMode {
 
         /** Set the number of parallel threads (1 = sequential). */
         public Builder parallel(int threads) {
+            if (threads < 1) {
+                throw new IllegalArgumentException("parallel threads must be >= 1, got " + threads);
+            }
             this.parallelism = threads;
             return this;
         }
 
         /** Pages per parallel chunk (0 = auto). */
         public Builder chunkSize(int size) {
+            if (size < 0) {
+                throw new IllegalArgumentException("chunkSize must be >= 0, got " + size);
+            }
             this.chunkSize = size;
             return this;
         }
 
         /** Pages between streaming flush cycles (default: 50). */
         public Builder flushInterval(int interval) {
+            if (interval < 1) {
+                throw new IllegalArgumentException("flushInterval must be >= 1, got " + interval);
+            }
             this.flushInterval = interval;
             return this;
         }

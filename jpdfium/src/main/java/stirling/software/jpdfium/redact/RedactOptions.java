@@ -221,6 +221,9 @@ public final class RedactOptions {
 
         /** Extra padding in PDF points around each match (default: 0). */
         public Builder padding(float pts) {
+            if (!Float.isFinite(pts) || pts < 0) {
+                throw new IllegalArgumentException("padding must be finite and >= 0");
+            }
             this.padding = pts;
             return this;
         }
@@ -277,6 +280,9 @@ public final class RedactOptions {
 
         /** DPI for image conversion (default: 150). Only used if convertToImage is true. */
         public Builder imageDpi(int dpi) {
+            if (dpi <= 0) {
+                throw new IllegalArgumentException("imageDpi must be > 0");
+            }
             this.imageDpi = dpi;
             return this;
         }
@@ -398,6 +404,9 @@ public final class RedactOptions {
 
         /** Coreference window size in sentences (default: 2). */
         public Builder coreferenceWindow(int n) {
+            if (n < 0) {
+                throw new IllegalArgumentException("coreferenceWindow must be >= 0");
+            }
             this.coreferenceWindow = n;
             return this;
         }
@@ -410,6 +419,9 @@ public final class RedactOptions {
 
         /** Set processing mode for batch operations (streaming, parallel, or both). */
         public Builder processingMode(ProcessingMode mode) {
+            if (mode == null) {
+                throw new IllegalArgumentException("processingMode must not be null");
+            }
             this.processingMode = mode;
             return this;
         }

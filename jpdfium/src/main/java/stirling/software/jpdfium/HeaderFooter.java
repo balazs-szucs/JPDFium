@@ -84,6 +84,9 @@ public final class HeaderFooter {
         }
 
         public Builder size(float fontSize) {
+            if (!Float.isFinite(fontSize) || fontSize <= 0) {
+                throw new IllegalArgumentException("fontSize must be finite and > 0");
+            }
             this.fontSize = fontSize;
             return this;
         }
@@ -94,6 +97,9 @@ public final class HeaderFooter {
         }
 
         public Builder margin(float margin) {
+            if (!Float.isFinite(margin) || margin < 0) {
+                throw new IllegalArgumentException("margin must be finite and >= 0");
+            }
             this.margin = margin;
             return this;
         }

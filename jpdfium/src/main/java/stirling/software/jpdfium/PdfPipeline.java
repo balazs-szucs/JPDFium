@@ -286,7 +286,7 @@ public final class PdfPipeline {
         int parallelism = mode.parallelism();
         int pagesPerChunk = mode.chunkSize() > 0
                 ? mode.chunkSize()
-                : Math.max(1, (totalPages + parallelism - 1) / parallelism);
+                : Math.max(1, (int) (((long) totalPages + parallelism - 1L) / parallelism));
 
         List<int[]> chunks = new ArrayList<>();
         for (int start = 0; start < totalPages; start += pagesPerChunk) {
@@ -453,7 +453,7 @@ public final class PdfPipeline {
         int parallelism = mode.parallelism();
         int pagesPerChunk = mode.chunkSize() > 0
                 ? mode.chunkSize()
-                : Math.max(1, (totalPages + parallelism - 1) / parallelism);
+                : Math.max(1, (int) (((long) totalPages + parallelism - 1L) / parallelism));
 
         List<int[]> chunks = new ArrayList<>();
         for (int start = 0; start < totalPages; start += pagesPerChunk) {

@@ -109,6 +109,9 @@ public final class GlyphRedactor {
             }
 
             public Builder padding(float pts) {
+                if (!Float.isFinite(pts) || pts < 0) {
+                    throw new IllegalArgumentException("padding must be finite and >= 0");
+                }
                 this.padding = pts;
                 return this;
             }

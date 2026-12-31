@@ -902,9 +902,14 @@ public final class JpdfiumLib {
             throw new IllegalStateException("targetBitmap scope is not alive/accessible on this thread");
         }
         int stride = checkedRgbaStride(width);
+        long pixels = (long) width * height;
+        if (pixels > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "render dimensions too large: " + width + "x" + height);
+        }
         long requiredSize = (long) stride * height;
         long maxPixels = maxRenderPixels();
-        if (maxPixels > 0 && (long) width * height > maxPixels) {
+        if (maxPixels > 0 && pixels > maxPixels) {
             throw new JPDFiumException(String.format(
                     "refusing to render %dx%d pixels - exceeds jpdfium.maxRenderPixels=%d. "
                             + "Reduce the dimensions or raise -Djpdfium.maxRenderPixels (0 disables the bound)",

@@ -160,7 +160,9 @@ public final class ImageToPdfOptions {
 
         /** Page margin in PDF points (default: 36 = 0.5 inch) */
         public Builder margin(float points) {
-            if (points < 0) throw new IllegalArgumentException("Margin must be >= 0");
+            if (!Float.isFinite(points) || points < 0) {
+                throw new IllegalArgumentException("Margin must be finite and >= 0");
+            }
             this.margin = points;
             return this;
         }

@@ -60,6 +60,9 @@ public final class Watermark {
 
     /** Create a text watermark builder. */
     public static TextBuilder text(String text) {
+        if (text == null) {
+            throw new IllegalArgumentException("text must not be null");
+        }
         return new TextBuilder(text);
     }
 
@@ -73,6 +76,9 @@ public final class Watermark {
 
     /** Create an image watermark builder from a BufferedImage. */
     public static ImageBuilder image(BufferedImage image) {
+        if (image == null) {
+            throw new IllegalArgumentException("image must not be null");
+        }
         return new ImageBuilder(image);
     }
 
@@ -113,6 +119,9 @@ public final class Watermark {
         }
 
         public TextBuilder size(float fontSize) {
+            if (!Float.isFinite(fontSize) || fontSize <= 0) {
+                throw new IllegalArgumentException("fontSize must be finite and > 0");
+            }
             this.fontSize = fontSize;
             return this;
         }
@@ -123,21 +132,33 @@ public final class Watermark {
         }
 
         public TextBuilder rotation(float degrees) {
+            if (!Float.isFinite(degrees)) {
+                throw new IllegalArgumentException("rotation must be finite");
+            }
             this.rotation = degrees;
             return this;
         }
 
         public TextBuilder opacity(float opacity) {
+            if (!Float.isFinite(opacity)) {
+                throw new IllegalArgumentException("opacity must be finite");
+            }
             this.opacity = Math.clamp(opacity, 0, 1);
             return this;
         }
 
         public TextBuilder position(Position position) {
+            if (position == null) {
+                throw new IllegalArgumentException("position must not be null");
+            }
             this.position = position;
             return this;
         }
 
         public TextBuilder margin(float margin) {
+            if (!Float.isFinite(margin) || margin < 0) {
+                throw new IllegalArgumentException("margin must be finite and >= 0");
+            }
             this.margin = margin;
             return this;
         }
@@ -163,21 +184,33 @@ public final class Watermark {
         }
 
         public ImageBuilder opacity(float opacity) {
+            if (!Float.isFinite(opacity)) {
+                throw new IllegalArgumentException("opacity must be finite");
+            }
             this.opacity = Math.clamp(opacity, 0, 1);
             return this;
         }
 
         public ImageBuilder position(Position position) {
+            if (position == null) {
+                throw new IllegalArgumentException("position must not be null");
+            }
             this.position = position;
             return this;
         }
 
         public ImageBuilder margin(float margin) {
+            if (!Float.isFinite(margin) || margin < 0) {
+                throw new IllegalArgumentException("margin must be finite and >= 0");
+            }
             this.margin = margin;
             return this;
         }
 
         public ImageBuilder scale(float scale) {
+            if (!Float.isFinite(scale)) {
+                throw new IllegalArgumentException("scale must be finite");
+            }
             this.scale = Math.clamp(scale, 0.01f, 1.0f);
             return this;
         }

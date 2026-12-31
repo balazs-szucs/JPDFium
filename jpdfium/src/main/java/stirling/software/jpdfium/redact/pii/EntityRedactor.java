@@ -121,11 +121,14 @@ public final class EntityRedactor implements AutoCloseable {
 
             Set<Integer> expandedIndices = new HashSet<>();
             for (int idx : entitySentenceIndices) {
-                for (int w = -coreferenceWindow; w <= coreferenceWindow; w++) {
-                    int target = idx + w;
-                    if (target >= 0 && target < sentences.size()) {
-                        expandedIndices.add(target);
-                    }
+                // Clamp the window to the sentence range instead of iterating
+                // over every out-of-range offset (which can overflow for a
+                // large window or scan billions of irrelevant indices).
+                int from = Math.max(0, idx - coreferenceWindow);
+                int to = (int) Math.min((long) sentences.size() - 1L,
+                        (long) idx + coreferenceWindow);
+                for (int target = from; target <= to; target++) {
+                    expandedIndices.add(target);
                 }
             }
 
@@ -251,6 +254,9 @@ public final class EntityRedactor implements AutoCloseable {
          * Default: 2.
          */
         public Builder coreferenceWindow(int sentences) {
+            if (sentences < 0) {
+                throw new IllegalArgumentException("coreferenceWindow must be >= 0");
+            }
             this.coreferenceWindow = sentences;
             return this;
         }

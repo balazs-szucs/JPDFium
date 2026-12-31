@@ -153,7 +153,13 @@ public record RenderResult(int width, int height, byte[] rgba) {
      * and grayscale/binary luminance mapping for maximum compression efficiency.
      */
     public byte[] toFrame(boolean hasAlpha, ColorType colorType) {
-        byte[] frame = new byte[8 + rgba.length];
+        int len = requireRgbaPixels();
+        long frameSize = 8L + 4L * len;
+        if (frameSize > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "frame too large for " + width + "x" + height + " pixels");
+        }
+        byte[] frame = new byte[(int) frameSize];
         frame[0] = (byte) (width & 0xFF);
         frame[1] = (byte) ((width >> 8) & 0xFF);
         frame[2] = (byte) ((width >> 16) & 0xFF);
@@ -163,7 +169,6 @@ public record RenderResult(int width, int height, byte[] rgba) {
         frame[6] = (byte) ((height >> 16) & 0xFF);
         frame[7] = (byte) ((height >> 24) & 0xFF);
         boolean isGray = (colorType == ColorType.GRAY || colorType == ColorType.BINARY);
-        int len = width * height;
         for (int i = 0; i < len; i++) {
             int srcOff = i * 4;
             int dstOff = 8 + srcOff;

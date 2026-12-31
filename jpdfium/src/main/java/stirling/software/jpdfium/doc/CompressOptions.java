@@ -174,11 +174,17 @@ public final class CompressOptions {
 
         /** JPEG compression quality (1-100). -1 to skip image recompression. */
         public Builder imageQuality(int q) {
+            if (q < -1 || q > 100) {
+                throw new IllegalArgumentException("imageQuality must be -1 or 0-100, got " + q);
+            }
             this.imageQuality = q;
             return this;
         }
         /** Maximum image DPI. Images above this will be downsampled. -1 to skip. */
         public Builder maxImageDpi(int dpi) {
+            if (dpi < -1) {
+                throw new IllegalArgumentException("maxImageDpi must be -1 or >= 0, got " + dpi);
+            }
             this.maxImageDpi = dpi;
             return this;
         }
@@ -266,6 +272,9 @@ public final class CompressOptions {
 
         /** Set processing mode for batch operations (streaming, parallel, or both). */
         public Builder processingMode(ProcessingMode mode) {
+            if (mode == null) {
+                throw new IllegalArgumentException("processingMode must not be null");
+            }
             this.processingMode = mode;
             return this;
         }

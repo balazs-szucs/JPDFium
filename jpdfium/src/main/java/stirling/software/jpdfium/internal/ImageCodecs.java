@@ -531,7 +531,8 @@ public final class ImageCodecs {
     public static byte[] frameFromImage(BufferedImage img) {
         int w = img.getWidth();
         int h = img.getHeight();
-        if (w <= 0 || h <= 0 || 8L + (long) w * h * 4L > Integer.MAX_VALUE) {
+        if (w <= 0 || h <= 0
+                || (long) w * h > (Integer.MAX_VALUE - 8L) / 4L) {
             throw new IllegalArgumentException("Image too large: " + w + "x" + h);
         }
         if (MAX_IMAGE_DIMENSION > 0
@@ -617,7 +618,8 @@ public final class ImageCodecs {
         }
         int w = readLeInt32(frame, 0);
         int h = readLeInt32(frame, 4);
-        if (w <= 0 || h <= 0 || (long) w * h * 4L > frame.length - 8L) {
+        long availablePixels = (frame.length - 8L) / 4L;
+        if (w <= 0 || h <= 0 || (long) w * h > availablePixels) {
             throw new IllegalArgumentException("Invalid frame dimensions or payload length: " + w + "x" + h);
         }
         if (MAX_IMAGE_DIMENSION > 0 && (w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION)) {
