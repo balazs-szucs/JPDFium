@@ -104,6 +104,7 @@ FPDF_BITMAP decodeWithExternalDecoder(FPDF_PAGEOBJECT imageObj, unsigned int src
         foreign = true;
     }
     if (!foreign) return nullptr;
+    if (srcW == 0 || srcH == 0) return nullptr;
     // Over budget: no decode, so the image fails closed and is removed whole.
     const uint64_t pixels = static_cast<uint64_t>(srcW) * srcH;
     if (pixels > kMaxExternalDecodePixels) return nullptr;
@@ -458,8 +459,13 @@ bool isGrayRamp(const QPDFObjectHandle& cs) {
     if (lookup.isString()) {
         table = lookup.getStringValue();
     } else if (lookup.isStream()) {
-        std::shared_ptr<Buffer> data = lookup.getStreamData(qpdf_dl_generalized);
-        table.assign(reinterpret_cast<const char*>(data->getBuffer()), data->getSize());
+        try {
+            std::shared_ptr<Buffer> data = lookup.getStreamData(qpdf_dl_generalized);
+            if (!data || !data->getBuffer()) return false;
+            table.assign(reinterpret_cast<const char*>(data->getBuffer()), data->getSize());
+        } catch (std::exception&) {
+            return false;
+        }
     } else {
         return false;
     }
@@ -501,7 +507,14 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
             }
         }
         if (!sizeMatches || !isGrayRamp(dict.getKey("/ColorSpace"))) continue;
-        std::shared_ptr<Buffer> data = obj.getStreamData(qpdf_dl_generalized);
+        if (static_cast<uint64_t>(w) > SIZE_MAX / static_cast<uint64_t>(h)) continue;
+        std::shared_ptr<Buffer> data;
+        try {
+            data = obj.getStreamData(qpdf_dl_generalized);
+        } catch (std::exception&) {
+            continue;
+        }
+        if (!data || !data->getBuffer()) continue;
         const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
         if (data->getSize() != n) continue;
         const uint8_t* gray = data->getBuffer();

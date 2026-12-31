@@ -2,15 +2,25 @@ package stirling.software.jpdfium;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
 import stirling.software.jpdfium.doc.CompressOptions;
 import stirling.software.jpdfium.internal.ImageCodecs;
+import stirling.software.jpdfium.internal.PixelFormat;
+import stirling.software.jpdfium.internal.RenderedPageView;
+import stirling.software.jpdfium.model.ImageFormat;
 import stirling.software.jpdfium.model.RenderResult;
+import stirling.software.jpdfium.spi.ImageCodec;
 
 /** Regression tests for overflow/validation bugs in the Java hot paths. */
 class HotPathGuardRegressionTest {
@@ -63,6 +73,61 @@ class HotPathGuardRegressionTest {
         writeLeInt32(negative, 4, 1);
         assertThrows(IllegalArgumentException.class,
                 () -> ImageCodecs.imageFromFrame(negative, false));
+    }
+
+    @Test
+    void encodeViewRejectsOversizedPixelPayloadBeforeCasting() throws Exception {
+        ImageCodec codec = new ImageCodec() {
+            @Override
+            public String name() {
+                return "test";
+            }
+
+            @Override
+            public boolean canEncode(ImageFormat format) {
+                return true;
+            }
+
+            @Override
+            public List<byte[]> decodeFrames(Path path) {
+                return List.of();
+            }
+
+            @Override
+            public byte[] decodeFrame(byte[] data) {
+                return data;
+            }
+
+            @Override
+            public byte[] encodeFrame(byte[] frame, ImageFormat format, int quality) {
+                return frame;
+            }
+        };
+        try (Arena arena = Arena.ofShared()) {
+            MemorySegment huge = arena.allocate(8).reinterpret(Integer.MAX_VALUE);
+            RenderedPageView view = new RenderedPageView(
+                    1, 1, 4, 4, PixelFormat.RGBA_STRAIGHT, huge, null);
+            assertThrows(IOException.class, () -> codec.encodeView(view, ImageFormat.PNG, 90));
+        }
+    }
+
+    @Test
+    void imageCodecsFallbackEncodeRejectsOversizedTightView() throws Exception {
+        try (Arena arena = Arena.ofShared()) {
+            MemorySegment huge = arena.allocate(8).reinterpret(Integer.MAX_VALUE);
+            RenderedPageView view = new RenderedPageView(
+                    1, 1, 4, 4, PixelFormat.RGBA_STRAIGHT, huge, null);
+            assertThrows(IOException.class,
+                    () -> ImageCodecs.encodeView(view, ImageFormat.PNG, 90));
+        }
+    }
+
+    @Test
+    void renderedPageViewTightCheckUsesWideMultiplication() {
+        RenderedPageView view = new RenderedPageView(
+                1 << 30, 1, 0, 4, PixelFormat.RGBA_STRAIGHT,
+                MemorySegment.ofArray(new byte[0]), null);
+        assertFalse(view.isTight());
     }
 
     @Test

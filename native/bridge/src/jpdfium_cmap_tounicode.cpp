@@ -125,37 +125,41 @@ ParseResult parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<Entry
     bool havePending = false;
     ParseResult failure = ParseResult::Empty;
 
-    auto recordFailure = [&](AddResult r) {
-        if (r == AddResult::EntryLimitExceeded) {
-            failure = ParseResult::EntryLimitExceeded;
-        } else if (r == AddResult::Unsupported) {
-            failure = ParseResult::Unsupported;
-        }
+    auto resultOf = [](AddResult r) -> ParseResult {
+        if (r == AddResult::EntryLimitExceeded) return ParseResult::EntryLimitExceeded;
+        if (r == AddResult::Unsupported) return ParseResult::Unsupported;
+        return ParseResult::Ok;
+    };
+    auto isFailure = [](ParseResult r) {
+        return r == ParseResult::EntryLimitExceeded || r == ParseResult::Unsupported;
     };
 
-    auto flushBfChar = [&]() {
-        if (pendingHex.empty()) return;
-        if (pendingHex.size() < 2) {
-            failure = ParseResult::Unsupported;
-        } else {
-            recordFailure(appendBfChar(out, limits, pendingHex[0], pendingHex[1]));
-        }
+    auto flushBfChar = [&]() -> ParseResult {
+        if (pendingHex.empty()) return ParseResult::Empty;
+        ParseResult result =
+            pendingHex.size() < 2
+                ? ParseResult::Unsupported
+                : resultOf(appendBfChar(out, limits, pendingHex[0], pendingHex[1]));
         pendingHex.clear();
         havePending = false;
+        return result;
     };
-    auto flushBfRange = [&]() {
-        if (pendingHex.empty()) return;
+    auto flushBfRange = [&]() -> ParseResult {
+        if (pendingHex.empty()) return ParseResult::Empty;
+        ParseResult result;
         if (pendingHex.size() < 3) {
-            failure = ParseResult::Unsupported;
+            result = ParseResult::Unsupported;
         } else if (pendingHex.size() == 3) {
-            recordFailure(
+            result = resultOf(
                 appendBfRangeConsecutive(out, limits, pendingHex[0], pendingHex[1], pendingHex[2]));
         } else {
-            recordFailure(appendBfRangeList(out, limits, pendingHex[0], pendingHex[1],
-                                            std::span<const std::string>(pendingHex).subspan(2)));
+            result =
+                resultOf(appendBfRangeList(out, limits, pendingHex[0], pendingHex[1],
+                                           std::span<const std::string>(pendingHex).subspan(2)));
         }
         pendingHex.clear();
         havePending = false;
+        return result;
     };
 
     while (failure == ParseResult::Empty) {
@@ -168,31 +172,59 @@ ParseResult parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<Entry
         size_t line = lineOf(is->getLastOffset());
         // A newline inside an entry group terminates the current entry.
         if (havePending && line != pendingLine) {
+            ParseResult result = ParseResult::Empty;
             if (section == CmapSection::BfChar)
-                flushBfChar();
+                result = flushBfChar();
             else if (section == CmapSection::BfRange)
-                flushBfRange();
-            if (failure != ParseResult::Empty) break;
+                result = flushBfRange();
+            if (isFailure(result)) {
+                failure = result;
+                break;
+            }
         }
         if (tt == QPDFTokenizer::tt_word) {
             const std::string& w = t.getValue();
             if (w == "beginbfchar") {
-                flushBfRange();
-                if (failure == ParseResult::Empty) section = CmapSection::BfChar;
+                ParseResult result = flushBfRange();
+                if (isFailure(result)) {
+                    failure = result;
+                    break;
+                }
+                section = CmapSection::BfChar;
             } else if (w == "beginbfrange") {
-                flushBfChar();
-                if (failure == ParseResult::Empty) section = CmapSection::BfRange;
+                ParseResult result = flushBfChar();
+                if (isFailure(result)) {
+                    failure = result;
+                    break;
+                }
+                section = CmapSection::BfRange;
             } else if (w == "endbfchar") {
-                flushBfChar();
-                if (failure == ParseResult::Empty) section = CmapSection::None;
+                ParseResult result = flushBfChar();
+                if (isFailure(result)) {
+                    failure = result;
+                    break;
+                }
+                section = CmapSection::None;
             } else if (w == "endbfrange") {
-                flushBfRange();
-                if (failure == ParseResult::Empty) section = CmapSection::None;
+                ParseResult result = flushBfRange();
+                if (isFailure(result)) {
+                    failure = result;
+                    break;
+                }
+                section = CmapSection::None;
             } else if (w.starts_with("begin")) {
                 // unrelated section: flush pending entries and ignore it
-                flushBfChar();
-                if (failure == ParseResult::Empty) flushBfRange();
-                if (failure == ParseResult::Empty) section = CmapSection::None;
+                ParseResult result = flushBfChar();
+                if (isFailure(result)) {
+                    failure = result;
+                    break;
+                }
+                result = flushBfRange();
+                if (isFailure(result)) {
+                    failure = result;
+                    break;
+                }
+                section = CmapSection::None;
             }
         } else if (tt == QPDFTokenizer::tt_string) {
             if (section != CmapSection::None) {
@@ -203,10 +235,12 @@ ParseResult parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<Entry
         }
     }
     if (failure == ParseResult::Empty) {
+        ParseResult result = ParseResult::Empty;
         if (section == CmapSection::BfChar)
-            flushBfChar();
+            result = flushBfChar();
         else if (section == CmapSection::BfRange)
-            flushBfRange();
+            result = flushBfRange();
+        if (isFailure(result)) failure = result;
     }
     if (failure != ParseResult::Empty) {
         out.clear();

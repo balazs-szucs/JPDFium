@@ -291,6 +291,7 @@ std::string IndexedLookupBytes(QPDFObjectHandle lookup) {
     if (lookup.isString()) return lookup.getStringValue();
     if (!lookup.isStream()) return {};
     std::shared_ptr<Buffer> b = lookup.getStreamData(qpdf_dl_all);
+    if (!b || !b->getBuffer() || b->getSize() == 0) return {};
     return std::string(reinterpret_cast<const char*>(b->getBuffer()), b->getSize());
 }
 
@@ -310,8 +311,11 @@ ColourSpaceInfo Converter::ClassifyIndexed(const QPDFObjectHandle& cs, int depth
         return info;
     }
     const std::string raw = IndexedLookupBytes(lookup);
-    const int hival = cs.getArrayItem(2).isInteger() ? cs.getArrayItem(2).getIntValueAsInt() : -1;
-    if (hival < 0 || hival > 255 || raw.size() < static_cast<size_t>(hival + 1) * 3) return info;
+    const int64_t hival64 = cs.getArrayItem(2).isInteger() ? cs.getArrayItem(2).getIntValue() : -1;
+    if (hival64 < 0 || hival64 > 255 || raw.size() < static_cast<size_t>(hival64 + 1) * 3) {
+        return info;
+    }
+    const int hival = static_cast<int>(hival64);
     std::string converted;
     converted.reserve(static_cast<size_t>(hival + 1) * 4);
     for (int i = 0; i <= hival; ++i) {
@@ -449,8 +453,10 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
     for (int i = 0; i < size.getArrayNItems(); ++i) {
         if (!size.getArrayItem(i).isInteger() || size.getArrayItem(i).getIntValue() < 1)
             return false;
-        samples *= size.getArrayItem(i).getIntValue();
-        if (samples > (1 << 22)) return false;
+        constexpr int64_t kMaxSamples = int64_t{1} << 22;
+        const int64_t dim = size.getArrayItem(i).getIntValue();
+        if (dim > kMaxSamples || samples > kMaxSamples / dim) return false;
+        samples *= dim;
     }
     double decode[6];
     QPDFObjectHandle decode_obj = dict.getKey("/Decode");
@@ -873,36 +879,43 @@ void ColourFilter::FlushInline() {
                 tmp.getDict().replaceKey("/DecodeParms", dict.getKey("/DecodeParms"));
             }
             std::shared_ptr<Buffer> decoded = tmp.getStreamData(qpdf_dl_all);
-            const int w = dict.getKey("/Width").getIntValueAsInt();
-            const int h = dict.getKey("/Height").getIntValueAsInt();
-            if (decoded && w > 0 && h > 0 &&
-                decoded->getSize() >= static_cast<size_t>(w) * static_cast<size_t>(h) * 3) {
-                const uint8_t* p = decoded->getBuffer();
-                std::string hex;
-                static const char* digits = "0123456789ABCDEF";
-                hex.reserve(static_cast<size_t>(w) * h * 8 + 2);
-                for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
-                    double out[4];
-                    RgbToCmyk(owner_.o_, p[i * 3] / 255.0, p[i * 3 + 1] / 255.0,
-                              p[i * 3 + 2] / 255.0, false, out);
-                    for (double v : out) {
-                        const int byte = static_cast<int>(std::lround(Clamp01(v) * 255.0));
-                        hex.push_back(digits[byte >> 4]);
-                        hex.push_back(digits[byte & 15]);
+            const int64_t w64 =
+                dict.getKey("/Width").isInteger() ? dict.getKey("/Width").getIntValue() : 0;
+            const int64_t h64 =
+                dict.getKey("/Height").isInteger() ? dict.getKey("/Height").getIntValue() : 0;
+            if (decoded && w64 > 0 && h64 > 0 && w64 <= 65535 && h64 <= 65535) {
+                const int w = static_cast<int>(w64);
+                const int h = static_cast<int>(h64);
+                const int64_t pixels = w64 * h64;
+                if (pixels <= 100'000'000 &&
+                    decoded->getSize() >= static_cast<size_t>(pixels) * 3) {
+                    const uint8_t* p = decoded->getBuffer();
+                    std::string hex;
+                    static const char* digits = "0123456789ABCDEF";
+                    hex.reserve(static_cast<size_t>(pixels) * 8 + 2);
+                    for (size_t i = 0; i < static_cast<size_t>(pixels); ++i) {
+                        double out[4];
+                        RgbToCmyk(owner_.o_, p[i * 3] / 255.0, p[i * 3 + 1] / 255.0,
+                                  p[i * 3 + 2] / 255.0, false, out);
+                        for (double v : out) {
+                            const int byte = static_cast<int>(std::lround(Clamp01(v) * 255.0));
+                            hex.push_back(digits[byte >> 4]);
+                            hex.push_back(digits[byte & 15]);
+                        }
                     }
+                    hex.push_back('>');
+                    std::string text = " BI /W " + std::to_string(w) + " /H " + std::to_string(h) +
+                                       " /CS /CMYK /BPC 8 /F /AHx";
+                    if (dict.getKey("/Interpolate").isBool() &&
+                        dict.getKey("/Interpolate").getBoolValue()) {
+                        text += " /I true";
+                    }
+                    text += " ID\n" + hex + "\nEI ";
+                    write(text);
+                    changed_ = true;
+                    owner_.images_++;
+                    return;
                 }
-                hex.push_back('>');
-                std::string text = " BI /W " + std::to_string(w) + " /H " + std::to_string(h) +
-                                   " /CS /CMYK /BPC 8 /F /AHx";
-                if (dict.getKey("/Interpolate").isBool() &&
-                    dict.getKey("/Interpolate").getBoolValue()) {
-                    text += " /I true";
-                }
-                text += " ID\n" + hex + "\nEI ";
-                write(text);
-                changed_ = true;
-                owner_.images_++;
-                return;
             }
             // NOLINTNEXTLINE(bugprone-empty-catch)
         } catch (std::exception&) {
@@ -1257,15 +1270,13 @@ bool Converter::ConvertImagePixels(const QPDFObjectHandle& image, const ColourSp
     Raster raster;
     raster.width = wo.getIntValue();
     raster.height = ho.getIntValue();
-    raster.bpc = bo.getIntValueAsInt();
+    const int64_t bpc = bo.getIntValue();
     if (raster.width <= 0 || raster.height <= 0 || raster.width > 65535 || raster.height > 65535 ||
         raster.width * raster.height > 100'000'000) {
         return false;
     }
-    if (raster.bpc != 1 && raster.bpc != 2 && raster.bpc != 4 && raster.bpc != 8 &&
-        raster.bpc != 16) {
-        return false;
-    }
+    if (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16) return false;
+    raster.bpc = static_cast<int>(bpc);
     bool was_dct = false;
     if (!ReadImageFilters(dict.getKey("/Filter"), &was_dct)) return false;
     std::shared_ptr<Buffer> decoded = DecodeImage(image, was_dct);
@@ -1341,7 +1352,13 @@ void Converter::ProcessResources(Resources& res, int depth) {
                 QPDFObjectHandle proc = procs.getKey(glyph);
                 if (!proc.isStream()) continue;
                 if (proc.isIndirect() && !done_streams_.insert(proc.getObjGen()).second) continue;
-                std::shared_ptr<Buffer> data = proc.getStreamData(qpdf_dl_all);
+                std::shared_ptr<Buffer> data;
+                try {
+                    data = proc.getStreamData(qpdf_dl_all);
+                } catch (std::exception&) {
+                    continue;
+                }
+                if (!data || !data->getBuffer()) continue;
                 std::string content(reinterpret_cast<const char*>(data->getBuffer()),
                                     data->getSize());
                 bool changed = false;
@@ -1395,6 +1412,7 @@ void Converter::ProcessContentHolder(QPDFObjectHandle stream, const QPDFObjectHa
     } catch (std::exception&) {
         return;
     }
+    if (!data || !data->getBuffer()) return;
     std::string content(reinterpret_cast<const char*>(data->getBuffer()), data->getSize());
     bool changed = false;
     bool sets_font = true;

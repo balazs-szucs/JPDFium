@@ -67,7 +67,12 @@ public interface ImageCodec {
     default byte[] encodeView(RenderedPageView view, ImageFormat format, int quality) throws IOException {
         int width = view.width();
         int height = view.height();
-        byte[] frame = new byte[8 + (int) view.pixels().byteSize()];
+        long pixelBytes = view.pixels().byteSize();
+        if (pixelBytes > Integer.MAX_VALUE - 8L) {
+            throw new IOException("rendered page too large for an RGBA frame: " + pixelBytes + " bytes");
+        }
+        int payloadLength = (int) pixelBytes;
+        byte[] frame = new byte[8 + payloadLength];
         frame[0] = (byte) (width & 0xFF);
         frame[1] = (byte) ((width >> 8) & 0xFF);
         frame[2] = (byte) ((width >> 16) & 0xFF);
@@ -76,7 +81,7 @@ public interface ImageCodec {
         frame[5] = (byte) ((height >> 8) & 0xFF);
         frame[6] = (byte) ((height >> 16) & 0xFF);
         frame[7] = (byte) ((height >> 24) & 0xFF);
-        view.pixels().asByteBuffer().get(frame, 8, (int) view.pixels().byteSize());
+        view.pixels().asByteBuffer().get(frame, 8, payloadLength);
         return encodeFrame(frame, format, quality);
     }
 

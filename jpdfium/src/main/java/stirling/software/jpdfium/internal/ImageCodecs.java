@@ -437,18 +437,30 @@ public final class ImageCodecs {
         // the contract allows padding).
         byte[] pixels;
         if (view.isTight()) {
-            pixels = new byte[(int) view.pixels().byteSize()];
+            long byteSize = view.pixels().byteSize();
+            if (byteSize < 0 || byteSize > Integer.MAX_VALUE - 8L) {
+                throw new IOException("rendered page too large for an RGBA frame: " + byteSize
+                        + " bytes");
+            }
+            pixels = new byte[(int) byteSize];
             view.pixels().asByteBuffer().get(pixels);
         } else {
             int stride = view.stride();
             long rowBytes = (long) width * view.bands();
             long capacity = view.pixels().byteSize();
-            if (stride <= 0 || rowBytes <= 0 || rowBytes > Integer.MAX_VALUE || stride < rowBytes
+            if (width <= 0 || height <= 0 || view.bands() <= 0 || stride <= 0 || rowBytes <= 0
+                    || rowBytes > Integer.MAX_VALUE || stride < rowBytes
                     || (long) (height - 1) * stride + rowBytes > capacity) {
                 throw new IllegalArgumentException("Invalid view stride " + stride);
             }
+            long maxFrameBytes = Integer.MAX_VALUE - 8L;
+            long totalPixels = (long) width * height;
+            if (totalPixels <= 0 || totalPixels > maxFrameBytes / view.bands()) {
+                throw new IOException("rendered page too large for an RGBA frame");
+            }
+            long totalBytes = totalPixels * view.bands();
             int rowLen = (int) rowBytes;
-            pixels = new byte[Math.multiplyExact(Math.multiplyExact(width, height), view.bands())];
+            pixels = new byte[(int) totalBytes];
             var src = view.pixels().asByteBuffer();
             for (int y = 0; y < height; y++) {
                 src.position(Math.toIntExact((long) y * stride));

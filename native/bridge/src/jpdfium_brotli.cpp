@@ -3,6 +3,8 @@
 // Opt-in: requires JPDFIUM_HAS_BROTLI at build time.
 // Transcodes /BrotliDecode - /FlateDecode for backward compatibility.
 
+#include <climits>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
@@ -19,6 +21,10 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t 
                                              uint8_t** output, int64_t* outputLen) {
     try {
         if (!compressed || compressedLen <= 0 || !output || !outputLen) return JPDFIUM_ERR_INVALID;
+        if (static_cast<uint64_t>(compressedLen) > SIZE_MAX ||
+            static_cast<uint64_t>(compressedLen) > SIZE_MAX / 4) {
+            return JPDFIUM_ERR_INVALID;
+        }
 
         BrotliDecoderState* state = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
         if (!state) return JPDFIUM_ERR_INVALID;
@@ -92,6 +98,10 @@ JPDFIUM_EXPORT int32_t jpdfium_brotli_to_flate(const uint8_t* compressed, int64_
         int64_t rawLen = 0;
         int rc = jpdfium_brotli_decode(compressed, compressedLen, &raw, &rawLen);
         if (rc != JPDFIUM_OK || !raw || rawLen <= 0) return JPDFIUM_ERR_INVALID;
+        if (static_cast<uint64_t>(rawLen) > static_cast<uint64_t>(ULONG_MAX)) {
+            free(raw);
+            return JPDFIUM_ERR_INVALID;
+        }
 
         // Step 2: Flate (zlib) recompress
         uLongf destLen = compressBound(static_cast<uLong>(rawLen));

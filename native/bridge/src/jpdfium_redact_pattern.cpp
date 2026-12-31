@@ -275,7 +275,7 @@ static bool ensureInkRaster() {
     FS_RECTF box;
     if (!FPDF_GetPageBoundingBox(t_ink.page, &box)) return false;
     double pw = box.right - box.left, ph = box.top - box.bottom;
-    if (pw <= 0 || ph <= 0) return false;
+    if (!std::isfinite(pw) || !std::isfinite(ph) || pw <= 0 || ph <= 0) return false;
     t_ink.boxLeft = box.left;
     t_ink.boxTop = box.top;
     // kInkDpi decides how finely a scanned glyph is resolved; the buffer it
@@ -285,17 +285,31 @@ static bool ensureInkRaster() {
     double base = kInkDpi / 72.0;
     double pixels = pw * ph * base * base;
     t_ink.scale = pixels > kMaxInkPixels ? std::sqrt(kMaxInkPixels / (pw * ph)) : base;
-    t_ink.w = static_cast<int>(pw * t_ink.scale);
-    t_ink.h = static_cast<int>(ph * t_ink.scale);
+    if (!std::isfinite(t_ink.scale) || t_ink.scale <= 0) return false;
+    const double widthPx = pw * t_ink.scale;
+    const double heightPx = ph * t_ink.scale;
+    const double maxDim = static_cast<double>(std::numeric_limits<int>::max() / 4);
+    if (!(widthPx > 0 && heightPx > 0) || widthPx > maxDim ||
+        heightPx > static_cast<double>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    t_ink.w = static_cast<int>(widthPx);
+    t_ink.h = static_cast<int>(heightPx);
     if (t_ink.w <= 0 || t_ink.h <= 0) return false;
     FPDF_BITMAP bmp = FPDFBitmap_Create(t_ink.w, t_ink.h, 0);
     if (!bmp) return false;
     FPDFBitmap_FillRect(bmp, 0, 0, t_ink.w, t_ink.h, 0xFFFFFFFF);
     FPDF_RenderPageBitmap(bmp, t_ink.page, 0, 0, t_ink.w, t_ink.h, 0, 0);
+    const void* buffer = FPDFBitmap_GetBuffer(bmp);
+    const int stride = FPDFBitmap_GetStride(bmp);
+    if (!buffer || stride < t_ink.w * 4) {
+        FPDFBitmap_Destroy(bmp);
+        return false;
+    }
     t_ink.bitmap = bmp;
-    t_ink.stride = FPDFBitmap_GetStride(bmp);
-    t_ink.pixels = {static_cast<const uint8_t*>(FPDFBitmap_GetBuffer(bmp)),
-                    static_cast<size_t>(t_ink.stride) * static_cast<size_t>(t_ink.h)};
+    t_ink.stride = stride;
+    t_ink.pixels = {static_cast<const uint8_t*>(buffer),
+                    static_cast<size_t>(stride) * static_cast<size_t>(t_ink.h)};
     return true;
 }
 

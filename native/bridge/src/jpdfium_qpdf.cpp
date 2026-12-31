@@ -1847,9 +1847,10 @@ SimpleEncoding parseEncoding(QPDFObjectHandle const& font) {
     int code = 0;
     for (auto& item :
          differences.isArray() ? differences.getArrayAsVector() : std::vector<QPDFObjectHandle>{}) {
-        if (item.isInteger())
-            code = item.getIntValueAsInt();
-        else if (item.isName()) {
+        if (item.isInteger()) {
+            const int64_t value = item.getIntValue();
+            code = value >= 0 && value <= 255 ? static_cast<int>(value) : -1;
+        } else if (item.isName()) {
             if (code >= 0 && code <= 255) enc.differences[code] = item.getName().substr(1);
             if (code <= 255) ++code;
         }

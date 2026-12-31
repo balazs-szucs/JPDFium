@@ -33,7 +33,7 @@ public final class RenderedPageView implements AutoCloseable {
     public MemorySegment pixels() { return pixels; }
 
     public boolean isTight() {
-        return stride == width * bands;
+        return stride == (long) width * bands;
     }
 
     @Override

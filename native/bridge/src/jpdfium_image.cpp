@@ -6,6 +6,7 @@
 #include <fpdf_edit.h>
 #include <fpdfview.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -47,9 +48,11 @@ static bool is_jpeg(const uint8_t* data, size_t len) {
     return (data[0] == 0xFF && data[1] == 0xD8);
 }
 
-// Read little-endian int32 from 4 bytes
+// Read little-endian int32 from 4 bytes without signed-shift UB.
 static int32_t read_le_i32(const uint8_t* p) {
-    return (int32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
+    uint32_t v = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                 (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+    return static_cast<int32_t>(v);
 }
 
 // Create a new PDF page with an image embedded.
@@ -64,6 +67,10 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
                                       int32_t page_index) {
     DocWrapper* dw = decodeDoc(docHandle);
     if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
+    if (!std::isfinite(page_width) || !std::isfinite(page_height) || !std::isfinite(margin) ||
+        page_width <= 0 || page_height <= 0 || margin < 0) {
+        return JPDFIUM_ERR_INVALID;
+    }
     if (!pageTreeGenerateSafe(dw->core.get())) return JPDFIUM_ERR_NATIVE;
 
     int img_width = 0, img_height = 0;
@@ -77,8 +84,16 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
         img_width = read_le_i32(image_data);
         img_height = read_le_i32(image_data + 4);
         if (img_width <= 0 || img_height <= 0) return JPDFIUM_ERR_INVALID;
-        size_t pixel_bytes = static_cast<size_t>(img_width) * img_height * 4;
-        if (static_cast<size_t>(image_len) < 8 + pixel_bytes) return JPDFIUM_ERR_INVALID;
+        if (img_width > INT32_MAX / 4 ||
+            static_cast<int64_t>(img_width) * static_cast<int64_t>(img_height) > INT32_MAX) {
+            return JPDFIUM_ERR_INVALID;
+        }
+        const uint64_t pixel_bytes =
+            static_cast<uint64_t>(img_width) * static_cast<uint64_t>(img_height) * 4u;
+        if (static_cast<uint64_t>(image_len) < 8u ||
+            pixel_bytes > static_cast<uint64_t>(image_len) - 8u) {
+            return JPDFIUM_ERR_INVALID;
+        }
         // Use the pixel data in-place (no copy needed here)
         pixels = const_cast<uint8_t*>(image_data + 8);
         pixels_owned = false;
@@ -103,6 +118,12 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
             return JPDFIUM_ERR_NATIVE;
         }
         pixels_owned = true;
+    }
+
+    if (img_width <= 0 || img_height <= 0 || channels <= 0 || img_width > INT32_MAX / channels ||
+        static_cast<int64_t>(img_width) * static_cast<int64_t>(img_height) > INT32_MAX) {
+        if (pixels_owned) free(pixels);
+        return JPDFIUM_ERR_INVALID;
     }
 
     // Create bitmap from pixels
@@ -256,7 +277,8 @@ JPDFIUM_EXPORT int32_t jpdfium_image_to_pdf(const uint8_t* image_data, int64_t i
     DocWrapper* provisional = nullptr;
     std::unique_ptr<DocWrapper> dw;
     try {
-        if (!image_data || image_len <= 0 || !doc_handle) {
+        if (!image_data || image_len <= 0 || !doc_handle ||
+            static_cast<uint64_t>(image_len) > SIZE_MAX) {
             return JPDFIUM_ERR_INVALID;
         }
 
@@ -310,7 +332,7 @@ JPDFIUM_EXPORT int32_t jpdfium_doc_add_image_page(int64_t doc_handle, const uint
                                                   float page_height, float margin, int32_t position,
                                                   int32_t image_format, int32_t insert_at_index) {
     try {
-        if (!image_data || image_len <= 0) {
+        if (!image_data || image_len <= 0 || static_cast<uint64_t>(image_len) > SIZE_MAX) {
             return JPDFIUM_ERR_INVALID;
         }
 
@@ -332,6 +354,7 @@ JPDFIUM_EXPORT int32_t jpdfium_embed_jpeg_direct(int64_t doc_handle, const uint8
     DocWrapper* dw = decodeDoc(doc_handle);
     if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
 
+    if (!jpeg_data || jpeg_len <= 0) return JPDFIUM_ERR_INVALID;
     if (!is_jpeg(jpeg_data, static_cast<size_t>(jpeg_len))) {
         return JPDFIUM_ERR_INVALID;
     }
