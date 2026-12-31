@@ -282,6 +282,7 @@ if(JPDFIUM_USE_PDFIUM)
         bridge/src/jpdfium_qpdf.cpp
         bridge/src/jpdfium_qpdf_sanitize.cpp
         bridge/src/jpdfium_sanitize.cpp
+        bridge/src/jpdfium_cmap_tounicode.cpp
         bridge/src/jpdfium_brotli.cpp
         bridge/src/jpdfium_pdfio.cpp
         bridge/src/jpdfium_lcms.cpp
@@ -1020,6 +1021,24 @@ if(JPDFIUM_BUILD_TESTS)
         target_compile_options(staging_publish PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME staging_publish COMMAND staging_publish)
+
+    # qpdf-backed ToUnicode CMap parser tests: supplementary destinations and
+    # explicit cap/unsupported results. Needs the system qpdf linked by the
+    # real bridge; stub builds have no qpdf and skip this target.
+    if(JPDFIUM_USE_PDFIUM AND NOT JPDFIUM_SINGLE_LIBRARY)
+        add_executable(cmap_tounicode_test
+            bridge/tests/cmap_tounicode_test.cpp
+            bridge/src/jpdfium_cmap_tounicode.cpp)
+        target_include_directories(cmap_tounicode_test PRIVATE
+            bridge/include bridge/src ${QPDF_INCLUDE_DIRS})
+        target_link_libraries(cmap_tounicode_test PRIVATE ${QPDF_LIBRARIES})
+        if(MSVC)
+            target_compile_options(cmap_tounicode_test PRIVATE /W4 /WX)
+        else()
+            target_compile_options(cmap_tounicode_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        add_test(NAME cmap_tounicode_test COMMAND cmap_tounicode_test)
+    endif()
     # Test environment. ENVIRONMENT is a whole-property value, so every
     # contributor has to append here: setting it twice silently drops the first
     # assignment, which previously cost the component-build library path as soon

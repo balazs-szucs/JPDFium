@@ -20,8 +20,8 @@ import java.util.Objects;
  */
 public final class CompressOptions {
 
-    private final int imageQuality;       // JPEG quality 1-100, -1 = skip
-    private final int maxImageDpi;        // max DPI for downsampling, -1 = skip
+    private final int imageQuality;       // JPEG quality 1-100, 0/-1 = disabled
+    private final int maxImageDpi;        // max DPI for downsampling, 0/-1 = disabled
     private final int maxImageEdgePx;     // longest image edge in pixels, 0 = skip
     private final boolean convertPngToJpeg;
     private final boolean reencodeWithoutResize;
@@ -56,7 +56,9 @@ public final class CompressOptions {
         this.zopfliMaxInputBytes = b.zopfliMaxInputBytes;
     }
 
+    /** JPEG compression quality (1-100), or 0/-1 when JPEG re-encoding is disabled. */
     public int imageQuality() { return imageQuality; }
+    /** Maximum image DPI, or 0/-1 when DPI downsampling is disabled. */
     public int maxImageDpi() { return maxImageDpi; }
     /**
      * Longest allowed image edge in pixels. Images above it are downsampled
@@ -172,18 +174,27 @@ public final class CompressOptions {
 
         private Builder() {}
 
-        /** JPEG compression quality (1-100). -1 to skip image recompression. */
+        /**
+         * JPEG compression quality (1-100). {@code 0} or {@code -1} disables JPEG
+         * re-encoding (both are accepted legacy skip sentinels; downstream
+         * {@link PdfImageOptimizer} treats any value {@code <= 0} as disabled).
+         */
         public Builder imageQuality(int q) {
             if (q < -1 || q > 100) {
-                throw new IllegalArgumentException("imageQuality must be -1 or 0-100, got " + q);
+                throw new IllegalArgumentException(
+                        "imageQuality must be 1-100, or 0/-1 to disable, got " + q);
             }
             this.imageQuality = q;
             return this;
         }
-        /** Maximum image DPI. Images above this will be downsampled. -1 to skip. */
+        /**
+         * Maximum image DPI. Images above this will be downsampled. {@code 0} or
+         * {@code -1} disables DPI downsampling.
+         */
         public Builder maxImageDpi(int dpi) {
             if (dpi < -1) {
-                throw new IllegalArgumentException("maxImageDpi must be -1 or >= 0, got " + dpi);
+                throw new IllegalArgumentException(
+                        "maxImageDpi must be >= 0, or -1 to disable, got " + dpi);
             }
             this.maxImageDpi = dpi;
             return this;

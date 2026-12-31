@@ -24,4 +24,16 @@ class RenderBoundsOverflowTest {
         assertThrows(JPDFiumException.class,
                 () -> RenderBounds.check(6637.5f, 6637.5f, 1392, oldProduct));
     }
+
+    @Test
+    void rejectsNonFinitePageDimensions() {
+        assertThrows(JPDFiumException.class,
+                () -> RenderBounds.check(Float.NaN, 792.0f, 72, 1_000_000L));
+        assertThrows(JPDFiumException.class,
+                () -> RenderBounds.check(612.0f, Float.NaN, 72, 1_000_000L));
+        assertThrows(JPDFiumException.class,
+                () -> RenderBounds.check(Float.POSITIVE_INFINITY, 792.0f, 72, 1_000_000L));
+        assertThrows(JPDFiumException.class,
+                () -> RenderBounds.check(612.0f, Float.NEGATIVE_INFINITY, 72, 1_000_000L));
+    }
 }

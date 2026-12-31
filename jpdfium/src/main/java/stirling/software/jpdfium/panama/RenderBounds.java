@@ -9,6 +9,11 @@ final class RenderBounds {
 
     static void check(float pw, float ph, int dpi, long maxPixels) {
         if (maxPixels <= 0) return;
+        if (!Float.isFinite(pw) || !Float.isFinite(ph)) {
+            throw new JPDFiumException(
+                    "refusing to render non-finite page size " + pw + "x" + ph + " pt at " + dpi
+                            + " dpi");
+        }
         // Multiply then divide, matching renderPageImage and native measure_raster_target.
         // Precomputing dpi/72 can round a dimension one lower and admit an over-budget render.
         long w = Math.max(1L, (long) Math.floor(pw * (double) dpi / 72.0));

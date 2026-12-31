@@ -24,6 +24,7 @@
 #include <qpdf/QPDFTokenizer.hh>
 #include <qpdf/QPDFWriter.hh>
 
+#include "jpdfium_cmap_tounicode.h"
 #include "jpdfium_qpdf_writer_lock.h"
 
 #ifdef JPDFIUM_HAS_PUGIXML
@@ -203,194 +204,6 @@ std::shared_ptr<Buffer> streamDataRequired(QPDFObjectHandle obj, const char* wha
         throw std::runtime_error(std::string("undecodable ") + what);
     }
     return buf;
-}
-
-// ---- ToUnicode CMap parsing (bfchar / bfrange) ----
-
-struct CmapEntry {
-    int code = -1;  // source charcode
-    int codeBytes = 1;
-    std::string utf16be;  // destination UTF-16BE bytes
-};
-
-// A ToUnicode source code is at most 4 bytes (ISO 32000-2, 9.10.3); cap the
-// expanded table too so a malformed bfrange cannot force unbounded work.
-constexpr size_t kMaxCmapCodeBytes = 4;
-constexpr size_t kMaxCmapEntries = 1u << 20;
-
-// Parse a 1..maxBytes big-endian unsigned integer without signed shifts or
-// overflow. Rejects empty and overlong byte strings.
-bool parseCmapCode(const std::string& bytes, size_t maxBytes, uint32_t& out) {
-    if (bytes.empty() || bytes.size() > maxBytes) return false;
-    uint32_t v = 0;
-    for (unsigned char c : bytes) v = (v << 8) | c;
-    out = v;
-    return true;
-}
-
-// NOTE: qpdf's tokenizer returns the DECODED BYTES of hex strings in
-// getValue(), so CMap operands arrive as raw byte strings and are consumed
-// as such (no hex re-parse). bfchar/bfrange operands are required to be hex
-// strings by the PDF spec, which makes this exact.
-bool parseToUnicode(const std::shared_ptr<Buffer>& buf, std::vector<CmapEntry>& out) {
-    if (!buf) return false;
-    const unsigned char* data = buf->getBuffer();
-    const size_t dataSize = buf->getSize();
-    QPDFTokenizer tok;
-    // Reuse the already-decoded stream buffer rather than copying it.
-    auto is = std::make_shared<BufferInputSource>("tounicode", buf.get(), false);
-
-    // Line-number index: bfchar/bfrange entries are one per LINE, so an entry
-    // is flushed when the token stream crosses a newline.
-    std::vector<size_t> lineStarts;
-    lineStarts.push_back(0);
-    for (size_t i = 0; i < dataSize; i++)
-        if (data[i] == '\n') lineStarts.push_back(i + 1);
-    auto lineOf = [&](qpdf_offset_t pos) -> size_t {
-        auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), static_cast<size_t>(pos));
-        return static_cast<size_t>(it - lineStarts.begin()) - 1;
-    };
-
-    enum class CmapSection : std::uint8_t { None, BfChar, BfRange };
-    CmapSection section = CmapSection::None;
-    std::vector<std::string> pendingHex;
-    size_t pendingLine = 0;
-    bool havePending = false;
-
-    auto flushBfChar = [&]() {
-        if (pendingHex.size() >= 2 && out.size() < kMaxCmapEntries) {
-            const std::string& codeBytes = pendingHex[0];
-            const std::string& uniBytes = pendingHex[1];
-            uint32_t code = 0;
-            if (parseCmapCode(codeBytes, kMaxCmapCodeBytes, code)) {
-                out.push_back(CmapEntry{static_cast<int>(code), static_cast<int>(codeBytes.size()),
-                                        uniBytes});
-            }
-        }
-        pendingHex.clear();
-        havePending = false;
-    };
-    auto flushBfRange = [&]() {
-        if (pendingHex.size() >= 3) {
-            const std::string& loBytes = pendingHex[0];
-            const std::string& hiBytes = pendingHex[1];
-            const std::string& uniBytes = pendingHex[2];
-            uint32_t lo = 0;
-            uint32_t hi = 0;
-            if (loBytes.size() == hiBytes.size() && parseCmapCode(loBytes, kMaxCmapCodeBytes, lo) &&
-                parseCmapCode(hiBytes, kMaxCmapCodeBytes, hi) && lo <= hi) {
-                if (pendingHex.size() == 3) {
-                    // consecutive form: lo..hi -> u..u+n (2-byte UTF-16 code units)
-                    uint32_t unicode = 0;
-                    if (parseCmapCode(uniBytes, 2, unicode)) {
-                        for (uint32_t code = lo; code <= hi && out.size() < kMaxCmapEntries;
-                             code++) {
-                            std::string ub(2, '\0');
-                            ub[0] = static_cast<char>((unicode >> 8) & 0xFF);
-                            ub[1] = static_cast<char>(unicode & 0xFF);
-                            out.push_back(CmapEntry{static_cast<int>(code),
-                                                    static_cast<int>(loBytes.size()), ub});
-                            unicode = (unicode + 1) & 0xFFFFu;
-                            if (code == hi) break;
-                        }
-                    }
-                } else {
-                    // list form: pendingHex[2..] are the unicodes
-                    uint32_t code = lo;
-                    for (size_t k = 2; k < pendingHex.size() && out.size() < kMaxCmapEntries; k++) {
-                        out.push_back(CmapEntry{static_cast<int>(code),
-                                                static_cast<int>(loBytes.size()), pendingHex[k]});
-                        if (code == hi) break;
-                        code++;
-                    }
-                }
-            }
-        }
-        pendingHex.clear();
-        havePending = false;
-    };
-
-    while (true) {
-        QPDFTokenizer::Token t = tok.readToken(is, "tounicode", true);
-        QPDFTokenizer::token_type_e tt = t.getType();
-        if (tt == QPDFTokenizer::tt_eof || tt == QPDFTokenizer::tt_bad) break;
-        if (tt == QPDFTokenizer::tt_space || tt == QPDFTokenizer::tt_comment) continue;
-        // InputSource::getLastOffset() points at the beginning of the last
-        // token read (QPDFTokenizer::readToken contract).
-        size_t line = lineOf(is->getLastOffset());
-        // A newline inside an entry group terminates the current entry.
-        if (havePending && line != pendingLine) {
-            if (section == CmapSection::BfChar)
-                flushBfChar();
-            else if (section == CmapSection::BfRange)
-                flushBfRange();
-        }
-        if (tt == QPDFTokenizer::tt_word) {
-            const std::string& w = t.getValue();
-            if (w == "beginbfchar") {
-                flushBfRange();
-                section = CmapSection::BfChar;
-            } else if (w == "beginbfrange") {
-                flushBfChar();
-                section = CmapSection::BfRange;
-            } else if (w == "endbfchar") {
-                flushBfChar();
-                section = CmapSection::None;
-            } else if (w == "endbfrange") {
-                flushBfRange();
-                section = CmapSection::None;
-            } else if (w.starts_with("begin")) {
-                // unrelated section: flush pending entries and ignore it
-                flushBfChar();
-                flushBfRange();
-                section = CmapSection::None;
-            }
-        } else if (tt == QPDFTokenizer::tt_string) {
-            if (section != CmapSection::None) {
-                pendingHex.push_back(t.getValue());
-                pendingLine = line;
-                havePending = true;
-            }
-        }
-    }
-    if (section == CmapSection::BfChar)
-        flushBfChar();
-    else if (section == CmapSection::BfRange)
-        flushBfRange();
-    return !out.empty();
-}
-
-// Rebuild a ToUnicode CMap keeping only entries whose charcode is in |used|.
-std::string rebuildCmap(const std::vector<CmapEntry>& entries, const std::set<int>& used) {
-    std::vector<const CmapEntry*> kept;
-    for (const auto& e : entries)
-        if (used.count(e.code)) kept.push_back(&e);
-    // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
-    std::sort(kept.begin(), kept.end(), [](const CmapEntry* a, const CmapEntry* b) {
-        if (a->codeBytes != b->codeBytes) return a->codeBytes < b->codeBytes;
-        if (a->code != b->code) return a->code < b->code;
-        return a->utf16be < b->utf16be;
-    });
-    std::ostringstream os;
-    os << "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
-          "/CIDSystemInfo << /Registry (JPDFium) /Ordering (Redact) /Supplement 0 >> def\n"
-          "/CMapName /JPDFium-Redact def\n/CMapType 2 def\n";
-    static const char* hexd = "0123456789ABCDEF";
-    os << kept.size() << " beginbfchar\n";
-    for (const auto* e : kept) {
-        os << '<';
-        int width = e->codeBytes >= 1 && e->codeBytes <= 4 ? e->codeBytes : 2;
-        uint32_t raw = static_cast<uint32_t>(e->code);
-        for (int b = width - 1; b >= 0; b--) {
-            unsigned byteVal = (raw >> (8 * b)) & 0xFFu;
-            os << hexd[byteVal >> 4] << hexd[byteVal & 0xF];
-        }
-        os << "> <";
-        for (unsigned char c : e->utf16be) os << hexd[(c >> 4) & 0xF] << hexd[c & 0xF];
-        os << ">\n";
-    }
-    os << "endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
-    return os.str();
 }
 
 void blankStringValue(QPDFObjectHandle obj, const std::string& key,
@@ -808,11 +621,12 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             // Code width: from the ToUnicode CMap when parseable; otherwise
             // /Subtype /Type0 fonts are 2-byte, everything else 1-byte.
             int codeBytes = 1;
-            std::vector<CmapEntry> cmapEntries;
+            std::vector<jpdfium_cmap::Entry> cmapEntries;
             bool haveMapping = false;
             if (font.hasKey("/ToUnicode")) {
                 auto cmapBuf = streamData(font.getKey("/ToUnicode"));
-                if (cmapBuf && parseToUnicode(cmapBuf, cmapEntries)) {
+                if (cmapBuf && jpdfium_cmap::parseToUnicode(cmapBuf, cmapEntries) ==
+                                   jpdfium_cmap::ParseResult::Ok) {
                     haveMapping = true;
                     int c1 = 0, c2 = 0;
                     for (const auto& e : cmapEntries) (e.codeBytes == 2 ? c2 : c1)++;
@@ -845,7 +659,7 @@ int sanitizeRedactedPdf(const uint8_t* input, size_t inputLen, const DocCore& co
             if (font.hasKey("/ToUnicode") && !usedCodes.empty()) {
                 if (haveMapping) {
                     QPDFObjectHandle tu = font.getKey("/ToUnicode");
-                    std::string rebuilt = rebuildCmap(cmapEntries, usedCodes);
+                    std::string rebuilt = jpdfium_cmap::rebuildCmap(cmapEntries, usedCodes);
                     auto newBuf = std::make_shared<Buffer>(rebuilt.size());
                     memcpy(newBuf->getBuffer(), rebuilt.data(), rebuilt.size());
                     tu.replaceStreamData(newBuf, QPDFObjectHandle::newNull(),
