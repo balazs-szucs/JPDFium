@@ -260,6 +260,9 @@ public final class CompressOptions {
         }
         /** Apply a preset, overriding current values. Individual setters can override after. */
         public Builder preset(CompressPreset preset) {
+            if (preset == null) {
+                throw new IllegalArgumentException("preset must not be null");
+            }
             this.imageQuality = preset.imageQuality();
             this.maxImageDpi = preset.maxImageDpi();
             this.convertPngToJpeg = preset.convertPngToJpeg();

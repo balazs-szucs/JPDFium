@@ -242,6 +242,8 @@ public final class NUpLayout {
         public Builder grid(int cols, int rows) {
             if (cols < 1 || rows < 1)
                 throw new IllegalArgumentException("cols and rows must be >= 1");
+            if ((long) cols * rows > Integer.MAX_VALUE)
+                throw new IllegalArgumentException("cols * rows must fit in a positive int");
             this.cols = cols;
             this.rows = rows;
             return this;
@@ -254,8 +256,8 @@ public final class NUpLayout {
          * @param height output page height (> 0)
          */
         public Builder pageSize(float width, float height) {
-            if (width <= 0 || height <= 0)
-                throw new IllegalArgumentException("width and height must be > 0");
+            if (!Float.isFinite(width) || !Float.isFinite(height) || width <= 0 || height <= 0)
+                throw new IllegalArgumentException("width and height must be finite and > 0");
             this.outputWidth  = width;
             this.outputHeight = height;
             return this;

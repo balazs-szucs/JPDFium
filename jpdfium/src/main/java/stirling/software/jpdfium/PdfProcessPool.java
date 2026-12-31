@@ -492,14 +492,21 @@ public final class PdfProcessPool implements AutoCloseable {
 
         /** How long to wait for each worker to report ready. Defaults to 30 seconds. */
         public Builder startupTimeout(Duration timeout) {
-            this.startupTimeout = Objects.requireNonNull(timeout, "timeout");
+            this.startupTimeout = requirePositive(timeout, "startupTimeout");
             return this;
         }
 
         /** How long a single job may run before its worker is treated as hung. Defaults to 10 min. */
         public Builder jobTimeout(Duration timeout) {
-            this.jobTimeout = Objects.requireNonNull(timeout, "timeout");
+            this.jobTimeout = requirePositive(timeout, "jobTimeout");
             return this;
+        }
+
+        private static Duration requirePositive(Duration timeout, String name) {
+            if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+                throw new IllegalArgumentException(name + " must be > 0, got " + timeout);
+            }
+            return timeout;
         }
 
         public PdfProcessPool build() {

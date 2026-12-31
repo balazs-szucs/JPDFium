@@ -129,6 +129,9 @@ public final class ImageToPdfOptions {
          * Use {@code new PageSize(0, 0)} for FIT_TO_IMAGE mode.
          */
         public Builder pageSize(PageSize pageSize) {
+            if (pageSize == null) {
+                throw new IllegalArgumentException("pageSize must not be null");
+            }
             this.pageSize = pageSize;
             return this;
         }
@@ -154,6 +157,9 @@ public final class ImageToPdfOptions {
 
         /** Image position on page (default: CENTER) */
         public Builder position(Position position) {
+            if (position == null) {
+                throw new IllegalArgumentException("position must not be null");
+            }
             this.position = position;
             return this;
         }

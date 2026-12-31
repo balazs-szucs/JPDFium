@@ -107,6 +107,9 @@ public final class StorageOptions {
         private Builder() {}
 
         public Builder mode(Mode mode) {
+            if (mode == null) {
+                throw new IllegalArgumentException("mode must not be null");
+            }
             this.mode = mode;
             return this;
         }
