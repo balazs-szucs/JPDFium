@@ -92,8 +92,7 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImage(int pageIndex, float scale) {
-        int dpi = Math.max(1, Math.round(DEFAULT_DPI * scale));
-        return renderImageWithDPI(pageIndex, dpi);
+        return renderImageWithDPI(pageIndex, dpiFromScale(scale));
     }
 
     /**
@@ -105,8 +104,7 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImage(int pageIndex, float scale, ColorType colorType) {
-        int dpi = Math.max(1, Math.round(DEFAULT_DPI * scale));
-        return renderImageWithDPI(pageIndex, dpi, colorType);
+        return renderImageWithDPI(pageIndex, dpiFromScale(scale), colorType);
     }
 
     /**
@@ -131,8 +129,9 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImageWithDPI(int pageIndex, float dpi, boolean transparent) {
+        int roundedDpi = validateDpi(dpi);
         try (PdfPage page = document.page(pageIndex)) {
-            return page.renderImage(Math.max(1, Math.round(dpi)), transparent);
+            return page.renderImage(roundedDpi, transparent);
         }
     }
 
@@ -147,9 +146,28 @@ public final class PdfRenderer {
      * @return rendered image
      */
     public BufferedImage renderImageWithDPI(int pageIndex, float dpi, ColorType colorType) {
+        int roundedDpi = validateDpi(dpi);
         try (PdfPage page = document.page(pageIndex)) {
-            return page.renderImage(Math.max(1, Math.round(dpi)), colorType);
+            return page.renderImage(roundedDpi, colorType);
         }
+    }
+
+    private static int validateDpi(float dpi) {
+        if (!Float.isFinite(dpi) || dpi <= 0 || dpi > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("dpi must be a positive finite value, got " + dpi);
+        }
+        return Math.max(1, Math.round(dpi));
+    }
+
+    private static int dpiFromScale(float scale) {
+        if (!Float.isFinite(scale) || scale <= 0) {
+            throw new IllegalArgumentException("scale must be a positive finite value, got " + scale);
+        }
+        float dpi = DEFAULT_DPI * scale;
+        if (!Float.isFinite(dpi) || dpi > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("scale produces too large a DPI: " + scale);
+        }
+        return Math.max(1, Math.round(dpi));
     }
 
     /**
@@ -216,7 +234,7 @@ public final class PdfRenderer {
      * @return combined stitched image
      */
     public BufferedImage renderCombinedImage(float dpi, ColorType colorType) {
-        if (!(dpi > 0) || Float.isInfinite(dpi)) {
+        if (!Float.isFinite(dpi) || dpi <= 0) {
             throw new IllegalArgumentException("dpi must be a positive finite value");
         }
         int count = document.pageCount();

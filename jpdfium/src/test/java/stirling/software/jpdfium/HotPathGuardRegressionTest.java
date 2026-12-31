@@ -131,6 +131,22 @@ class HotPathGuardRegressionTest {
     }
 
     @Test
+    void rendererRejectsNonFiniteOrNonPositiveScaleAndDpi() throws Exception {
+        try (PdfDocument doc = PdfDocument.createEmpty()) {
+            PdfRenderer renderer = new PdfRenderer(doc);
+            assertThrows(IllegalArgumentException.class,
+                    () -> renderer.renderImage(0, Float.NaN));
+            assertThrows(IllegalArgumentException.class, () -> renderer.renderImage(0, 0f));
+            assertThrows(IllegalArgumentException.class,
+                    () -> renderer.renderImageWithDPI(0, Float.POSITIVE_INFINITY));
+            assertThrows(IllegalArgumentException.class,
+                    () -> renderer.renderImageWithDPI(0, -1f));
+            assertThrows(IllegalArgumentException.class,
+                    () -> renderer.renderCombinedImage(Float.NaN));
+        }
+    }
+
+    @Test
     void compressionQualityZeroMatchesDocumentedDisabledSentinel() {
         assertEquals(0, CompressOptions.builder().imageQuality(0).build().imageQuality());
         assertEquals(-1, CompressOptions.builder().imageQuality(-1).build().imageQuality());
