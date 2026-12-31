@@ -161,6 +161,9 @@ pub unsafe extern "C" fn jpdfium_rust_compress_pdf(
     out_len: *mut i64,
     zopfli_iters: i32,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
@@ -274,6 +277,9 @@ pub unsafe extern "C" fn jpdfium_rust_repair_lopdf(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
@@ -333,6 +339,9 @@ pub unsafe extern "C" fn jpdfium_rust_resize_pixels(
     out_ptr: *mut *mut u8,
     out_len: *mut i64,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
@@ -540,6 +549,9 @@ pub unsafe extern "C" fn jpdfium_rust_compress_png(
     out_len: *mut i64,
     level: i32,
 ) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
     *out_ptr = std::ptr::null_mut();
     *out_len = 0;
 
@@ -819,6 +831,8 @@ pub unsafe extern "C" fn jpdfium_rust_svg_to_rgba(
     if svg.is_null() || svg_len == 0 || out_ptr.is_null() || out_len.is_null() {
         return JPDFIUM_ERR_GENERIC;
     }
+    *out_ptr = std::ptr::null_mut();
+    *out_len = 0;
     let data = slice::from_raw_parts(svg, svg_len);
     // Untrusted SVG: allow only inline data: images. The default string
     // resolver reads image files from the local filesystem, which would let a
@@ -1719,6 +1733,11 @@ fn subset_font_bytes_inner(
 }
 
 unsafe fn write_subset(subset: Option<Vec<u8>>, out_ptr: *mut *mut u8, out_len: *mut i64) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() {
+        return JPDFIUM_ERR_INVALID;
+    }
+    *out_ptr = std::ptr::null_mut();
+    *out_len = 0;
     let Some(bytes) = subset else {
         return JPDFIUM_ERR_NATIVE;
     };

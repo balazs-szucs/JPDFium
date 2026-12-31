@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_bounds.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 
@@ -507,7 +508,11 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
             }
         }
         if (!sizeMatches || !isGrayRamp(dict.getKey("/ColorSpace"))) continue;
-        if (static_cast<uint64_t>(w) > SIZE_MAX / static_cast<uint64_t>(h)) continue;
+        size_t n = 0;
+        if (!jpdfium_bounds::pixelCountFitsSize(static_cast<uint64_t>(w), static_cast<uint64_t>(h),
+                                                &n)) {
+            continue;
+        }
         std::shared_ptr<Buffer> data;
         try {
             data = obj.getStreamData(qpdf_dl_generalized);
@@ -515,7 +520,6 @@ bool rewriteErasedGrayImages(QPDF& q, const DocCore& core) {
             continue;
         }
         if (!data || !data->getBuffer()) continue;
-        const size_t n = static_cast<size_t>(w) * static_cast<size_t>(h);
         if (data->getSize() != n) continue;
         const uint8_t* gray = data->getBuffer();
         const uint64_t hash = fnv1a(kFnvOffset, gray, n);

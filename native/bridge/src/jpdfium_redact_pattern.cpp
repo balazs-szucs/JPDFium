@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_bounds.h"
 #include "jpdfium_internal.h"
 #include "jpdfium_redact_internal.h"
 #include "jpdfium_rust.h"
@@ -275,7 +276,7 @@ static bool ensureInkRaster() {
     FS_RECTF box;
     if (!FPDF_GetPageBoundingBox(t_ink.page, &box)) return false;
     double pw = box.right - box.left, ph = box.top - box.bottom;
-    if (!std::isfinite(pw) || !std::isfinite(ph) || pw <= 0 || ph <= 0) return false;
+    if (!jpdfium_bounds::finitePositive(pw) || !jpdfium_bounds::finitePositive(ph)) return false;
     t_ink.boxLeft = box.left;
     t_ink.boxTop = box.top;
     // kInkDpi decides how finely a scanned glyph is resolved; the buffer it
@@ -285,16 +286,15 @@ static bool ensureInkRaster() {
     double base = kInkDpi / 72.0;
     double pixels = pw * ph * base * base;
     t_ink.scale = pixels > kMaxInkPixels ? std::sqrt(kMaxInkPixels / (pw * ph)) : base;
-    if (!std::isfinite(t_ink.scale) || t_ink.scale <= 0) return false;
+    if (!jpdfium_bounds::finitePositive(t_ink.scale)) return false;
     const double widthPx = pw * t_ink.scale;
     const double heightPx = ph * t_ink.scale;
     const double maxDim = static_cast<double>(std::numeric_limits<int>::max() / 4);
-    if (!(widthPx > 0 && heightPx > 0) || widthPx > maxDim ||
-        heightPx > static_cast<double>(std::numeric_limits<int>::max())) {
+    if (!jpdfium_bounds::extentToInt(widthPx, maxDim, &t_ink.w) ||
+        !jpdfium_bounds::extentToInt(heightPx, static_cast<double>(std::numeric_limits<int>::max()),
+                                     &t_ink.h)) {
         return false;
     }
-    t_ink.w = static_cast<int>(widthPx);
-    t_ink.h = static_cast<int>(heightPx);
     if (t_ink.w <= 0 || t_ink.h <= 0) return false;
     FPDF_BITMAP bmp = FPDFBitmap_Create(t_ink.w, t_ink.h, 0);
     if (!bmp) return false;

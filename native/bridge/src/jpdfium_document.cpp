@@ -479,7 +479,7 @@ int32_t jpdfium_doc_open_protected(const char* path, const char* password, int64
 int32_t jpdfium_doc_page_count(int64_t doc, int32_t* count) {
     try {
         DocWrapper* w = decodeDoc(doc);
-        if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
+        if (!count || !w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
         *count = FPDF_GetPageCount(w->core->doc);
         return JPDFIUM_OK;
 
@@ -745,6 +745,7 @@ int32_t jpdfium_doc_save(int64_t doc, const char* path) {
 }
 
 int32_t jpdfium_doc_save_bytes(int64_t doc, uint8_t** data, int64_t* len) {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     // Same contract as jpdfium_doc_save_to_file: a half-finished redaction is
@@ -870,6 +871,7 @@ int32_t jpdfium_doc_rotate_pages(int64_t doc, int32_t quarter_turns, int32_t add
 
 int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
     try {
+        if (!handle) return JPDFIUM_ERR_INVALID;
         DocWrapper* w = decodeDoc(doc);
         if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
 
@@ -889,7 +891,7 @@ int32_t jpdfium_page_open(int64_t doc, int32_t idx, int64_t* handle) {
 int32_t jpdfium_page_width(int64_t page, float* width) {
     try {
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+        if (!width || !pw || !pw->page) return JPDFIUM_ERR_INVALID;
         *width = static_cast<float>(FPDF_GetPageWidth(pw->page));
         return JPDFIUM_OK;
 
@@ -901,7 +903,7 @@ int32_t jpdfium_page_width(int64_t page, float* width) {
 int32_t jpdfium_page_height(int64_t page, float* height) {
     try {
         PageWrapper* pw = decodePage(page);
-        if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+        if (!height || !pw || !pw->page) return JPDFIUM_ERR_INVALID;
         *height = static_cast<float>(FPDF_GetPageHeight(pw->page));
         return JPDFIUM_OK;
 

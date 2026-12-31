@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "jpdfium.h"
+#include "jpdfium_bounds.h"
 
 #ifdef JPDFIUM_HAS_BROTLI
 
@@ -20,17 +21,14 @@ extern "C" {
 JPDFIUM_EXPORT int32_t jpdfium_brotli_decode(const uint8_t* compressed, int64_t compressedLen,
                                              uint8_t** output, int64_t* outputLen) {
     try {
-        if (!compressed || compressedLen <= 0 || !output || !outputLen) return JPDFIUM_ERR_INVALID;
-        if (static_cast<uint64_t>(compressedLen) > SIZE_MAX ||
-            static_cast<uint64_t>(compressedLen) > SIZE_MAX / 4) {
+        if (!compressed || !output || !outputLen) return JPDFIUM_ERR_INVALID;
+        size_t outCapacity = 0;
+        if (!jpdfium_bounds::brotliDecodeCapacity(compressedLen, &outCapacity)) {
             return JPDFIUM_ERR_INVALID;
         }
 
         BrotliDecoderState* state = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
         if (!state) return JPDFIUM_ERR_INVALID;
-
-        size_t outCapacity = static_cast<size_t>(compressedLen) * 4;
-        if (outCapacity < 4096) outCapacity = 4096;
         uint8_t* outBuf = static_cast<uint8_t*>(malloc(outCapacity));
         if (!outBuf) {
             BrotliDecoderDestroyInstance(state);

@@ -1022,6 +1022,53 @@ if(JPDFIUM_BUILD_TESTS)
     endif()
     add_test(NAME staging_publish COMMAND staging_publish)
 
+    # Pure helper tests for the overflow/geometry guards shared by the native
+    # bridge. Header-only, so they run identically in stub and real builds.
+    add_executable(bounds_test bridge/tests/bounds_test.cpp)
+    target_include_directories(bounds_test PRIVATE bridge/include bridge/src)
+    if(MSVC)
+        target_compile_options(bounds_test PRIVATE /W4 /WX)
+    else()
+        target_compile_options(bounds_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME bounds_test COMMAND bounds_test)
+
+    # Invalid/edge-input sweep over the exported C ABI (null out-params, fake
+    # handles, malformed image/color inputs). Stub builds exercise the guards
+    # they implement; real builds cover the full bridge and linked libraries.
+    add_executable(native_api_safety_test bridge/tests/native_api_safety_test.cpp)
+    target_include_directories(native_api_safety_test PRIVATE bridge/include)
+    if(MSVC)
+        target_compile_options(native_api_safety_test PRIVATE /W4 /WX)
+    else()
+        target_compile_options(native_api_safety_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(native_api_safety_test PRIVATE jpdfium)
+    else()
+        target_link_libraries(native_api_safety_test PRIVATE jpdfium_stub)
+        target_compile_definitions(native_api_safety_test PRIVATE JPDFIUM_STUB_BUILD=1)
+    endif()
+    add_test(NAME native_api_safety_test COMMAND native_api_safety_test)
+
+    # Positive contract checks for the Rust-owned C ABI. Skipped at runtime
+    # when the bridge was built without the Rust static library (stub builds).
+    add_executable(rust_abi_test bridge/tests/rust_abi_test.cpp)
+    target_include_directories(rust_abi_test PRIVATE bridge/include)
+    target_compile_definitions(rust_abi_test PRIVATE
+        JPDFIUM_TEST_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../jpdfium/src/test/resources/fonts/DejaVuSerif.ttf")
+    if(MSVC)
+        target_compile_options(rust_abi_test PRIVATE /W4 /WX)
+    else()
+        target_compile_options(rust_abi_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(JPDFIUM_USE_PDFIUM)
+        target_link_libraries(rust_abi_test PRIVATE jpdfium)
+    else()
+        target_link_libraries(rust_abi_test PRIVATE jpdfium_stub)
+    endif()
+    add_test(NAME rust_abi_test COMMAND rust_abi_test)
+
     # qpdf-backed ToUnicode CMap parser tests: supplementary destinations and
     # explicit cap/unsupported results. Needs the system qpdf linked by the
     # real bridge; stub builds have no qpdf and skip this target.
@@ -1031,6 +1078,7 @@ if(JPDFIUM_BUILD_TESTS)
             bridge/src/jpdfium_cmap_tounicode.cpp)
         target_include_directories(cmap_tounicode_test PRIVATE
             bridge/include bridge/src ${QPDF_INCLUDE_DIRS})
+        target_link_directories(cmap_tounicode_test PRIVATE ${QPDF_LIBRARY_DIRS})
         target_link_libraries(cmap_tounicode_test PRIVATE ${QPDF_LIBRARIES})
         if(MSVC)
             target_compile_options(cmap_tounicode_test PRIVATE /W4 /WX)
@@ -1069,8 +1117,8 @@ if(JPDFIUM_BUILD_TESTS)
         endif()
     endif()
     if(NOT _jpdfium_test_env STREQUAL "")
-        set_tests_properties(native_smoke handle_safety PROPERTIES
-            ENVIRONMENT "${_jpdfium_test_env}")
+        set_tests_properties(native_smoke handle_safety native_api_safety_test rust_abi_test
+            PROPERTIES ENVIRONMENT "${_jpdfium_test_env}")
     endif()
     # handle_safety reads a real PDF fixture by relative path, and CTest runs
     # from the build directory, so the path must be anchored at the repo root.

@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "jpdfium.h"
+#include "jpdfium_bounds.h"
 #include "jpdfium_internal.h"
 
 // Internal helpers
@@ -50,9 +51,7 @@ static bool is_jpeg(const uint8_t* data, size_t len) {
 
 // Read little-endian int32 from 4 bytes without signed-shift UB.
 static int32_t read_le_i32(const uint8_t* p) {
-    uint32_t v = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-                 (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-    return static_cast<int32_t>(v);
+    return static_cast<int32_t>(jpdfium_bounds::readLe32(p));
 }
 
 // Create a new PDF page with an image embedded.
@@ -67,8 +66,7 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
                                       int32_t page_index) {
     DocWrapper* dw = decodeDoc(docHandle);
     if (!dw || !dw->core->doc) return JPDFIUM_ERR_INVALID;
-    if (!std::isfinite(page_width) || !std::isfinite(page_height) || !std::isfinite(margin) ||
-        page_width <= 0 || page_height <= 0 || margin < 0) {
+    if (!jpdfium_bounds::pageGeometryValid(page_width, page_height, margin)) {
         return JPDFIUM_ERR_INVALID;
     }
     if (!pageTreeGenerateSafe(dw->core.get())) return JPDFIUM_ERR_NATIVE;
@@ -83,15 +81,9 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
         if (image_len < 8) return JPDFIUM_ERR_INVALID;
         img_width = read_le_i32(image_data);
         img_height = read_le_i32(image_data + 4);
-        if (img_width <= 0 || img_height <= 0) return JPDFIUM_ERR_INVALID;
-        if (img_width > INT32_MAX / 4 ||
-            static_cast<int64_t>(img_width) * static_cast<int64_t>(img_height) > INT32_MAX) {
-            return JPDFIUM_ERR_INVALID;
-        }
-        const uint64_t pixel_bytes =
-            static_cast<uint64_t>(img_width) * static_cast<uint64_t>(img_height) * 4u;
-        if (static_cast<uint64_t>(image_len) < 8u ||
-            pixel_bytes > static_cast<uint64_t>(image_len) - 8u) {
+        jpdfium_bounds::RawImageGeometry geometry;
+        if (!jpdfium_bounds::rawImageGeometry(img_width, img_height, 4, &geometry) ||
+            !jpdfium_bounds::framePayloadFits(image_len, geometry.pixelBytes)) {
             return JPDFIUM_ERR_INVALID;
         }
         // Use the pixel data in-place (no copy needed here)
@@ -120,8 +112,8 @@ static int32_t create_page_with_image(int64_t docHandle, const uint8_t* image_da
         pixels_owned = true;
     }
 
-    if (img_width <= 0 || img_height <= 0 || channels <= 0 || img_width > INT32_MAX / channels ||
-        static_cast<int64_t>(img_width) * static_cast<int64_t>(img_height) > INT32_MAX) {
+    jpdfium_bounds::RawImageGeometry geometry;
+    if (!jpdfium_bounds::rawImageGeometry(img_width, img_height, channels, &geometry)) {
         if (pixels_owned) free(pixels);
         return JPDFIUM_ERR_INVALID;
     }

@@ -1111,6 +1111,9 @@ static int32_t docwrapper_reload_file(DocWrapper* w, const std::string& path) {
 int32_t jpdfium_metadata_strip(int64_t doc, const char** keys, int32_t key_count) {
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core->doc || !keys || key_count <= 0) return JPDFIUM_ERR_INVALID;
+    for (int32_t i = 0; i < key_count; ++i) {
+        if (!keys[i]) return JPDFIUM_ERR_INVALID;
+    }
 
     std::vector<uint8_t> pdfBytes;
     if (int32_t rc = qpdf_save_fpdf(w->core->doc, pdfBytes); rc != JPDFIUM_OK) return rc;

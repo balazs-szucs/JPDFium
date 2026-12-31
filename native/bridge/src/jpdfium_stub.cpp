@@ -576,6 +576,7 @@ int32_t jpdfium_doc_save(int64_t handle, const char* output_path) {
 }
 
 int32_t jpdfium_doc_save_bytes(int64_t handle, uint8_t** data, int64_t* len) {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
     constexpr std::string_view stub = "%PDF-1.4 stub";
     auto return_stub = [&]() -> int32_t {
         *len = static_cast<int64_t>(stub.size());
@@ -949,9 +950,9 @@ int32_t jpdfium_page_clear_strict_crop_incomplete(int64_t page) noexcept {
     return JPDFIUM_OK;
 }
 // NOLINTNEXTLINE(bugprone-exception-escape)
-int32_t jpdfium_redact_pattern(int64_t page, const char*, uint32_t,
+int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t,
                                int32_t remove_content) noexcept {
-    if (remove_content == 0) return JPDFIUM_ERR_INVALID;  // visual-only cover is banned
+    if (!pattern || remove_content == 0) return JPDFIUM_ERR_INVALID;
     if (StubDoc* doc = stubDocForPage(page)) doc->hasMutatedRedaction = true;
     return JPDFIUM_OK;
 }
@@ -1195,11 +1196,10 @@ int32_t jpdfium_font_normalize_page(int64_t, int32_t, char** json) {
 
 int32_t jpdfium_font_subset(const uint8_t* font_data, int64_t font_len, const uint32_t*, int32_t,
                             int32_t, uint8_t** out_data, int64_t* out_len) {
-    if (!font_data || font_len <= 0) {
-        if (out_data) *out_data = nullptr;
-        if (out_len) *out_len = 0;
-        return JPDFIUM_OK;
-    }
+    if (!out_data || !out_len) return JPDFIUM_ERR_INVALID;
+    *out_data = nullptr;
+    *out_len = 0;
+    if (!font_data || font_len <= 0) return JPDFIUM_ERR_INVALID;
     *out_len = font_len;
     *out_data = dup_bytes(font_data, static_cast<std::size_t>(font_len));
     return *out_data ? JPDFIUM_OK : JPDFIUM_ERR_NATIVE;
@@ -1220,9 +1220,10 @@ int32_t jpdfium_text_shape(const uint8_t*, int64_t, const char*, float, char** j
 
 // Glyph-Level Redaction stub
 
-int32_t jpdfium_redact_glyph_aware(int64_t, const char**, int32_t, uint32_t, float, uint32_t,
-                                   int32_t* match_count, char** result_json) {
-    if (match_count) *match_count = 0;
+int32_t jpdfium_redact_glyph_aware(int64_t, const char** words, int32_t word_count, uint32_t, float,
+                                   uint32_t, int32_t* match_count, char** result_json) {
+    if (!words || word_count <= 0 || !match_count || !result_json) return JPDFIUM_ERR_INVALID;
+    *match_count = 0;
     *result_json = dup_cstring("[]");
     return JPDFIUM_OK;
 }
@@ -1267,7 +1268,11 @@ int32_t jpdfium_xmp_redact_commit(int64_t, const char*, int64_t, int32_t* fields
     return JPDFIUM_OK;
 }
 
-int32_t jpdfium_metadata_strip(int64_t, const char**, int32_t) {
+int32_t jpdfium_metadata_strip(int64_t, const char** keys, int32_t key_count) {
+    if (!keys || key_count <= 0) return JPDFIUM_ERR_INVALID;
+    for (int32_t i = 0; i < key_count; ++i) {
+        if (!keys[i]) return JPDFIUM_ERR_INVALID;
+    }
     return JPDFIUM_OK;
 }
 
@@ -1276,19 +1281,22 @@ int32_t jpdfium_metadata_strip_all(int64_t) {
 }
 
 int32_t jpdfium_strip_fonts(int64_t, int32_t* fonts_removed) {
-    if (fonts_removed) *fonts_removed = 0;
+    if (!fonts_removed) return JPDFIUM_ERR_INVALID;
+    *fonts_removed = 0;
     return JPDFIUM_OK;
 }
 
 // ICU4C stubs
 
 int32_t jpdfium_icu_normalize_nfc(const char* text, char** result) {
-    *result = dup_cstring(text ? text : "");
+    if (!text || !result) return JPDFIUM_ERR_INVALID;
+    *result = dup_cstring(text);
     return JPDFIUM_OK;
 }
 
 int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
-    if (!text || !*text) {
+    if (!text || !json_result) return JPDFIUM_ERR_INVALID;
+    if (!*text) {
         *json_result = dup_cstring("[]");
         return JPDFIUM_OK;
     }
@@ -1301,7 +1309,8 @@ int32_t jpdfium_icu_break_sentences(const char* text, char** json_result) {
 }
 
 int32_t jpdfium_icu_bidi_reorder(const char* text, char** result) {
-    *result = dup_cstring(text ? text : "");
+    if (!text || !result) return JPDFIUM_ERR_INVALID;
+    *result = dup_cstring(text);
     return JPDFIUM_OK;
 }
 
@@ -1463,6 +1472,7 @@ int32_t jpdfium_doc_set_sanitize_on_save(int64_t doc, int32_t enable) noexcept {
 
 // NOLINTNEXTLINE(bugprone-exception-escape)
 int32_t jpdfium_doc_save_incremental(int64_t handle, uint8_t** data, int64_t* len) noexcept {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
     auto it = g_docs.find(handle);
     if (it != g_docs.end()) {
         if (it->second.hasMutatedRedaction) return JPDFIUM_ERR_REDACTED_SAVE;
@@ -1558,6 +1568,50 @@ int32_t jpdfium_rust_encode_jbig2(const uint8_t*, int64_t, int32_t, int32_t, int
 
 void jpdfium_rust_free(uint8_t* p) {
     std::free(p);
+}
+
+char* jpdfium_rust_text_shape(const uint8_t*, int64_t, const char*, float) {
+    return nullptr;
+}
+
+int32_t jpdfium_rust_text_shape_packed(const uint8_t*, int64_t, const char*, float,
+                                       jpdfium_shaped_glyph** out, int32_t* count) {
+    if (!out || !count) return JPDFIUM_ERR_INVALID;
+    *out = nullptr;
+    *count = 0;
+    return JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_rust_shape_clusters(const uint8_t*, int64_t, const uint32_t*, int32_t, int32_t*,
+                                    int32_t) {
+    return JPDFIUM_ERR_NATIVE;
+}
+
+void* jpdfium_rust_shape_session_create(const uint8_t*, int64_t) {
+    return nullptr;
+}
+
+int32_t jpdfium_rust_shape_session_clusters(void*, const uint32_t*, int32_t, int32_t*, int32_t) {
+    return JPDFIUM_ERR_NATIVE;
+}
+
+void jpdfium_rust_shape_session_destroy(void*) {}
+
+int32_t jpdfium_rust_font_subset(const uint8_t*, int64_t, const uint32_t*, int32_t, int32_t,
+                                 uint8_t** out_ptr, int64_t* out_len) {
+    if (!out_ptr || !out_len) return JPDFIUM_ERR_INVALID;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    return JPDFIUM_ERR_NATIVE;
+}
+
+int32_t jpdfium_rust_font_subset_glyphs(const uint8_t*, int64_t, const uint32_t*, int32_t,
+                                        const uint32_t*, int32_t, uint8_t** out_ptr,
+                                        int64_t* out_len) {
+    if (!out_ptr || !out_len) return JPDFIUM_ERR_INVALID;
+    *out_ptr = nullptr;
+    *out_len = 0;
+    return JPDFIUM_ERR_NATIVE;
 }
 
 int32_t jpdfium_brotli_to_flate(const uint8_t*, int64_t, uint8_t** out_ptr, int64_t* out_len) {

@@ -529,7 +529,7 @@ int32_t jpdfium_redact_region(int64_t page, float x, float y, float w, float h, 
 int32_t jpdfium_redact_pattern(int64_t page, const char* pattern, uint32_t argb,
                                int32_t remove_content) noexcept {
     PageWrapper* pw = decodePage(page);
-    if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+    if (!pw || !pw->page || !pattern) return JPDFIUM_ERR_INVALID;
     if (remove_content == 0) {
         // Doctrine: visual-only "cover" redaction is banned in the public API.
         return JPDFIUM_ERR_INVALID;
@@ -1430,7 +1430,10 @@ int32_t jpdfium_redact_words_ex(int64_t page, const char** words, int32_t wordCo
 int32_t jpdfium_annot_create_redact(int64_t page, float x, float y, float w, float h, uint32_t argb,
                                     int32_t* annot_index) noexcept {
     PageWrapper* pw = decodePage(page);
-    if (!pw || !pw->page) return JPDFIUM_ERR_INVALID;
+    if (!pw || !pw->page || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) ||
+        !std::isfinite(h)) {
+        return JPDFIUM_ERR_INVALID;
+    }
 
     FPDF_ANNOTATION annot = FPDFPage_CreateAnnot(pw->page, FPDF_ANNOT_REDACT);
     if (!annot) return JPDFIUM_ERR_NATIVE;
@@ -1875,6 +1878,7 @@ int32_t jpdfium_redact_commit(int64_t page, uint32_t argb, int32_t remove_conten
 // redaction; use jpdfium_doc_save / jpdfium_doc_save_bytes (full save,
 // which drops orphaned revisions) instead.
 int32_t jpdfium_doc_save_incremental(int64_t doc, uint8_t** data, int64_t* len) noexcept {
+    if (!data || !len) return JPDFIUM_ERR_INVALID;
     DocWrapper* w = decodeDoc(doc);
     if (!w || !w->core || !w->core->doc) return JPDFIUM_ERR_INVALID;
     // A redaction that stopped half-way is not savable at all (see

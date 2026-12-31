@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "jpdfium.h"
+#include "jpdfium_bounds.h"
 #include "jpdfium_rust.h"
 #include "jpdfium_staging.h"
 
@@ -453,10 +454,11 @@ bool Converter::ConvertSampled(QPDFObjectHandle fn, Kind kind, const ColourSpace
     for (int i = 0; i < size.getArrayNItems(); ++i) {
         if (!size.getArrayItem(i).isInteger() || size.getArrayItem(i).getIntValue() < 1)
             return false;
-        constexpr int64_t kMaxSamples = int64_t{1} << 22;
         const int64_t dim = size.getArrayItem(i).getIntValue();
-        if (dim > kMaxSamples || samples > kMaxSamples / dim) return false;
-        samples *= dim;
+        if (!jpdfium_bounds::multiplySampledDimension(samples, dim, jpdfium_bounds::kPdfxMaxSamples,
+                                                      &samples)) {
+            return false;
+        }
     }
     double decode[6];
     QPDFObjectHandle decode_obj = dict.getKey("/Decode");
@@ -883,39 +885,38 @@ void ColourFilter::FlushInline() {
                 dict.getKey("/Width").isInteger() ? dict.getKey("/Width").getIntValue() : 0;
             const int64_t h64 =
                 dict.getKey("/Height").isInteger() ? dict.getKey("/Height").getIntValue() : 0;
-            if (decoded && w64 > 0 && h64 > 0 && w64 <= 65535 && h64 <= 65535) {
+            uint64_t pixels = 0;
+            if (decoded &&
+                jpdfium_bounds::inlineImagePixels(w64, h64, decoded->getSize(), &pixels)) {
+                const size_t pixelCount = static_cast<size_t>(pixels);
                 const int w = static_cast<int>(w64);
                 const int h = static_cast<int>(h64);
-                const int64_t pixels = w64 * h64;
-                if (pixels <= 100'000'000 &&
-                    decoded->getSize() >= static_cast<size_t>(pixels) * 3) {
-                    const uint8_t* p = decoded->getBuffer();
-                    std::string hex;
-                    static const char* digits = "0123456789ABCDEF";
-                    hex.reserve(static_cast<size_t>(pixels) * 8 + 2);
-                    for (size_t i = 0; i < static_cast<size_t>(pixels); ++i) {
-                        double out[4];
-                        RgbToCmyk(owner_.o_, p[i * 3] / 255.0, p[i * 3 + 1] / 255.0,
-                                  p[i * 3 + 2] / 255.0, false, out);
-                        for (double v : out) {
-                            const int byte = static_cast<int>(std::lround(Clamp01(v) * 255.0));
-                            hex.push_back(digits[byte >> 4]);
-                            hex.push_back(digits[byte & 15]);
-                        }
+                const uint8_t* p = decoded->getBuffer();
+                std::string hex;
+                static const char* digits = "0123456789ABCDEF";
+                hex.reserve(pixelCount * 8 + 2);
+                for (size_t i = 0; i < pixelCount; ++i) {
+                    double out[4];
+                    RgbToCmyk(owner_.o_, p[i * 3] / 255.0, p[i * 3 + 1] / 255.0,
+                              p[i * 3 + 2] / 255.0, false, out);
+                    for (double v : out) {
+                        const int byte = static_cast<int>(std::lround(Clamp01(v) * 255.0));
+                        hex.push_back(digits[byte >> 4]);
+                        hex.push_back(digits[byte & 15]);
                     }
-                    hex.push_back('>');
-                    std::string text = " BI /W " + std::to_string(w) + " /H " + std::to_string(h) +
-                                       " /CS /CMYK /BPC 8 /F /AHx";
-                    if (dict.getKey("/Interpolate").isBool() &&
-                        dict.getKey("/Interpolate").getBoolValue()) {
-                        text += " /I true";
-                    }
-                    text += " ID\n" + hex + "\nEI ";
-                    write(text);
-                    changed_ = true;
-                    owner_.images_++;
-                    return;
                 }
+                hex.push_back('>');
+                std::string text = " BI /W " + std::to_string(w) + " /H " + std::to_string(h) +
+                                   " /CS /CMYK /BPC 8 /F /AHx";
+                if (dict.getKey("/Interpolate").isBool() &&
+                    dict.getKey("/Interpolate").getBoolValue()) {
+                    text += " /I true";
+                }
+                text += " ID\n" + hex + "\nEI ";
+                write(text);
+                changed_ = true;
+                owner_.images_++;
+                return;
             }
             // NOLINTNEXTLINE(bugprone-empty-catch)
         } catch (std::exception&) {
